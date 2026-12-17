@@ -11,6 +11,9 @@
 //! When stdin is a terminal it is put in raw mode, so every key, Ctrl+C
 //! included, goes to the Session. Otherwise the Session keeps its size.
 //!
+//! Attaching an Interrupted Session Recovers it first (see
+//! [`crate::recover`]), at this terminal's size.
+//!
 //! Attaching takes Control of the Session. When another attach takes it,
 //! this one is told and becomes read-only: what it sends is refused by the
 //! worker (the first refusal is shown). Ctrl+] then takes Control back,
@@ -39,10 +42,11 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
-use crate::connect::connect;
+use crate::connect::{ConnectError, connect};
 use crate::layout::Layout;
 use crate::query_filter::QueryFilter;
 use crate::record::SessionId;
+use crate::recover;
 use crate::release::ReleaseIdentity;
 
 /// Ctrl+\ detaches.
@@ -80,10 +84,21 @@ enum Ending {
 
 fn attach(session: &SessionId) -> Result<(), String> {
     let layout = Layout::from_env().map_err(|error| error.to_string())?;
-    let mut stream = connect(&layout, session).map_err(|error| error.to_string())?;
     let stdin = io::stdin();
     let is_tty = isatty(&stdin);
     let (cols, rows) = if is_tty { terminal_size() } else { (0, 0) };
+    let mut stream = match connect(&layout, session) {
+        Ok(stream) => stream,
+        // Interrupted: attaching Recovers it, at this terminal's size.
+        Err(ConnectError::NotRunning(_)) => {
+            let size =
+                (cols > 0 && rows > 0).then(|| (cols.min(4096) as u16, rows.min(4096) as u16));
+            recover::recover_session(&layout, session, size)
+                .map_err(|error| format!("cannot Recover Session {session}: {error}"))?;
+            connect(&layout, session).map_err(|error| error.to_string())?
+        }
+        Err(error) => return Err(error.to_string()),
+    };
 
     request(
         &mut stream,
