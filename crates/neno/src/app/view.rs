@@ -188,30 +188,28 @@ impl View {
         let covering = self.ui.overlay().is_some() || self.ui.toasts().visible().next().is_some();
         let widgets = self.ui.is_dirty();
         let changed = widgets || !terminal_damage.is_empty();
-        let damage = if resized
-            || terminal_damage.is_full()
-            || ((covering || self.covered) && changed)
-        {
-            // Widgets over the terminal (or that were over it): put the
-            // whole window together again.
-            self.frame.blit(self.renderer.frame(), area.x, area.y);
-            self.ui.draw(&mut self.frame);
-            Damage::full(width, height)
-        } else {
-            let mut rects: Vec<Rect> = Vec::new();
-            for rect in terminal_damage.rects() {
-                let (x, y) = (area.x + rect.x, area.y + rect.y);
-                self.frame.blit_rect(self.renderer.frame(), *rect, x, y);
-                rects.push(Rect::new(x, y, rect.width, rect.height));
-            }
-            if widgets {
-                // Without an overlay or toasts, the widgets are the title
-                // bar and banners above the terminal.
+        let damage =
+            if resized || terminal_damage.is_full() || ((covering || self.covered) && changed) {
+                // Widgets over the terminal (or that were over it): put the
+                // whole window together again.
+                self.frame.blit(self.renderer.frame(), area.x, area.y);
                 self.ui.draw(&mut self.frame);
-                rects.push(Rect::new(0, 0, width, area.y));
-            }
-            Damage::of(rects)
-        };
+                Damage::full(width, height)
+            } else {
+                let mut rects: Vec<Rect> = Vec::new();
+                for rect in terminal_damage.rects() {
+                    let (x, y) = (area.x + rect.x, area.y + rect.y);
+                    self.frame.blit_rect(self.renderer.frame(), *rect, x, y);
+                    rects.push(Rect::new(x, y, rect.width, rect.height));
+                }
+                if widgets {
+                    // Without an overlay or toasts, the widgets are the title
+                    // bar and banners above the terminal.
+                    self.ui.draw(&mut self.frame);
+                    rects.push(Rect::new(0, 0, width, area.y));
+                }
+                Damage::of(rects)
+            };
         self.covered = covering;
         surface.present(&self.frame, &damage)?;
         let cursor = self.cursor_cell();

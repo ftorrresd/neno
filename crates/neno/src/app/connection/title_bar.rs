@@ -145,7 +145,13 @@ impl Connection {
     }
 
     fn remove_banner(&mut self, id: u64, surface: &mut dyn Surface) {
-        if self.view.ui().banners().iter().any(|banner| banner.id == id) {
+        if self
+            .view
+            .ui()
+            .banners()
+            .iter()
+            .any(|banner| banner.id == id)
+        {
             self.view.ui_mut().remove_banner(id);
             self.resized(surface.size(), surface);
         }
@@ -180,7 +186,10 @@ impl Connection {
             Some(field) => {
                 let area = field.area;
                 let cursor = (area.x, area.y, area.width, area.height);
-                if self.ime_field.is_some_and(|f| f.purpose == TextPurpose::Password) {
+                if self
+                    .ime_field
+                    .is_some_and(|f| f.purpose == TextPurpose::Password)
+                {
                     surface.enable_ime(cursor);
                 } else {
                     surface.set_ime_cursor(cursor);

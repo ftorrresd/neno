@@ -124,7 +124,10 @@ fn dragging_selects_text_and_ctrl_shift_c_copies_it() {
     // Selected cells swap their colours.
     let (size, pad) = metrics();
     let selected = selected_background();
-    assert_eq!(window.pixel(pad + size.width + 1, TITLE_BAR + pad + 1), selected);
+    assert_eq!(
+        window.pixel(pad + size.width + 1, TITLE_BAR + pad + 1),
+        selected
+    );
     assert_ne!(
         window.pixel(pad + size.width * 7 + 1, TITLE_BAR + pad + 1),
         selected,

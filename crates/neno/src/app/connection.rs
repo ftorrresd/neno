@@ -37,8 +37,8 @@ use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
-use tabs::NewTabMenu;
 use clipboard::ClipboardState;
+use tabs::NewTabMenu;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.

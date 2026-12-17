@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 
-use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession, SessionState};
 use neno_client_core::bridge::SessionSummary;
+use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession, SessionState};
 use neno_commands::ids;
 use neno_proto::MAX_SESSION_NAME_LEN;
 use neno_render::Rect;
@@ -76,12 +76,7 @@ impl Connection {
         self.next_tab += 1;
         let host = &self.host.name;
         let tab = match &start {
-            Start::New => Tab::new(
-                id,
-                None,
-                None,
-                format!("Starting a new Session on {host}…"),
-            ),
+            Start::New => Tab::new(id, None, None, format!("Starting a new Session on {host}…")),
             Start::Attach { session_id, name } => Tab::new(
                 id,
                 Some(session_id.clone()),
@@ -402,11 +397,13 @@ impl Connection {
 
     /// The Sessions the new-tab menu offers: detached (nobody attached)
     /// and Interrupted ones that no Tab of this window shows, oldest
-    /// first.
+    /// first (to the second; then by ID).
     fn detached(&self, sessions: &[SessionSummary]) -> Vec<Entry> {
         let shown: HashSet<&str> = self.tabs.iter().filter_map(Tab::session_id).collect();
+        let mut sessions: Vec<&SessionSummary> = sessions.iter().collect();
+        sessions.sort_by(|a, b| (a.created_at, &a.session_id).cmp(&(b.created_at, &b.session_id)));
         sessions
-            .iter()
+            .into_iter()
             .filter(|session| !shown.contains(session.session_id.as_str()))
             .filter(|session| match session.state {
                 SessionState::Interrupted => true,

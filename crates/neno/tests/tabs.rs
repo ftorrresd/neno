@@ -13,10 +13,11 @@ use common::keys::{ctrl_shift, press, release, typing};
 use common::local::LocalHost;
 use neno::app::{AppConfig, Closing, Connection, Connector, Core, Look, Next, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity};
-use neno_client_core::config::{Host, LiveConfig, Reload};
+use neno_client_core::config::{Host, LiveConfig};
 use neno_platform::Event;
 use neno_render::ui::{
-    BannerKind, CursorShape, PointerButton, PointerEvent, ResizeDirection, TitleBarHit,
+    BannerKind, CursorShape, NoticeHit, PickerRow, PointerButton, PointerEvent, ResizeDirection,
+    TitleBarHit,
 };
 use neno_render::{Damage, FontSettings, Fonts, Frame, GridSize, Rect, TerminalRenderer};
 use neno_vt::{Key, KeyEvent, Mods};
@@ -218,6 +219,12 @@ impl Window {
         self.draw();
     }
 
+    fn configure(&mut self, config: &AppConfig) {
+        let connection = self.connection.as_mut().expect("open");
+        connection.configure(config, &mut self.surface);
+        self.draw();
+    }
+
     fn pointer(&mut self, event: PointerEvent) {
         self.event(Event::Pointer {
             event,
@@ -370,6 +377,33 @@ impl Window {
             );
             let _ = self.wakes.recv_timeout(Duration::from_millis(50));
         }
+    }
+
+    /// The open menu's rows, as `title (detail)`.
+    fn menu(&self) -> Option<Vec<String>> {
+        let picker = self.connection().ui().picker()?;
+        let rows = picker.items().iter().map(|item| match &item.detail {
+            Some(detail) => format!("{} ({detail})", item.title),
+            None => item.title.clone(),
+        });
+        Some(rows.collect())
+    }
+
+    /// Clicks the open menu's `index`th item.
+    fn click_menu_item(&mut self, index: usize) {
+        let layout = self.connection_mut().layout();
+        let picker = layout
+            .overlay
+            .as_ref()
+            .and_then(|o| o.picker())
+            .expect("a menu");
+        let rect = picker
+            .rows()
+            .iter()
+            .find(|(row, _)| *row == PickerRow::Item(index))
+            .map(|(_, rect)| *rect)
+            .expect("the item's row");
+        self.click_at(centre(rect), PointerButton::Left);
     }
 
     /// The Host's Sessions, as `(name or "-", state, attachers)`, oldest
@@ -585,7 +619,10 @@ fn double_clicking_a_tab_renames_its_session_on_the_host() {
     assert!(!window.shown().contains("release"), "{}", window.shown());
     window.key(press(Key::Enter, "", None));
 
-    assert!(window.connection().ui().dialog().is_none(), "the dialog closed");
+    assert!(
+        window.connection().ui().dialog().is_none(),
+        "the dialog closed"
+    );
     window.wait_until("the new name", |w| w.tabs() == ["release notes"]);
     assert_eq!(window.sessions()[0].0, "release notes");
 
@@ -600,4 +637,313 @@ fn double_clicking_a_tab_renames_its_session_on_the_host() {
     assert_eq!(window.sessions()[0].0, "release notes");
     // The Session still gets typing.
     window.run("echo typed-$((2+3))", "typed-5");
+}
+
+/// Opens the new-tab menu and waits for the Host's Sessions in it.
+fn open_menu(window: &mut Window) {
+    window.click(TitleBarHit::NewTabMenu);
+    assert_eq!(
+        window.menu().unwrap(),
+        [
+            "Looking for detached sessions…",
+            "New session (Ctrl+Shift+T)"
+        ]
+    );
+    window.wait_until("the Host's Sessions", |w| {
+        w.menu()
+            .is_some_and(|rows| rows[0] != "Looking for detached sessions…")
+    });
+}
+
+#[test]
+fn the_new_tab_menu_offers_the_hosts_detached_and_interrupted_sessions() {
+    let host = LocalHost::new();
+    host.create_session("build");
+    let logs = host.create_session("logs");
+    host.interrupt(&logs);
+    let mut window = Window::on(host, 640, 400);
+    window.wait_for_prompt();
+
+    open_menu(&mut window);
+    // Oldest first, to the second: these two may share one.
+    let mut rows = window.menu().unwrap();
+    assert_eq!(rows.pop().unwrap(), "New session (Ctrl+Shift+T)");
+    rows.sort();
+    assert_eq!(rows, ["build (detached)", "logs (interrupted)"]);
+    let build = window
+        .menu()
+        .unwrap()
+        .iter()
+        .position(|row| row == "build (detached)")
+        .unwrap();
+    // Typing doesn't reach the Session while the menu is open.
+    window.type_text("q");
+    assert!(window.menu().is_some());
+
+    window.click_menu_item(build);
+    assert!(window.menu().is_none(), "the menu closed");
+    window.wait_until("a Tab on build", |w| w.tabs().len() == 2);
+    assert_eq!(window.tabs()[1], "build");
+    assert_eq!(window.active(), Some(1));
+    window.wait_for_prompt();
+    window.run("echo in-build-$((1+1))", "in-build-2");
+
+    // An Interrupted Session is Recovered when it is chosen: Enter takes
+    // the selected row, which starts at "New session".
+    open_menu(&mut window);
+    assert_eq!(
+        window.menu().unwrap(),
+        ["logs (interrupted)", "New session (Ctrl+Shift+T)"]
+    );
+    window.key(press(Key::ArrowUp, "", None));
+    window.key(press(Key::Enter, "", None));
+    window.wait_until("a Tab on logs", |w| w.tabs().len() == 3);
+    assert_eq!(window.tabs()[2], "logs");
+    window.wait_for_prompt();
+    window.run("echo recovered-$((2+2))", "recovered-4");
+    window.wait_until("logs to run again", |w| {
+        w.sessions().iter().all(|s| s.1 == "running" && s.2 == 1)
+    });
+
+    // Escape closes the menu and leaves the Tabs as they were.
+    window.click(TitleBarHit::NewTabMenu);
+    window.key(press(Key::Escape, "", None));
+    assert!(window.menu().is_none());
+    window.pump(Duration::from_millis(200));
+    assert_eq!(window.tabs().len(), 3);
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn a_tab_closes_when_its_session_ends() {
+    let mut window = window_with_a_session();
+    new_tab(&mut window);
+
+    window.type_text("exit\r");
+
+    window.wait_until("the Tab to close", |w| w.tabs().len() == 1);
+    assert_eq!(window.active(), Some(0));
+    assert_eq!(window.next, Next::Open);
+    window.run("echo still-$((5+5))", "still-10");
+    window.wait_until("the Session to end", |w| w.sessions().len() == 1);
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn the_title_bar_moves_resizes_maximises_and_closes_the_window() {
+    let mut window = window_with_a_session();
+    new_tab(&mut window);
+    let drag = centre(window.part(TitleBarHit::DragArea));
+
+    // Dragging the bar, or a Tab, moves the window (once the pointer has
+    // gone a few pixels).
+    window.pointer(PointerEvent::Moved {
+        x: drag.0,
+        y: drag.1,
+    });
+    window.press(drag, PointerButton::Left);
+    window.pointer(PointerEvent::Moved {
+        x: drag.0 + 2.0,
+        y: drag.1,
+    });
+    assert_eq!(window.surface.ops, []);
+    window.pointer(PointerEvent::Moved {
+        x: drag.0 + 20.0,
+        y: drag.1,
+    });
+    assert_eq!(window.surface.ops, [WindowOp::Move]);
+    window.release((drag.0 + 20.0, drag.1), PointerButton::Left);
+    let first = centre(window.part(TitleBarHit::Tab(window.tab_id(0))));
+    window.press(first, PointerButton::Left);
+    window.pointer(PointerEvent::Moved {
+        x: first.0,
+        y: first.1 + 10.0,
+    });
+    assert_eq!(window.surface.ops, [WindowOp::Move, WindowOp::Move]);
+    assert_eq!(
+        window.active(),
+        Some(0),
+        "a press shows the Tab, as in browsers"
+    );
+    window.release((first.0, first.1 + 10.0), PointerButton::Left);
+
+    // A right click shows the desktop's window menu.
+    window.surface.ops.clear();
+    window.click_at(drag, PointerButton::Right);
+    assert_eq!(window.surface.ops, [WindowOp::Menu(drag.0, drag.1)]);
+
+    // A double click on the bar maximises; the button restores.
+    window.surface.ops.clear();
+    window.double_click(TitleBarHit::DragArea);
+    assert_eq!(window.surface.ops, [WindowOp::Maximize(true)]);
+    window.surface.maximized = true;
+    window.event(Event::Resized {
+        width: 640,
+        height: 400,
+    });
+    assert!(window.connection().ui().title_bar().maximized());
+    window.click(TitleBarHit::Maximize);
+    assert_eq!(window.surface.ops[1..], [WindowOp::Maximize(false)]);
+    window.surface.maximized = false;
+    window.event(Event::Resized {
+        width: 640,
+        height: 400,
+    });
+    assert!(!window.connection().ui().title_bar().maximized());
+
+    window.surface.ops.clear();
+    window.click(TitleBarHit::Minimize);
+    assert_eq!(window.surface.ops, [WindowOp::Minimize]);
+
+    // The edges and corners resize it, and show it in the pointer.
+    window.surface.ops.clear();
+    window.pointer(PointerEvent::Moved { x: 2.0, y: 200.0 });
+    assert_eq!(
+        window.surface.cursor,
+        Some(CursorShape::Resize(ResizeDirection::West))
+    );
+    window.press((2.0, 200.0), PointerButton::Left);
+    window.release((2.0, 200.0), PointerButton::Left);
+    window.press((639.0, 399.0), PointerButton::Left);
+    window.release((639.0, 399.0), PointerButton::Left);
+    assert_eq!(
+        window.surface.ops,
+        [
+            WindowOp::Resize(ResizeDirection::West),
+            WindowOp::Resize(ResizeDirection::SouthEast)
+        ]
+    );
+    window.pointer(PointerEvent::Moved { x: 320.0, y: 200.0 });
+    assert_eq!(window.surface.cursor, Some(CursorShape::Text));
+    window.pointer(PointerEvent::Moved {
+        x: drag.0,
+        y: drag.1,
+    });
+    assert_eq!(window.surface.cursor, Some(CursorShape::Default));
+
+    // Typing still reaches the Session.
+    window.run("echo here-$((3+3))", "here-6");
+    assert_eq!(window.next, Next::Open);
+    window.click(TitleBarHit::Close);
+    assert_eq!(window.next, Next::Close);
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn clicking_a_tab_shows_it_and_its_close_box_detaches_it() {
+    let mut window = window_with_a_session();
+    window.run("echo one-$((0+1))", "one-1");
+    new_tab(&mut window);
+    window.run("echo two-$((1+1))", "two-2");
+    let (first, second) = (window.tab_id(0), window.tab_id(1));
+
+    window.click(TitleBarHit::Tab(first));
+    assert_eq!(window.active(), Some(0));
+    assert!(window.shown().contains("one-1"), "{}", window.shown());
+
+    window.click(TitleBarHit::NewTab);
+    window.wait_until("a third Tab", |w| w.tabs().len() == 3);
+    assert_eq!(window.active(), Some(2));
+    window.wait_for_prompt();
+
+    window.click(TitleBarHit::TabClose(second));
+    assert_eq!(window.tabs().len(), 2);
+    assert_eq!(window.active(), Some(1), "the Tab shown stays");
+    window.wait_until("the Session to detach", |w| {
+        let attachers: Vec<i64> = w.sessions().iter().map(|s| s.2).collect();
+        attachers.iter().filter(|&&n| n == 0).count() == 1 && attachers.len() == 3
+    });
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+/// The window's configuration from a config file that says `text`.
+fn config(dir: &tempfile::TempDir, text: &str) -> AppConfig {
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    AppConfig::new(LiveConfig::load_with_ssh_config(&path, None))
+}
+
+/// Clicks the close box of the banner shown first.
+fn dismiss_banner(window: &mut Window) {
+    let layout = window.connection_mut().layout();
+    let banner = &layout.banners[0];
+    let rect = banner.rect();
+    let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+    let x = (rect.x..rect.x + rect.width)
+        .rev()
+        .map(f64::from)
+        .find(|&x| banner.hit(x, y) == Some(NoticeHit::Dismiss))
+        .expect("a close box");
+    window.click_at((x, y), PointerButton::Left);
+}
+
+#[test]
+fn a_config_file_that_is_not_applied_shows_a_banner_until_it_is_fixed() {
+    let mut window = window_with_a_session();
+    let dir = tempfile::tempdir().unwrap();
+    let bad = config(&dir, "[keys]\n\"tab.nwe\" = []\n");
+    assert!(bad.problem().is_some());
+
+    window.configure(&bad);
+
+    let banners = window.connection().ui().banners();
+    assert_eq!(banners.len(), 1);
+    assert_eq!(banners[0].kind, BannerKind::Warning);
+    let text = banners[0].text.clone();
+    assert!(
+        text.starts_with("The config file isn't applied: ") && text.contains("tab.nwe"),
+        "{text}"
+    );
+    // The Session gets the space below the banner.
+    let banner = window.connection_mut().layout().banners[0].rect().height;
+    let below = grid(640, 400 - TITLE_BAR - banner);
+    window.run("stty size", &format!("{} {}", below.rows, below.cols));
+
+    // Its close box hides it until the next problem.
+    dismiss_banner(&mut window);
+    assert!(window.connection().ui().banners().is_empty());
+    window.configure(&bad);
+    assert!(window.connection().ui().banners().is_empty());
+    let full = grid(640, 400 - TITLE_BAR);
+    window.run("clear; stty size", &format!("{} {}", full.rows, full.cols));
+
+    let good = config(&dir, "[keys]\n\"tab.new\" = []\n");
+    window.configure(&good);
+    assert!(window.connection().ui().banners().is_empty());
+    let bad = config(&dir, "[font]\nsize = \"big\"\n");
+    window.configure(&bad);
+    assert_eq!(window.connection().ui().banners().len(), 1);
+    window.configure(&good);
+    assert!(window.connection().ui().banners().is_empty(), "fixed");
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn a_tab_that_cannot_attach_closes_and_a_banner_says_why() {
+    let host = LocalHost::new();
+    let gone = host.create_session("gone");
+    let mut window = Window::on(host, 640, 400);
+    window.wait_for_prompt();
+    open_menu(&mut window);
+    assert_eq!(window.menu().unwrap()[0], "gone (detached)");
+
+    // Another Client ends it while the menu is open.
+    on_host(&window, &["terminate", &gone]);
+    window.wait_until("gone to end", |w| w.sessions().len() == 1);
+    window.click_menu_item(0);
+
+    window.wait_until("a banner", |w| !w.connection().ui().banners().is_empty());
+    let banner = window.connection().ui().banners()[0].clone();
+    assert_eq!(banner.kind, BannerKind::Warning);
+    assert!(
+        banner.text.starts_with("Could not attach gone on lab: "),
+        "{}",
+        banner.text
+    );
+    assert_eq!(window.tabs().len(), 1);
+    assert_eq!(window.active(), Some(0));
+    window.run("echo fine-$((4+4))", "fine-8");
+    dismiss_banner(&mut window);
+    assert!(window.connection().ui().banners().is_empty());
+    assert_eq!(window.surface.damage_misses, 0);
 }

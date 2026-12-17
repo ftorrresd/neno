@@ -569,8 +569,7 @@ fn a_bad_keys_table_keeps_the_last_good_bindings_and_the_window_shows_why() {
     let title = window.surface.title.clone();
     assert_eq!(title, "lab — neno");
 
-    let saved =
-        config.save("[keys]\n\"clipboard.copy\" = [\"Ctrl+Shift+C\"]\n\"tab.nwe\" = []\n");
+    let saved = config.save("[keys]\n\"clipboard.copy\" = [\"Ctrl+Shift+C\"]\n\"tab.nwe\" = []\n");
     assert_eq!(saved, Reload::Rejected);
     window.configure(&config.config);
 
