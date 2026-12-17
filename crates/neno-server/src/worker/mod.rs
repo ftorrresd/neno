@@ -25,6 +25,7 @@ mod presentation;
 mod programs;
 mod pty;
 mod replay;
+mod saving;
 pub mod shell;
 mod socket;
 mod sync;
@@ -60,6 +61,8 @@ use integration::Integration;
 use presentation::Presentation;
 pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
 use replay::ReplayBuffer;
+use saving::Saving;
+pub(crate) use saving::{DEFAULT_SNAPSHOT_INTERVAL, DEFAULT_STORAGE_QUOTA, SavingOptions};
 use shell::LoginShell;
 use socket::Listener;
 
@@ -88,6 +91,8 @@ pub struct WorkerArgs {
     pub replay_buffer: usize,
     /// The Session's name, if it starts with one.
     pub name: Option<String>,
+    /// How the Session's screen is saved.
+    pub saving: SavingOptions,
     /// Recover the Interrupted Session whose directory this is, instead of
     /// starting a new one (see [`crate::recover`]).
     pub recover: bool,
@@ -205,6 +210,8 @@ struct SessionState {
     /// The sequence number of the last event.
     sequence: u64,
     replay: ReplayBuffer,
+    /// Writes the snapshots and the journal.
+    saving: Saving,
     pty_input: VecDeque<u8>,
     pty_open: bool,
     clients: Clients,
@@ -255,9 +262,25 @@ impl Worker {
                 ));
             }
         }
-        let generation = previous
-            .as_ref()
-            .map_or(sync::FIRST_GENERATION, |previous| previous.generation + 1);
+        // A Recovered Session starts a generation that neither its record
+        // nor its saved files have seen.
+        let generation = match &previous {
+            None => sync::FIRST_GENERATION,
+            Some(previous) => {
+                let saved = crate::saved::SavedFiles::list(&dir)?;
+                let newest_saved = saved
+                    .snapshots
+                    .iter()
+                    .chain(&saved.journals)
+                    .map(|position| position.generation)
+                    .max();
+                previous
+                    .generation
+                    .unwrap_or(sync::FIRST_GENERATION)
+                    .max(newest_saved.unwrap_or(sync::FIRST_GENERATION))
+                    + 1
+            }
+        };
         let integration =
             integration::prepare(&dir, &login.path).map(|(injection, integration)| {
                 login.args = injection.args;
@@ -276,6 +299,8 @@ impl Worker {
             .apply(&mut terminal)
             .map_err(io::Error::other)?;
         let listener = Listener::bind(&layout, &session)?;
+        // Written before the record, whose directory sync covers it.
+        let saving = Saving::start(&dir, &session, args.saving, generation, size)?;
         let record = SessionRecord {
             format: SessionRecord::FORMAT,
             session_id: session.as_str().to_owned(),
@@ -298,7 +323,7 @@ impl Worker {
             name,
             cwd: Some(login.cwd.clone()),
             presentation: None,
-            generation,
+            generation: Some(generation),
         };
         record.write(&dir)?;
         log(format_args!(
@@ -328,6 +353,7 @@ impl Worker {
                 generation,
                 sequence: 0,
                 replay: ReplayBuffer::new(args.replay_buffer),
+                saving,
                 pty_input: VecDeque::new(),
                 pty_open: true,
                 clients: Clients::new(args.replay_buffer),
@@ -402,6 +428,7 @@ impl Worker {
                         }
                     }
                 }
+                work = state.saving.next() => state.do_saving(work),
                 _ = rebind.recv() => self.rebind(),
                 _ = integration::readable(&state.integration) => state.read_prompt_reports(),
             }
@@ -457,6 +484,7 @@ impl Worker {
             self.session
         ));
         self.listener.remove_file();
+        state.saving.finish().await;
         if let Err(error) = fs::remove_dir_all(&state.dir) {
             log(format_args!("cannot delete the Session's state: {error}"));
         }

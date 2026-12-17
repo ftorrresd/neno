@@ -139,6 +139,14 @@ impl Terminal {
     /// the alternate screen is active) is not included, and neither are
     /// inline images.
     pub fn plain_terminal_output(&self) -> Result<Vec<u8>, Error> {
+        let mut out = self.screen_output()?;
+        out.extend(self.continuation());
+        Ok(out)
+    }
+
+    /// [`Terminal::plain_terminal_output`] without the half-received escape
+    /// sequence.
+    pub(crate) fn screen_output(&self) -> Result<Vec<u8>, Error> {
         let mut out = self.colour_overrides();
         // Unwrapped, so lines the terminal wrapped wrap again in the same
         // place; untrimmed, so blank rows at the bottom keep the rows above
@@ -158,7 +166,6 @@ impl Terminal {
             out.extend(title);
             out.extend_from_slice(b"\x1b\\");
         }
-        out.extend(self.continuation());
         Ok(out)
     }
 
@@ -298,7 +305,7 @@ impl Terminal {
 
     /// The unfinished escape sequence or UTF-8 character the terminal is in
     /// the middle of; empty at ground, or if tracking is off.
-    fn continuation(&self) -> Vec<u8> {
+    pub(crate) fn continuation(&self) -> Vec<u8> {
         let mut out = Vec::new();
         // SAFETY: the handle is live and `out` outlives the call.
         let result = unsafe {
@@ -325,7 +332,7 @@ impl Terminal {
         (result == ffi::GHOSTTY_SUCCESS).then_some(value)
     }
 
-    fn get_u16(&self, data: ffi::GhosttyTerminalData) -> Option<u16> {
+    pub(crate) fn get_u16(&self, data: ffi::GhosttyTerminalData) -> Option<u16> {
         // SAFETY: only called with `uint16_t*` data (COLS, ROWS, CURSOR_X/Y).
         unsafe { self.get(data) }
     }
@@ -335,7 +342,10 @@ impl Terminal {
         unsafe { self.get(data) }
     }
 
-    fn get_int(&self, data: ffi::GhosttyTerminalData) -> Option<ffi::GhosttyTerminalScreen> {
+    pub(crate) fn get_int(
+        &self,
+        data: ffi::GhosttyTerminalData,
+    ) -> Option<ffi::GhosttyTerminalScreen> {
         // SAFETY: only called with ACTIVE_SCREEN, a C enum (`int`).
         unsafe { self.get(data) }
     }

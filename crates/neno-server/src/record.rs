@@ -142,14 +142,11 @@ pub struct SessionRecord {
     /// arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<PresentationRecord>,
-    /// The Session's generation: 1 when it was created, one more each time
-    /// it was Recovered.
-    #[serde(default = "first_generation")]
-    pub generation: u64,
-}
-
-fn first_generation() -> u64 {
-    1
+    /// The generation the worker's events carry (see `worker::sync`). The
+    /// saved screen's file names carry it too; this copy outlives them if
+    /// they are damaged, so Recovery never starts a generation twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 /// The shell a Session runs.

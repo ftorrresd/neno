@@ -489,6 +489,16 @@ async fn attaching_an_interrupted_session_recovers_it() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].state, SessionState::Running);
     assert_eq!(listed[0].created_at, created.created_at);
+    // Its screen is saved as the new generation.
+    let export = sandbox
+        .server()
+        .args(["session", "export", &id, "--output"])
+        .arg(sandbox.root.join("export"))
+        .output()
+        .unwrap();
+    assert!(export.status.success(), "{export:?}");
+    let saved: serde_json::Value = serde_json::from_slice(&export.stdout).unwrap();
+    assert_eq!(saved["generation"], 2, "{saved}");
 
     // The old replica can't type into the new generation: attaching again
     // catches it up with the Recovered Session.

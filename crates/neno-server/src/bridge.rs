@@ -362,6 +362,7 @@ fn create_session(
         rows: request.rows as u16,
         name,
         replay_buffer: worker::DEFAULT_REPLAY_BUFFER,
+        saving: worker::SavingOptions::default(),
     };
     let session = create::create_session(layout, options).map_err(|e| internal(request_id, &e))?;
     let summary = sessions::summary(layout, &session)
