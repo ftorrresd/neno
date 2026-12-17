@@ -236,6 +236,50 @@ fn removes_older_releases_that_nothing_uses() {
 }
 
 #[test]
+fn an_ending_worker_does_not_keep_its_release() {
+    let sandbox = Sandbox::new();
+    let server = install_own(&sandbox);
+    let mut bridge = RawBridge::start(&server, &sandbox);
+    let session = bridge.create(&sandbox);
+    let this_machine = sandbox.state_home.join("neno/machines");
+    let this_machine = fs::read_dir(&this_machine)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // Stand-ins for workers: a copy of `sh` as the Release's binary, run as
+    // `neno-server worker --session ID`, where `worker` is a script that
+    // waits.
+    fs::write(sandbox.root.join("worker"), "while :; do sleep 1; done\n").unwrap();
+    let worker = |release: &str, session: &str| {
+        add_release(&sandbox, release);
+        let binary = releases_dir(&sandbox).join(release).join("neno-server");
+        fs::copy("/bin/sh", &binary).unwrap();
+        Command::new(&binary)
+            .args(["worker", "--session", session])
+            .current_dir(&sandbox.root)
+            .spawn()
+            .unwrap()
+    };
+    // A worker of 0.0.1 whose Session has just Ended: its directory is
+    // gone, and it is on its way out.
+    let mut ending = worker("0.0.1", "00000000000000e1");
+    // One of 0.0.2 whose Session is still starting: its directory is there.
+    fs::create_dir_all(this_machine.join("sessions/00000000000000e2")).unwrap();
+    let mut starting = worker("0.0.2", "00000000000000e2");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    let removed = bridge.remove_unused();
+    for program in [&mut ending, &mut starting] {
+        let _ = program.kill();
+        let _ = program.wait();
+    }
+    assert_eq!(removed.unwrap(), ["0.0.1"]);
+    assert!(!session.session_id.is_empty());
+}
+
+#[test]
 fn a_bridge_that_is_not_an_installed_release_removes_nothing() {
     let sandbox = Sandbox::new();
     add_release(&sandbox, "0.0.1");

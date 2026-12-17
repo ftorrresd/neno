@@ -15,6 +15,8 @@
 //!   its own directory under [`Layout::machines_dir`];
 //! - any program of this user runs from its binary on this machine, such as
 //!   a bridge that another Client just started, or a worker still starting.
+//!   A worker whose Session directory is gone doesn't count: its Session
+//!   has Ended and it is on its way out.
 //!
 //! Only Releases older than the one doing the deleting are considered:
 //! newer ones belong to a newer neno, which would only install them again.
@@ -31,6 +33,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::layout::{Layout, ensure_private_dir};
+use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
 
 /// The binary's name in a Release's directory.
@@ -106,7 +109,7 @@ pub fn remove_unused(layout: &Layout) -> io::Result<Vec<String>> {
         return Ok(candidates);
     }
     let used = used_by_sessions(layout)?;
-    let running = running_programs();
+    let running = running_programs(layout);
     candidates.retain(|id| !used.contains(id) && !running.contains(&install.binary(id)));
     let mut removed = Vec::new();
     for id in candidates {
@@ -162,8 +165,8 @@ fn read_dir_or_empty(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// The executables of the programs this user runs on this machine
 /// (others' are unreadable, and can't run from this user's private
-/// install directory).
-fn running_programs() -> BTreeSet<PathBuf> {
+/// install directory), except workers of Sessions that have Ended.
+fn running_programs(layout: &Layout) -> BTreeSet<PathBuf> {
     let Ok(entries) = fs::read_dir("/proc") else {
         return BTreeSet::new();
     };
@@ -172,6 +175,9 @@ fn running_programs() -> BTreeSet<PathBuf> {
             let entry = entry.ok()?;
             entry.file_name().to_str()?.parse::<u32>().ok()?;
             let exe = fs::read_link(entry.path().join("exe")).ok()?;
+            if is_ending_worker(layout, &entry.path()) {
+                return None;
+            }
             // A binary deleted while it runs reads as "<path> (deleted)".
             let exe = exe.to_str().map_or(exe.clone(), |path| {
                 PathBuf::from(path.strip_suffix(" (deleted)").unwrap_or(path))
@@ -179,6 +185,25 @@ fn running_programs() -> BTreeSet<PathBuf> {
             Some(exe)
         })
         .collect()
+}
+
+/// Whether the process at `/proc/<pid>` is `neno-server worker --session
+/// ID` and that Session's directory is gone: its Session has Ended (the
+/// directory goes first) and the worker is exiting. A starting worker's
+/// directory is made before it starts.
+fn is_ending_worker(layout: &Layout, proc_dir: &Path) -> bool {
+    let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) else {
+        return false;
+    };
+    let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+    let session = match args.as_slice() {
+        [_, b"worker", b"--session", session, ..] => *session,
+        _ => return false,
+    };
+    std::str::from_utf8(session)
+        .ok()
+        .and_then(|session| SessionId::parse(session).ok())
+        .is_some_and(|session| !layout.session_dir(&session).exists())
 }
 
 /// Moves a Release into the staging directory, then deletes it.
