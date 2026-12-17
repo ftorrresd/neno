@@ -788,3 +788,91 @@ fn attaching_at_once_from_several_places_recovers_one_shell() {
         assert!(attacher.detach().success());
     }
 }
+
+// ---- Terminating ----
+
+#[test]
+fn terminating_an_interrupted_session_waits_for_a_recovery_in_progress() {
+    let sandbox = Sandbox::booted();
+    let id = sandbox.create_session();
+    sandbox.reboot();
+    let dir = sandbox.session_dir(&id).unwrap();
+    // Someone is Recovering it: they hold its recovery lock.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("recovery.lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+
+    let mut terminate = sandbox
+        .server()
+        .args(["session", "terminate", &id])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(terminate.try_wait().unwrap().is_none(), "it waits");
+    assert!(dir.exists(), "nothing deleted under a Recovery");
+
+    drop(lock);
+    assert!(common::wait_for("terminate to finish", || terminate.try_wait().unwrap()).success());
+    assert!(!dir.exists());
+    assert!(sandbox.listed(&id).is_none());
+}
+
+#[test]
+fn terminating_a_session_recovered_meanwhile_ends_it_through_its_worker() {
+    let sandbox = Sandbox::booted();
+    let id = sandbox.create_session();
+    sandbox.reboot();
+    let dir = sandbox.session_dir(&id).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("recovery.lock"))
+        .unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let mut terminate = sandbox
+        .server()
+        .args(["session", "terminate", &id])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+
+    // The Recovery that held the lock finishes: a worker runs now.
+    let worker = std::process::Command::new(common::server_bin())
+        .env_clear()
+        .envs(sandbox.env())
+        .args([
+            "worker",
+            "--session",
+            &id,
+            "--recover",
+            "--cols",
+            "0",
+            "--rows",
+            "0",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(worker.stdout.unwrap()),
+        &mut ready,
+    )
+    .unwrap();
+    assert_eq!(ready, "ready\n");
+    let worker = sandbox.worker_pid(&id).unwrap();
+    drop(lock);
+
+    assert!(common::wait_for("terminate to finish", || terminate.try_wait().unwrap()).success());
+    common::wait_for("the worker to end", || (!is_running(worker)).then_some(()));
+    assert!(!dir.exists());
+}

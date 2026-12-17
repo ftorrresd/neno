@@ -41,8 +41,17 @@ pub fn recover_session(
     size: Option<(u16, u16)>,
 ) -> io::Result<()> {
     let dir = layout.session_dir(session);
-    let _lock = lock(&dir)?;
-    let record = SessionRecord::read(&dir)?;
+    let _lock = match lock(&dir) {
+        Ok(lock) => lock,
+        // Terminated meanwhile: connecting says there is no such Session.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let record = match SessionRecord::read(&dir) {
+        Ok(record) => record,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
     if record.worker.is_running() {
         return Ok(());
     }
@@ -51,7 +60,9 @@ pub fn recover_session(
 
 /// Takes the Session's recovery lock, waiting up to [`LOCK_WAIT`]. Dropping
 /// the file releases it; the lock goes away with the Session's directory.
-fn lock(dir: &Path) -> io::Result<File> {
+/// Terminating an Interrupted Session takes it too, so its state is never
+/// deleted under a worker that is starting.
+pub fn lock(dir: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
