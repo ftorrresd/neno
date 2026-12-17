@@ -1537,6 +1537,7 @@ dependencies = [
  "neno-test-hosts",
  "russh",
  "sha1",
+ "sha2",
  "ssh2-config",
  "tempfile",
  "thiserror 2.0.21",
@@ -1592,6 +1593,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "signal-hook",
  "tokio",
 ]

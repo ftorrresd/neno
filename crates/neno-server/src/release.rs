@@ -2,6 +2,10 @@
 //! Client learns about the Release that serves a Session.
 
 use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+
+use sha2::{Digest, Sha256};
 
 /// Identifies one `neno-server` Release.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,4 +47,26 @@ impl fmt::Display for ReleaseIdentity {
         writeln!(f, "snapshot-format: {}", self.snapshot_format)?;
         writeln!(f, "target: {}", self.target)
     }
+}
+
+/// The SHA-256 of this process's own executable, in lowercase hex.
+///
+/// It reads `/proc/self/exe`, which is the file that was executed even if
+/// it has been renamed since, so an installer can run a freshly uploaded
+/// binary once and learn whether the bytes on disk are the ones it sent.
+pub fn own_sha256() -> io::Result<String> {
+    let mut file = File::open("/proc/self/exe")?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => break,
+            n => hasher.update(&buffer[..n]),
+        }
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
