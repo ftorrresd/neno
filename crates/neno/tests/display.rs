@@ -9,7 +9,8 @@
 //!   and closes the window, which detaches the Session.
 //! - Then the real binary, `neno --connect lab-agent`, logs in with an
 //!   ssh-agent, opens its window and attaches a new Session, using next to
-//!   no CPU while idle; killing it leaves the Session running.
+//!   no CPU while idle; it reloads its config file when it is saved, and
+//!   reports a mistake in it; killing it leaves the Session running.
 //!
 //! Skipped unless `NENO_DISPLAY_TESTS=1` and `NENO_CONTAINER_TESTS=1`;
 //! needs `NENO_SERVER_BIN` (a static `neno-server`), `ssh-keygen`,
@@ -428,7 +429,8 @@ fn binary(lab: &Lab) {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("NENO_SERVER_BIN", neno_test_hosts::server_bin())
         .env("SSH_AUTH_SOCK", &agent.socket)
-        .stdout(Stdio::null());
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
     for name in [
         "WAYLAND_DISPLAY",
         "DISPLAY",
@@ -441,6 +443,18 @@ fn binary(lab: &Lab) {
         }
     }
     let mut child = neno.spawn().expect("start neno");
+    let stderr = Arc::new(Mutex::new(String::new()));
+    let reader = std::thread::spawn({
+        let stderr = stderr.clone();
+        let mut pipe = child.stderr.take().expect("piped");
+        move || {
+            let mut buffer = [0; 4096];
+            while let Ok(read @ 1..) = std::io::Read::read(&mut pipe, &mut buffer) {
+                let text = String::from_utf8_lossy(&buffer[..read]);
+                stderr.lock().unwrap().push_str(&text);
+            }
+        }
+    });
     let attached = |sessions: &[SessionSummary]| {
         sessions.len() == before + 1 && sessions.iter().any(|s| s.attachers == Some(1))
     };
@@ -472,8 +486,28 @@ fn binary(lab: &Lab) {
         idle_ticks <= 5,
         "neno busy while idle: {idle_ticks} ticks in 5 s"
     );
+    // Saving a config file with a mistake: neno reloads it, keeps the
+    // last good one in effect and says why.
+    let config = lab.home.path().join(".config/neno/config.toml");
+    std::fs::write(&config, "[keys]\n\"tab.nwe\" = []\n").unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while !stderr
+        .lock()
+        .unwrap()
+        .contains("the config file isn't applied")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "neno never reported the saved mistake:\n{}",
+            stderr.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(stderr.lock().unwrap().contains("keys.\"tab.nwe\""));
+    assert!(child.try_wait().unwrap().is_none(), "neno kept running");
     child.kill().unwrap();
     child.wait().unwrap();
+    reader.join().unwrap();
     lab.wait_for_sessions("the Session left running by neno", |sessions| {
         sessions.len() == before + 1
             && sessions

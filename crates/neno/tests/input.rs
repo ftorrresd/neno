@@ -7,7 +7,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::keys::{press, typing};
+use common::keys::{ctrl_shift, press, typing};
 use common::window::{Window, renderer};
 use neno_platform::{MouseButton, PointerAction, PointerEvent, ScrollDelta};
 use neno_vt::{Key, KeyAction, KeyEvent, Mods};
@@ -103,6 +103,30 @@ fn kitty_keyboard_protocol_reports_presses_and_releases() {
     shift.mods = Mods::empty();
     key(&mut window, release(shift));
     expect(&mut window, "^[[97u^[[97;1:3u^[[57441;2u^[[57441;1:3u");
+}
+
+#[test]
+fn a_bound_keys_press_repeat_and_release_never_reach_a_kitty_program() {
+    // Report event types and all keys as escape codes: a program that
+    // would see any of them.
+    let mut window = program("\\033[>11u");
+    // Ctrl+Shift+P opens the palette, Ctrl+PageDown the next Tab, by
+    // default.
+    let bound = ctrl_shift('p');
+    key(&mut window, bound.clone());
+    let mut repeat = bound.clone();
+    repeat.action = KeyAction::Repeat;
+    key(&mut window, repeat);
+    key(&mut window, release(bound));
+    let mut next = press(Key::PageDown, "", None);
+    next.mods = Mods::CTRL;
+    key(&mut window, next.clone());
+    key(&mut window, release(next));
+    // An unbound Ctrl+Shift combination reaches the program.
+    let unbound = ctrl_shift('x');
+    key(&mut window, unbound.clone());
+    key(&mut window, release(unbound));
+    expect(&mut window, "^[[120;6u^[[120;6:3u");
 }
 
 #[test]

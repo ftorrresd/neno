@@ -14,6 +14,8 @@ neno-proto = { path = "../neno-proto" }
 prost = "0.14"
 neno-vt = { path = "../neno-vt" }
 hmac = "0.13"
+# The command registry, for checking the config file's `[keys]` table.
+neno-commands = { path = "../neno-commands" }
 # inotify for noticing config file saves; random Client IDs.
 rustix = { version = "1", features = ["event", "fs", "pipe", "rand"] }
 # The config file's JSON Schema is derived from the types serde reads it with.

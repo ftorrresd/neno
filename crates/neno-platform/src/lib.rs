@@ -11,14 +11,19 @@
 //!   none while hidden, and none unless asked for with
 //!   [`Window::request_redraw`], so an idle window costs nothing.
 //! - [`Waker`] wakes the loop from other threads (Session output).
+//! - [`display_libraries`] says which of the display libraries winit and
+//!   softbuffer load at run time can be loaded here (ADR 0010), for
+//!   `neno --doctor`.
 
 mod keyboard;
+mod libraries;
 mod pacing;
 mod pointer;
 mod runner;
 mod window;
 
 pub use keyboard::Keyboard;
+pub use libraries::{Backend, DisplayLibrary, display_libraries, usable_backends};
 pub use pacing::{FramePacer, Pace};
 pub use pointer::{MouseButton, Pointer, PointerAction, PointerEvent, ScrollDelta};
 pub use runner::{App, Event, Platform, Waker, run};

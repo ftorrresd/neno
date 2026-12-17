@@ -31,8 +31,16 @@
 //!   the app, a headless surface in tests (no display needed).
 //! - [`Connector`] says how Hosts are reached: over SSH, or (tests) a
 //!   bridge on this computer.
+//! - [`AppConfig`] is the config file, reloaded when it is saved (a bad
+//!   file keeps the last good configuration, and each window's title says
+//!   so). It gives every Connection its [`Commands`]: a key bound to a
+//!   command is the window's, and every other key goes to the terminal
+//!   (ADR 0016). [`Connection`] runs commands in `run_command`, where each
+//!   command's ticket adds its own.
 
 mod client;
+mod commands;
+mod config;
 mod connection;
 mod core;
 mod input;
@@ -42,6 +50,8 @@ mod tab;
 mod view;
 
 pub use client::Client;
+pub use commands::Commands;
+pub use config::AppConfig;
 pub use connection::{Closing, Connection, Next};
 pub use core::{Connector, Core, Wake};
 pub use look::Look;
