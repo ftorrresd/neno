@@ -3,12 +3,13 @@
 
 #![allow(dead_code)]
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ pub struct Sandbox {
     pub runtime_dir: PathBuf,
     pub state_home: PathBuf,
     pub cache_home: PathBuf,
-    workers: Mutex<Vec<u32>>,
+    sessions: Mutex<Vec<String>>,
 }
 
 impl Sandbox {
@@ -46,7 +47,7 @@ impl Sandbox {
             state_home: root.join("state"),
             cache_home: root.join("cache"),
             root,
-            workers: Mutex::new(Vec::new()),
+            sessions: Mutex::new(Vec::new()),
         };
         fs::create_dir_all(&sandbox.home).unwrap();
         fs::create_dir_all(&sandbox.runtime_dir).unwrap();
@@ -59,38 +60,62 @@ impl Sandbox {
         sandbox
     }
 
-    /// `neno-server` with the sandbox's environment and nothing else, like a
-    /// fresh SSH login.
+    /// The environment of a fresh SSH login to the sandbox.
+    pub fn env(&self) -> Vec<(&'static str, OsString)> {
+        let user = std::env::var("USER").unwrap_or_else(|_| "neno".to_owned());
+        vec![
+            ("HOME", self.home.clone().into()),
+            ("USER", user.clone().into()),
+            ("LOGNAME", user.into()),
+            ("SHELL", "/bin/bash".into()),
+            ("PATH", "/usr/bin:/bin".into()),
+            ("XDG_RUNTIME_DIR", self.runtime_dir.clone().into()),
+            ("XDG_STATE_HOME", self.state_home.clone().into()),
+            ("XDG_CACHE_HOME", self.cache_home.clone().into()),
+        ]
+    }
+
+    /// `neno-server` with the sandbox's environment and nothing else.
     pub fn server(&self) -> Command {
         let mut command = Command::new(server_bin());
-        let user = std::env::var("USER").unwrap_or_else(|_| "neno".to_owned());
+        command.env_clear().envs(self.env());
         command
+    }
+
+    /// `/bin/sh -c <script>` with the sandbox's environment, and the server
+    /// binary in `$NENO_SERVER`.
+    pub fn shell(&self, script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", script])
             .env_clear()
-            .env("HOME", &self.home)
-            .env("USER", &user)
-            .env("LOGNAME", &user)
-            .env("SHELL", "/bin/bash")
-            .env("PATH", "/usr/bin:/bin")
-            .env("XDG_RUNTIME_DIR", &self.runtime_dir)
-            .env("XDG_STATE_HOME", &self.state_home)
-            .env("XDG_CACHE_HOME", &self.cache_home);
+            .envs(self.env())
+            .env("NENO_SERVER", server_bin());
         command
     }
 
     /// Runs `neno-server session create` and returns the new Session's ID.
     pub fn create_session(&self) -> String {
-        let output = self
-            .server()
-            .args(["session", "create"])
-            .output()
-            .expect("run neno-server session create");
+        self.create_session_with(|_| {})
+    }
+
+    /// Runs `neno-server session create`, after `adjust` changes the
+    /// command, and returns the new Session's ID.
+    pub fn create_session_with(&self, adjust: impl FnOnce(&mut Command)) -> String {
+        let mut command = self.server();
+        command.args(["session", "create"]);
+        adjust(&mut command);
+        let output = command.output().expect("run neno-server session create");
         assert!(output.status.success(), "session create failed: {output:?}");
         let id = String::from_utf8(output.stdout).unwrap().trim().to_owned();
         assert!(!id.is_empty(), "session create printed no ID");
-        if let Some(pid) = self.worker_pid(&id) {
-            self.workers.lock().unwrap().push(pid);
-        }
+        self.track(&id);
         id
+    }
+
+    /// Remembers a Session so dropping the sandbox kills its worker.
+    pub fn track(&self, session: &str) {
+        self.sessions.lock().unwrap().push(session.to_owned());
     }
 
     /// Where the Session's worker listens: `$XDG_RUNTIME_DIR/neno/<id>.sock`.
@@ -101,10 +126,16 @@ impl Sandbox {
     }
 
     /// The PID of the process listening on the Session's socket.
-    pub fn worker_pid(&self, session: &str) -> Option<u32> {
+    pub fn socket_owner(&self, session: &str) -> Option<u32> {
         let stream = UnixStream::connect(self.socket_path(session)).ok()?;
         let cred = rustix::net::sockopt::socket_peercred(&stream).ok()?;
         Some(cred.pid.as_raw_nonzero().get() as u32)
+    }
+
+    /// The PID of the Session's worker: the `neno-server worker --session
+    /// <id>` process.
+    pub fn worker_pid(&self, session: &str) -> Option<u32> {
+        worker_pid(session)
     }
 
     /// Starts `neno-server session attach <id>` with pipes for its standard
@@ -118,22 +149,68 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        for pid in self.workers.lock().unwrap().iter() {
-            // Only kill it if it is still a neno-server worker.
-            let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            if cmdline.windows(6).any(|w| w == b"worker") {
-                let _ = Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .status();
+        let uid = rustix::process::getuid().as_raw();
+        for session in self.sessions.lock().unwrap().iter() {
+            if let Some(pid) = worker_pid(session) {
+                kill(pid, "KILL");
             }
+            // Sockets that fell back to the shared private directory.
+            let _ = fs::remove_file(format!("/tmp/neno-{uid}/{session}.sock"));
         }
         let _ = fs::remove_dir_all(&self.root);
     }
 }
 
+/// Finds the `neno-server worker --session <session>` process.
+pub fn worker_pid(session: &str) -> Option<u32> {
+    let wanted = ["worker", "--session", session];
+    fs::read_dir("/proc").ok()?.find_map(|entry| {
+        let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+        let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+        let matches = args.len() >= 4
+            && args[1..4]
+                .iter()
+                .zip(wanted)
+                .all(|(arg, want)| *arg == want.as_bytes());
+        matches.then_some(pid)
+    })
+}
+
+/// Sends a signal with `kill(1)`.
+pub fn kill(pid: u32, signal: &str) {
+    let _ = Command::new("kill")
+        .arg(format!("-{signal}"))
+        .arg(pid.to_string())
+        .status();
+}
+
+/// Whether a process exists (and isn't a zombie).
+pub fn is_running(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let state = stat[stat.rfind(')')? + 1..].split_whitespace().next()?;
+            Some(state != "Z" && state != "X")
+        })
+        .unwrap_or(false)
+}
+
+/// Fields of `/proc/<pid>/stat`, numbered as in proc(5) (field 3 is the
+/// state).
+pub fn stat_field(pid: u32, field: usize) -> String {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let after_comm = &stat[stat.rfind(')').unwrap() + 1..];
+    after_comm
+        .split_whitespace()
+        .nth(field - 3)
+        .unwrap()
+        .to_owned()
+}
+
 /// Collects everything a reader produces, in the background.
 #[derive(Clone, Default)]
-pub struct Collected(Arc<Mutex<Vec<u8>>>);
+pub struct Collected(Arc<Mutex<Vec<u8>>>, Arc<AtomicBool>);
 
 impl Collected {
     pub fn collect(mut reader: impl Read + Send + 'static) -> Collected {
@@ -147,8 +224,14 @@ impl Collected {
                     Ok(n) => sink.0.lock().unwrap().extend_from_slice(&buf[..n]),
                 }
             }
+            sink.1.store(true, Ordering::SeqCst);
         });
         collected
+    }
+
+    /// Whether the stream has ended: every writer closed it.
+    pub fn has_ended(&self) -> bool {
+        self.1.load(Ordering::SeqCst)
     }
 
     pub fn bytes(&self) -> Vec<u8> {
