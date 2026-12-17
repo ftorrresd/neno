@@ -69,6 +69,23 @@ pub fn ctrl(letter: char) -> KeyEvent {
     event
 }
 
+/// Ctrl+Shift and a letter, as the platform layer reports it.
+pub fn ctrl_shift(letter: char) -> KeyEvent {
+    let mut event = ctrl(letter);
+    event.mods = Mods::CTRL | Mods::SHIFT;
+    event.consumed_mods = Mods::SHIFT;
+    event.text = letter.to_ascii_uppercase().to_string();
+    event
+}
+
+/// The release of a key pressed as `event`.
+pub fn release(event: &KeyEvent) -> KeyEvent {
+    KeyEvent {
+        action: KeyAction::Release,
+        ..event.clone()
+    }
+}
+
 /// The key presses that type `text` on a US keyboard; `\r` is Enter.
 pub fn typing(text: &str) -> Vec<KeyEvent> {
     text.chars()

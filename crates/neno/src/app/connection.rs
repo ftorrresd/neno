@@ -1,5 +1,7 @@
 //! A Connection: the one window open to a Host, and its Tabs.
 
+mod clipboard;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -16,6 +18,7 @@ use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
+use clipboard::ClipboardState;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -61,6 +64,8 @@ pub struct Connection {
     cell: CellSize,
     encoder: KeyEncoder,
     keys: Vec<u8>,
+    /// Selection, copy and paste.
+    clipboard: ClipboardState,
 }
 
 impl Connection {
@@ -91,6 +96,7 @@ impl Connection {
             view,
             encoder: KeyEncoder::new().expect("a key encoder"),
             keys: Vec::new(),
+            clipboard: ClipboardState::new(),
             host,
         };
         connection.view.fit_notice(grid);
@@ -135,7 +141,11 @@ impl Connection {
             Event::Redraw => self.draw(surface),
             Event::Key(key) => {
                 // Keys bound to neno's commands are taken here first once
-                // there are commands (tickets 23 and 25).
+                // there are commands (tickets 23 and 25); copy and paste
+                // are.
+                if self.clipboard_key(&key, surface) {
+                    return Next::Open;
+                }
                 let Connection {
                     tabs,
                     active,
@@ -143,14 +153,23 @@ impl Connection {
                     keys,
                     ..
                 } = self;
-                if let Some(tab) = tabs.iter_mut().find(|tab| Some(tab.id) == *active) {
-                    tab.key(&key, encoder, keys);
+                let sent = tabs
+                    .iter_mut()
+                    .find(|tab| Some(tab.id) == *active)
+                    .is_some_and(|tab| tab.key(&key, encoder, keys));
+                if sent {
+                    self.typed(surface);
                 }
             }
             Event::ImeCommit(text) => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.input(text.as_bytes());
+                    self.typed(surface);
                 }
+            }
+            Event::Pointer { event, mods } => self.pointer(event, mods, surface),
+            Event::ClipboardText { clipboard, text } => {
+                self.clipboard_text(clipboard, text, surface);
             }
             Event::Focused(focused) => {
                 // The cursor turns into an outline without focus.
@@ -357,8 +376,12 @@ impl Connection {
         let mut more = false;
         let mut ended = Vec::new();
         let mut lost = None;
+        let mut clipboard_writes = Vec::new();
         for tab in &mut self.tabs {
-            let changes = tab.read_events(deadline, &self.colors);
+            let mut changes = tab.read_events(deadline, &self.colors);
+            if !changes.clipboard.is_empty() {
+                clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
+            }
             let active = Some(tab.id) == self.active;
             if active && changes.caught_up {
                 self.view.invalidate();
@@ -372,6 +395,9 @@ impl Connection {
             {
                 lost = Some(reason);
             }
+        }
+        for (tab, writes) in clipboard_writes {
+            self.clipboard_writes(tab, writes, surface);
         }
         if more {
             // Read the rest after the next frame.
