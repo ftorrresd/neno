@@ -29,6 +29,21 @@ jobs:
           path: target/x86_64-unknown-linux-musl/release/neno-server
           if-no-files-found: error
 
+  # Every fuzz target for a bounded time (60 s each). A failing input is
+  # uploaded; keep it in fuzz/regressions/<target>/ (see crates/neno-fuzz).
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci fuzz
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
   hosts:
     needs: static-server
     runs-on: ubuntu-24.04

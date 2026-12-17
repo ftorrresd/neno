@@ -187,3 +187,36 @@ fn plain_terminal_output_shows_a_full_screen_program_but_not_what_is_behind_it()
         original.screen_text().unwrap()
     );
 }
+
+/// Found by fuzzing (`crates/neno-fuzz`, target `terminal`): on the
+/// alternate screen of a terminal that was narrowed, a row that wrapped
+/// before a snapshot is resized differently in the restored terminal than
+/// in the original, so a replica
+/// that caught up by snapshot no longer agrees with the worker after the
+/// Session widens. A libghostty-vt 1.1.0 behaviour neno can't change; the
+/// fuzz target stops comparing a replica after such a resize. Run with
+/// `--ignored` after moving the libghostty-vt pin: once this passes, drop
+/// that exception in `crates/neno-fuzz/src/terminal.rs`.
+#[test]
+#[ignore = "libghostty-vt 1.1.0: a restored alternate screen resizes its wrapped rows differently"]
+fn a_restored_alternate_screen_resizes_like_the_original() {
+    let mut original = Terminal::new(80, 24).unwrap();
+    original.write(b"\x1b[?1049h");
+    original.resize(28, 24).unwrap();
+    original.write(b"0123456789012345678901234567890123456789");
+    let mut restored =
+        Terminal::from_snapshot(&original.snapshot().unwrap(), &TerminalOptions::default())
+            .unwrap();
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+
+    original.resize(40, 24).unwrap();
+    restored.resize(40, 24).unwrap();
+
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
