@@ -288,7 +288,7 @@ impl Connection {
                 let new = NewSession {
                     cols: grid.cols,
                     rows: grid.rows,
-                    name: None,
+                    ..NewSession::default()
                 };
                 let created = link.create_session(&new).await?;
                 link.attach(&created.session_id, options).await

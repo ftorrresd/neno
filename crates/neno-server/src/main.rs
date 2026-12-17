@@ -9,6 +9,7 @@ mod identity;
 mod in_session;
 mod layout;
 mod query_filter;
+mod recipe;
 mod record;
 mod recover;
 mod release;
@@ -77,6 +78,20 @@ enum Command {
         /// Recover the Interrupted Session whose directory this is.
         #[arg(long)]
         recover: bool,
+        /// Where the new Session's shell starts, as written (`~` is the
+        /// home directory).
+        #[arg(long, conflicts_with = "recover")]
+        directory: Option<PathBuf>,
+        /// The Recipe that creates the Session.
+        #[arg(long, requires = "tab", conflicts_with = "recover")]
+        recipe: Option<String>,
+        /// The Recipe's Tab that creates the Session.
+        #[arg(long, requires = "recipe")]
+        tab: Option<String>,
+        /// Read commands to type into the shell from stdin, as a JSON array
+        /// of strings.
+        #[arg(long, conflicts_with = "recover")]
+        commands_on_stdin: bool,
     },
     /// Serve a Client on stdin and stdout: list, create and attach this
     /// machine's Sessions. Clients start it over SSH.
@@ -145,6 +160,25 @@ enum SessionCommand {
         /// (for tests).
         #[arg(long, default_value_t = default_snapshot_interval_ms(), hide = true)]
         snapshot_interval_ms: u64,
+        /// Where the shell starts: `~` is your home directory, and a
+        /// relative path starts there. If it isn't a directory you can
+        /// enter, the shell starts in your home directory, the Session's
+        /// screen says so, and no command is typed.
+        #[arg(long)]
+        directory: Option<PathBuf>,
+        /// A command to type into the shell at its first prompt; repeat for
+        /// more. Each is typed at the prompt after the one before it, if
+        /// that one succeeded; a failure raises an Alert. Shells other than
+        /// bash and zsh get the commands listed on their screen instead.
+        #[arg(long = "command", value_name = "COMMAND")]
+        commands: Vec<String>,
+        /// The Recipe that creates the Session, recorded in its metadata
+        /// (with --tab).
+        #[arg(long, requires = "tab")]
+        recipe: Option<String>,
+        /// The Recipe's Tab that creates the Session (with --recipe).
+        #[arg(long, requires = "recipe")]
+        tab: Option<String>,
     },
     /// Show a Session in this terminal (a debug tool). Ctrl+\ detaches and
     /// leaves the Session running.
@@ -204,16 +238,26 @@ fn main() -> ExitCode {
                 replay_buffer,
                 storage_quota,
                 snapshot_interval_ms,
-            } => create(CreateOptions {
-                cols,
-                rows,
-                name,
-                replay_buffer,
-                saving: SavingOptions {
-                    storage_quota,
-                    snapshot_interval: Duration::from_millis(snapshot_interval_ms),
+                directory,
+                commands,
+                recipe,
+                tab,
+            } => create(
+                CreateOptions {
+                    cols,
+                    rows,
+                    name,
+                    replay_buffer,
+                    saving: SavingOptions {
+                        storage_quota,
+                        snapshot_interval: Duration::from_millis(snapshot_interval_ms),
+                    },
+                    directory,
+                    commands,
+                    recipe: None,
                 },
-            }),
+                (recipe.unwrap_or_default(), tab.unwrap_or_default()),
+            ),
             SessionCommand::Attach { session } => attach::run(&session),
             SessionCommand::List { json } => sessions::run_list(json),
             SessionCommand::Rename { session, name } => sessions::run_rename(&session, &name),
@@ -229,6 +273,10 @@ fn main() -> ExitCode {
             storage_quota,
             snapshot_interval_ms,
             recover,
+            directory,
+            recipe,
+            tab,
+            commands_on_stdin,
         } => worker::run(WorkerArgs {
             session,
             cols,
@@ -240,6 +288,9 @@ fn main() -> ExitCode {
                 snapshot_interval: Duration::from_millis(snapshot_interval_ms),
             },
             recover,
+            directory,
+            recipe: recipe.zip(tab),
+            commands_on_stdin,
         }),
         Command::Bridge {
             stdio: _,
@@ -268,19 +319,25 @@ fn version(sha256: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn create(mut options: CreateOptions) -> ExitCode {
-    options.name = match options
-        .name
-        .as_deref()
-        .map(record::session_name)
-        .transpose()
-    {
-        Ok(name) => name.flatten(),
-        Err(error) => {
-            eprintln!("neno-server: cannot create a Session: {error}");
-            return ExitCode::FAILURE;
+fn create(mut options: CreateOptions, (recipe, tab): (String, String)) -> ExitCode {
+    let checked = (|| -> Result<(), Box<dyn std::error::Error>> {
+        options.name = options
+            .name
+            .as_deref()
+            .map(record::session_name)
+            .transpose()?
+            .flatten();
+        if let Some(directory) = &options.directory {
+            recipe::starting_directory(directory.as_os_str().as_encoded_bytes())?;
         }
-    };
+        recipe::check_commands(&options.commands)?;
+        options.recipe = recipe::recipe_link(&recipe, &tab)?;
+        Ok(())
+    })();
+    if let Err(error) = checked {
+        eprintln!("neno-server: cannot create a Session: {error}");
+        return ExitCode::FAILURE;
+    }
     let result = Layout::from_env().and_then(|layout| create::create_session(&layout, options));
     match result {
         Ok(session) => {

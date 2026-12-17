@@ -593,6 +593,7 @@ impl SessionState {
             prompts,
             exit_status: report.exit_status,
         });
+        self.prompt_for_runner(report.exit_status);
         if let Some(cwd) = report.cwd.filter(|cwd| cwd.is_absolute())
             && self.record.cwd.as_ref() != Some(&cwd)
         {

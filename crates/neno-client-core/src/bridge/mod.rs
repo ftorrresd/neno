@@ -57,6 +57,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use client::ClientIdentity;
 pub use error::{BridgeError, ConnectError};
 pub use link::{ActivityHandler, Launcher};
+pub use neno_proto::{Alert, CommandFailed, RecipeLink};
 pub use session::{AttachOptions, AttachedSession, InputError, SessionEvent};
 pub(crate) use session::{Channel, open_channel};
 
@@ -158,6 +159,11 @@ pub struct SessionSummary {
     pub attachers: Option<u32>,
     /// When it was created, in seconds since the Unix epoch.
     pub created_at: u64,
+    /// The Recipe and Tab that created it, if one did.
+    pub recipe: Option<RecipeLink>,
+    /// The Alerts it raised while nothing was attached, oldest first. The
+    /// next attach gets them as [`SessionEvent::Alert`]s.
+    pub alerts: Vec<Alert>,
 }
 
 impl From<neno_proto::SessionSummary> for SessionSummary {
@@ -176,6 +182,8 @@ impl From<neno_proto::SessionSummary> for SessionSummary {
                 .filter(|cwd| !cwd.as_os_str().is_empty()),
             attachers: summary.attachers,
             created_at: summary.created_at,
+            recipe: summary.recipe,
+            alerts: summary.alerts,
         }
     }
 }
@@ -189,6 +197,21 @@ pub struct NewSession {
     pub rows: u16,
     /// Its name, if it has one.
     pub name: Option<String>,
+    /// Where its shell starts, as written: `~` is the home directory on the
+    /// Host, and a relative path starts there. `None`: the home directory.
+    /// If the Host has no such directory, the shell starts in the home
+    /// directory, the Session's screen says so, and no command is typed.
+    pub directory: Option<PathBuf>,
+    /// Commands the Host types into the new shell, one at a time, each at
+    /// a prompt once the one before it succeeded; a command that fails
+    /// stops the rest and raises an [`Alert`]. They run whether or not
+    /// anything is attached. None may be blank or hold a control
+    /// character. A shell other than bash or zsh gets them listed on its
+    /// screen instead.
+    pub commands: Vec<String>,
+    /// The Recipe and Tab that create the Session, recorded in its
+    /// metadata ([`SessionSummary::recipe`]).
+    pub recipe: Option<RecipeLink>,
 }
 
 impl Default for NewSession {
@@ -197,6 +220,9 @@ impl Default for NewSession {
             cols: 80,
             rows: 24,
             name: None,
+            directory: None,
+            commands: Vec::new(),
+            recipe: None,
         }
     }
 }
@@ -417,14 +443,26 @@ impl Bridge {
         }
     }
 
-    /// Starts a new Session running the user's login shell. It runs
-    /// detached until something attaches. Refused with `StorageFull` while
-    /// the Host is over its storage quota.
+    /// Starts a new Session running the user's login shell, in its starting
+    /// directory, and has the Host type its commands (see [`NewSession`]).
+    /// It runs detached until something attaches. Refused with
+    /// `StorageFull` while the Host is over its storage quota, and with
+    /// `InvalidArgument` for a blank command or one with a control
+    /// character, or invalid Recipe or Tab names.
     pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, BridgeError> {
+        let recipe = new.recipe.clone().unwrap_or_default();
         let body = Body::CreateSession(CreateSession {
             cols: new.cols.into(),
             rows: new.rows.into(),
             name: new.name.clone().unwrap_or_default(),
+            directory: new
+                .directory
+                .as_ref()
+                .map(|directory| directory.as_os_str().as_bytes().to_vec())
+                .unwrap_or_default(),
+            commands: new.commands.clone(),
+            recipe: recipe.recipe,
+            tab: recipe.tab,
         });
         match self.request("a new Session", body).await? {
             Body::SessionCreated(created) => created

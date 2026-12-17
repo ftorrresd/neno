@@ -29,13 +29,13 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, PromptState,
+    Alert, Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, PromptState,
     RenameSession, SessionInfo, Terminate, read_frame, write_frame,
 };
 
 use crate::connect::{ConnectError, connect};
 use crate::layout::Layout;
-use crate::record::{SessionId, SessionRecord};
+use crate::record::{RecipeRecord, SessionId, SessionRecord};
 use crate::recover;
 use crate::release::ReleaseIdentity;
 
@@ -85,6 +85,10 @@ pub struct SessionSummary {
     /// What its shell's integration last reported at a prompt; `None` if
     /// it hasn't, or the worker is not running.
     pub prompt: Option<PromptState>,
+    /// The Recipe and Tab that created it, if one did.
+    pub recipe: Option<RecipeRecord>,
+    /// The Alerts its worker remembers (raised while nothing was attached).
+    pub alerts: Vec<Alert>,
 }
 
 /// Every Session on this machine, oldest first.
@@ -143,6 +147,8 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
         attachers: None,
         created_at: record.created_at,
         prompt: None,
+        recipe: record.recipe,
+        alerts: Vec::new(),
     };
     if !record.worker.is_running() {
         return Some(summary);
@@ -159,6 +165,7 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
                 .or(summary.cwd);
             summary.attachers = Some(info.attachers);
             summary.prompt = info.prompt;
+            summary.alerts = info.alerts;
         }
         Err(RequestError::Connect(ConnectError::NoSuchSession(_))) => return None,
         Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
@@ -213,6 +220,18 @@ fn list_json(sessions: &[SessionSummary]) -> String {
                     "prompts": prompt.prompts,
                     "exit_status": prompt.exit_status,
                 })),
+                "recipe": session.recipe.as_ref().map(|recipe| serde_json::json!({
+                    "name": recipe.name,
+                    "tab": recipe.tab,
+                })),
+                "alerts": session.alerts.iter().map(|alert| serde_json::json!({
+                    "title": alert.title,
+                    "body": alert.body,
+                    "command_failed": alert.command_failed.as_ref().map(|failed| serde_json::json!({
+                        "command": failed.command,
+                        "exit_status": failed.exit_status,
+                    })),
+                })).collect::<Vec<_>>(),
             })
         })
         .collect();
