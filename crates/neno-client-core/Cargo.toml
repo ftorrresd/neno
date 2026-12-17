@@ -14,6 +14,8 @@ neno-proto = { path = "../neno-proto" }
 prost = "0.14"
 neno-vt = { path = "../neno-vt" }
 hmac = "0.13"
+# Inflates the embedded neno-server (NENO_EMBED_SERVER) when it is installed.
+miniz_oxide = "0.9"
 # The command registry, for checking the config file's `[keys]` table.
 neno-commands = { path = "../neno-commands" }
 # inotify for noticing config file saves; random Client IDs.
@@ -36,6 +38,8 @@ tokio = { version = "1.54", features = ["fs", "io-util", "macros", "net", "proce
 zeroize = "1.8"
 
 [build-dependencies]
+# The embedded neno-server is zlib-compressed (NENO_EMBED_SERVER).
+miniz_oxide = "0.9"
 sha2 = "0.11"
 
 [dev-dependencies]

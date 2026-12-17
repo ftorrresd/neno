@@ -1,7 +1,7 @@
 //! The `neno-server` Release a Client installs.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sha2::{Digest, Sha256};
 
@@ -22,9 +22,24 @@ pub struct ServerRelease {
 
 #[derive(Clone)]
 enum Binary {
+    /// zlib-compressed into the Client, inflated on first use.
     #[cfg_attr(not(neno_embedded_server), allow(dead_code))]
-    Embedded(&'static [u8]),
+    Embedded {
+        zlib: &'static [u8],
+        size: u64,
+    },
     Shared(Arc<[u8]>),
+}
+
+/// The embedded binary, inflated (there is only one per Client).
+static INFLATED: OnceLock<Box<[u8]>> = OnceLock::new();
+
+fn inflate(zlib: &'static [u8], size: u64) -> &'static [u8] {
+    INFLATED.get_or_init(|| {
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(zlib, size as usize)
+            .expect("build.rs compressed the embedded neno-server")
+            .into_boxed_slice()
+    })
 }
 
 /// A Release ID that can't name a directory on a Host, or a digest that
@@ -68,14 +83,19 @@ impl ServerRelease {
     /// The `neno-server` built into this Client, when it was built with
     /// `NENO_EMBED_SERVER` set to a static `neno-server`. Its Release ID is
     /// the Client's own (`NENO_RELEASE_ID` at build time, like
-    /// `neno-server`'s), and its SHA-256 was taken at build time.
+    /// `neno-server`'s), and its SHA-256 was taken at build time. It is
+    /// stored compressed and inflated the first time
+    /// [`binary`](Self::binary) is asked for.
     pub fn embedded() -> Option<ServerRelease> {
         #[cfg(neno_embedded_server)]
         {
-            static BINARY: &[u8] = include_bytes!(env!("NENO_EMBEDDED_SERVER"));
+            static ZLIB: &[u8] = include_bytes!(env!("NENO_EMBEDDED_SERVER_ZLIB"));
+            let size = env!("NENO_EMBEDDED_SERVER_SIZE")
+                .parse()
+                .expect("build.rs wrote a size");
             let release = ServerRelease::with(
                 env!("NENO_CLIENT_RELEASE_ID").to_owned(),
-                Binary::Embedded(BINARY),
+                Binary::Embedded { zlib: ZLIB, size },
                 env!("NENO_EMBEDDED_SERVER_SHA256").to_owned(),
             );
             return Some(release.expect("build.rs checked the embedded Release"));
@@ -114,13 +134,16 @@ impl ServerRelease {
 
     /// The binary's size in bytes.
     pub fn size(&self) -> u64 {
-        self.binary().len() as u64
+        match &self.binary {
+            Binary::Embedded { size, .. } => *size,
+            Binary::Shared(bytes) => bytes.len() as u64,
+        }
     }
 
     /// The binary.
     pub fn binary(&self) -> &[u8] {
         match &self.binary {
-            Binary::Embedded(bytes) => bytes,
+            Binary::Embedded { zlib, size } => inflate(zlib, *size),
             Binary::Shared(bytes) => bytes,
         }
     }
