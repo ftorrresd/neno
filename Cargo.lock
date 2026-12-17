@@ -1702,8 +1702,15 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "neno-client-core",
+ "neno-platform",
+ "neno-proto",
+ "neno-render",
+ "neno-test-hosts",
+ "neno-theme",
+ "neno-vt",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1739,6 +1746,20 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "toml",
+]
+
+[[package]]
+name = "neno-fuzz"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.9.1",
+ "neno-client-core",
+ "neno-proto",
+ "neno-server",
+ "neno-theme",
+ "neno-vt",
+ "serde_json",
 ]
 
 [[package]]

@@ -4,6 +4,9 @@
 // Each test binary uses its own share of these helpers.
 #![allow(dead_code)]
 
+pub mod keys;
+pub mod local;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

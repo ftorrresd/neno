@@ -1,5 +1,8 @@
 //! `neno`: the neno Client.
 //!
+//! `neno --connect <host>` opens a window on a Host, showing a new Session
+//! there (the desktop app is the library's [`neno::app`]).
+//!
 //! `neno config path|check|schema` work without a display, so that users
 //! and coding agents can find and check the config file, and `neno skill
 //! install` installs the skill that teaches coding agents to edit it
@@ -12,11 +15,27 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use neno_client_core::config::{self, CheckContext, Config, Diagnostic};
+use neno::app::{Client, Connector};
+use neno_client_core::bridge::BridgeOptions;
+use neno_client_core::config::{self, CheckContext, Config, ConfigError, Diagnostic, Host};
+use neno_client_core::install::{InstallOptions, ServerRelease};
+use neno_client_core::releases::{
+    ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER, UpdateAnswers,
+};
+use neno_client_core::ssh::SshConfig;
 
 #[derive(Parser)]
-#[command(name = "neno", about = "A terminal whose shells live on remote Hosts")]
+#[command(
+    name = "neno",
+    about = "A terminal whose shells live on remote Hosts",
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    /// Open a window on HOST, showing a new Session there. HOST is a Host
+    /// from the config file, or an ssh_config alias or address as `ssh`
+    /// takes it. Logs in with key files and the ssh-agent.
+    #[arg(long, value_name = "HOST")]
+    connect: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -63,7 +82,8 @@ enum SkillCommand {
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    match cli.command {
         Some(Command::Config { command }) => match command {
             ConfigCommand::Path => config_path(),
             ConfigCommand::Check { file } => config_check(file),
@@ -76,11 +96,113 @@ fn main() -> ExitCode {
         Some(Command::Skill {
             command: SkillCommand::Install { dir },
         }) => skill_install(dir),
-        None => {
-            eprintln!("neno: the window isn't built yet; see `neno --help`");
+        None => match cli.connect {
+            Some(host) => connect(&host),
+            None => {
+                eprintln!(
+                    "neno: name a Host to open: neno --connect <host> \
+                     (the host picker comes later); see `neno --help`"
+                );
+                ExitCode::from(2)
+            }
+        },
+    }
+}
+
+/// `neno --connect HOST`: checks what it can without a display, then runs
+/// the desktop app until its window closes.
+fn connect(name: &str) -> ExitCode {
+    let path = match default_config_path() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let config = match config::load(&path, &CheckContext::for_current_user()) {
+        Ok(parsed) => {
+            for warning in &parsed.warnings {
+                eprintln!("{}", located(&path, warning));
+            }
+            parsed.config
+        }
+        Err(ConfigError::Invalid { invalid, .. }) => {
+            for diagnostic in &invalid.diagnostics {
+                eprintln!("{}", located(&path, diagnostic));
+            }
+            eprintln!("neno: fix the config file first (`neno config check` checks it)");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("neno: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let host = config
+        .host(name)
+        .cloned()
+        .unwrap_or_else(|| Host::alias(name));
+    let Some(ssh_config) = SshConfig::for_current_user() else {
+        eprintln!("neno: HOME isn't set, so neno can't find ~/.ssh/config or known_hosts");
+        return ExitCode::FAILURE;
+    };
+    let client = match client_release() {
+        Ok(client) => client,
+        Err(message) => {
+            eprintln!("neno: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let connector = Connector::Ssh {
+        ssh_config,
+        options: Box::new(HostSessionsOptions {
+            client,
+            install: InstallOptions::default(),
+            bridge: BridgeOptions::default(),
+            answers: UpdateAnswers::default_path(),
+        }),
+    };
+    match neno_platform::run(Client::new(connector, vec![host])) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("neno: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// This Client's Release: the `neno-server` built into it, which it
+/// installs on Hosts, and the oldest one it supports. A development build
+/// without one (no `NENO_EMBED_SERVER` at build time) uses the static
+/// `neno-server` that `NENO_SERVER_BIN` names, with the Release ID it
+/// reports.
+fn client_release() -> Result<ClientRelease, String> {
+    if let Some(client) = ClientRelease::current() {
+        return Ok(client);
+    }
+    let server = dev_server_release()?;
+    ClientRelease::new(server, OLDEST_SUPPORTED_SERVER).map_err(|error| error.to_string())
+}
+
+/// The static `neno-server` that `NENO_SERVER_BIN` names.
+fn dev_server_release() -> Result<ServerRelease, String> {
+    let Some(path) = std::env::var_os("NENO_SERVER_BIN").filter(|path| !path.is_empty()) else {
+        return Err(
+            "this neno was built without neno-server inside: build it with \
+             NENO_EMBED_SERVER=$(cargo xtask build-server), or set NENO_SERVER_BIN to a \
+             static neno-server"
+                .to_owned(),
+        );
+    };
+    let path = PathBuf::from(path);
+    let output = std::process::Command::new(&path)
+        .arg("version")
+        .output()
+        .map_err(|error| format!("cannot run {}: {error}", path.display()))?;
+    let release_id = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("release-id: ").map(str::to_owned))
+        .ok_or_else(|| format!("{} version printed no release-id", path.display()))?;
+    let binary =
+        std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    ServerRelease::from_binary(release_id, binary).map_err(|error| error.to_string())
 }
 
 fn config_path() -> ExitCode {

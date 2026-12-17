@@ -18,6 +18,8 @@
 //!   What the GUI drives for a Host's Sessions.
 //! - [`replica`]: the Client's copy of an attached Session's terminal, kept
 //!   in step with the worker's events and catch-ups.
+//! - [`transfer`]: Transfers and Drops: files between the Client's computer
+//!   and a Host through `neno-server transfer`, verified and resumable.
 //! - [`workspace`]: the Workspace state file, which neno restores at launch.
 
 mod atomic_file;
@@ -29,6 +31,7 @@ pub mod releases;
 pub mod replica;
 mod secret;
 pub mod ssh;
+pub mod transfer;
 pub mod workspace;
 
 pub use secret::Secret;

@@ -95,6 +95,21 @@ fn an_empty_value_puts_the_default_back() {
     assert_eq!(theme.foreground(), rgb("#eeeeee"));
 }
 
+/// Found by fuzzing: a colour with a character outside ASCII where its
+/// hex digits go made the reader slice inside it and panic.
+#[test]
+fn a_colour_with_other_characters_is_an_error_not_a_crash() {
+    for colour in [
+        "#aaa\u{51a}a",
+        "#a\u{51a}",
+        "a\u{51a}",
+        "\u{e9}\u{e9}\u{e9}",
+    ] {
+        let error = read_ghostty_theme("Odd", &format!("background = {colour}\n")).unwrap_err();
+        assert_eq!(error.errors[0].line, Some(1), "{error}");
+    }
+}
+
 #[test]
 fn every_error_names_the_line_it_is_on() {
     let error = read_ghostty_theme(

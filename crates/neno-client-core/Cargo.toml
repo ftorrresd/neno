@@ -30,7 +30,7 @@ thiserror = "2"
 # changes it keeping the user's comments and formatting.
 toml = "1.2.3"
 toml_edit = "0.25"
-tokio = { version = "1.54", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio = { version = "1.54", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 zeroize = "1.8"
 
 [build-dependencies]

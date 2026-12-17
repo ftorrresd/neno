@@ -38,6 +38,17 @@
 //!     SessionCreated session_created = 63;
 //!     GetStorage get_storage = 64;
 //!     Storage storage = 65;
+//!     PutFile put_file = 80;
+//!     PutReady put_ready = 81;
+//!     FileData file_data = 82;
+//!     FileAck file_ack = 83;
+//!     PutEnd put_end = 84;
+//!     PutDone put_done = 85;
+//!     GetFile get_file = 86;
+//!     GetReady get_ready = 87;
+//!     GetEnd get_end = 88;
+//!     CancelTransfer cancel_transfer = 89;
+//!     TransferCancelled transfer_cancelled = 90;
 //!     Ping ping = 100;
 //!     Pong pong = 101;
 //!     RemoveUnusedReleases remove_unused_releases = 110;
@@ -123,6 +134,24 @@
 //! message SessionCreated { SessionSummary session = 1; }
 //! message GetStorage {}
 //! message Storage { uint64 used = 1; uint64 quota = 2; }
+//! message PutFile {
+//!   string transfer_id = 1; bytes path = 2; string name = 3; uint64 size = 4;
+//!   IfExists if_exists = 5; string drop_session_id = 6; bool restart = 7;
+//! }
+//! enum IfExists { IF_EXISTS_REFUSE = 0; IF_EXISTS_REPLACE = 1; IF_EXISTS_KEEP_BOTH = 2; }
+//! message PutReady { uint64 offset = 1; bytes path = 2; }
+//! message FileData { uint64 offset = 1; bytes data = 2; }
+//! message FileAck { uint64 offset = 1; }
+//! message PutEnd { bytes sha256 = 1; }
+//! message PutDone { bytes path = 1; uint64 size = 2; }
+//! message GetFile {
+//!   bytes path = 1; uint64 offset = 2; uint64 window = 3;
+//!   uint64 expect_size = 4; uint64 expect_modified_ns = 5;
+//! }
+//! message GetReady { bytes path = 1; uint64 size = 2; uint64 modified_ns = 3; }
+//! message GetEnd { bytes sha256 = 1; }
+//! message CancelTransfer {}
+//! message TransferCancelled {}
 //! message Ping {}
 //! message Pong {}
 //! message RemoveUnusedReleases {}
@@ -199,6 +228,31 @@
 //! ([`ErrorCode::OtherRelease`]); an Interrupted Session it Recovers onto its
 //! own Release.
 //!
+//! # Transfers
+//!
+//! `neno-server transfer --stdio` moves files between the Client and the
+//! Host on an SSH channel of its own (ADR 0004), so bulk data never queues
+//! behind keystrokes on a terminal channel. After `Hello` (capability
+//! [`crate::capability::TRANSFER`]) it runs one Transfer at a time; every
+//! message of a Transfer carries the `request_id` of the request that
+//! started it.
+//!
+//! - **Upload:** [`PutFile`] → [`PutReady`] (`offset`: bytes already there
+//!   from an interrupted attempt with the same `transfer_id`), then
+//!   [`FileData`] from that offset, each answered by a [`FileAck`] once
+//!   written, then [`PutEnd`] with the SHA-256 of the whole file. The Host
+//!   checks the digest, makes the file private (0600) and renames it into
+//!   place atomically, never over an existing file unless [`IfExists`]
+//!   says so, and replies [`PutDone`].
+//! - **Download:** [`GetFile`] (from `offset`, resuming) → [`GetReady`],
+//!   then [`FileData`] while the Client's [`FileAck`]s keep at most
+//!   `window` bytes unacknowledged, then [`GetEnd`] with the SHA-256 of the
+//!   whole file.
+//! - [`CancelTransfer`] stops the Transfer and deletes its partial file;
+//!   [`TransferCancelled`] says nothing more of it follows.
+//!
+//! A refusal or failure is an [`Error`] with the Transfer's `request_id`.
+//!
 //! Field numbers are never reused. New messages and fields only add numbers
 //! (ADR 0009).
 
@@ -217,7 +271,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 100, 101, 110, 111"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111"
     )]
     pub body: Option<Body>,
 }
@@ -332,12 +386,51 @@ pub enum Body {
     #[prost(message, tag = "65")]
     Storage(Storage),
 
+    /// Client to a transfer channel: upload a file. The reply is a
+    /// [`PutReady`].
+    #[prost(message, tag = "80")]
+    PutFile(PutFile),
+    /// Transfer channel to Client: the reply to [`PutFile`]; send the data.
+    #[prost(message, tag = "81")]
+    PutReady(PutReady),
+    /// Either way: the next piece of a file.
+    #[prost(message, tag = "82")]
+    FileData(FileData),
+    /// Either way: the file's bytes up to `offset` are written.
+    #[prost(message, tag = "83")]
+    FileAck(FileAck),
+    /// Client to a transfer channel: the upload's data is complete. The
+    /// reply is a [`PutDone`].
+    #[prost(message, tag = "84")]
+    PutEnd(PutEnd),
+    /// Transfer channel to Client: the uploaded file is in place.
+    #[prost(message, tag = "85")]
+    PutDone(PutDone),
+    /// Client to a transfer channel: download a file. The reply is a
+    /// [`GetReady`], then the data.
+    #[prost(message, tag = "86")]
+    GetFile(GetFile),
+    /// Transfer channel to Client: the reply to [`GetFile`].
+    #[prost(message, tag = "87")]
+    GetReady(GetReady),
+    /// Transfer channel to Client: the download's data is complete.
+    #[prost(message, tag = "88")]
+    GetEnd(GetEnd),
+    /// Client to a transfer channel: stop the Transfer and delete its
+    /// partial file. The reply is a [`TransferCancelled`].
+    #[prost(message, tag = "89")]
+    CancelTransfer(CancelTransfer),
+    /// Transfer channel to Client: the reply to [`CancelTransfer`].
+    #[prost(message, tag = "90")]
+    TransferCancelled(TransferCancelled),
+
     /// Client to bridge: the Client's heartbeat. The reply is a [`Pong`].
     #[prost(message, tag = "100")]
     Ping(Ping),
     /// Bridge to Client: the reply to [`Ping`].
     #[prost(message, tag = "101")]
     Pong(Pong),
+
     /// Client to bridge: delete the Releases no Session uses any more. The
     /// reply is a [`ReleasesRemoved`].
     #[prost(message, tag = "110")]
@@ -400,6 +493,23 @@ pub enum ErrorCode {
     /// neno's saved state on this machine takes more than the total storage
     /// quota, so no new Session is started until some are terminated.
     StorageFull = 60,
+    /// The Transfer's destination exists, and the request didn't say to
+    /// replace it or keep both.
+    FileExists = 80,
+    /// The file that arrived doesn't have the SHA-256 the sender computed;
+    /// it was thrown away.
+    DigestMismatch = 81,
+    /// The destination's file system (or the user's disk quota there) has
+    /// no room for the file.
+    DiskFull = 82,
+    /// The file, or the directory it should go into, doesn't exist.
+    NoSuchFile = 83,
+    /// The path names something other than a regular file, such as a
+    /// directory.
+    NotAFile = 84,
+    /// The file changed since an interrupted Transfer started, so it can't
+    /// be resumed: start again from the beginning.
+    FileChanged = 85,
     /// The Session runs on another `neno-server` Release than the bridge
     /// asked: attach it through that Release's bridge (ADR 0009).
     OtherRelease = 110,
@@ -973,6 +1083,173 @@ pub struct Storage {
     pub quota: u64,
 }
 
+/// Uploads a file to the Host. The reply is a [`PutReady`], or an
+/// [`Error`]: [`ErrorCode::FileExists`] before any data is sent if the
+/// destination exists and `if_exists` is [`IfExists::Refuse`],
+/// [`ErrorCode::StorageFull`] for a Drop over the total storage quota,
+/// [`ErrorCode::DiskFull`], [`ErrorCode::NoSuchFile`],
+/// [`ErrorCode::PermissionDenied`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PutFile {
+    /// Chosen by the Client, the same on every attempt of one Transfer: an
+    /// interrupted attempt's partial file is found by it. 8 to 64 ASCII
+    /// letters, digits and `-`.
+    #[prost(string, tag = "1")]
+    pub transfer_id: String,
+    /// Where the file goes: an existing directory (the file goes inside it,
+    /// as `name`), or the file's own path in an existing directory.
+    /// Absolute, `~`, `~/...`, or relative to the home directory; empty for
+    /// the home directory. A path's bytes, which need not be UTF-8.
+    #[prost(bytes = "vec", tag = "2")]
+    pub path: Vec<u8>,
+    /// The file's name when `path` is a directory (or for a Drop): one path
+    /// component.
+    #[prost(string, tag = "3")]
+    pub name: String,
+    /// The file's size in bytes.
+    #[prost(uint64, tag = "4")]
+    pub size: u64,
+    /// What to do if the destination exists: an [`IfExists`].
+    #[prost(enumeration = "IfExists", tag = "5")]
+    pub if_exists: i32,
+    /// When set, the file is a Drop for this Session: it goes into the
+    /// Session's private Drops folder in the machine's cache directory and
+    /// counts against the total storage quota. `path` is ignored.
+    #[prost(string, tag = "6")]
+    pub drop_session_id: String,
+    /// Throw away what an interrupted attempt left, and start from the
+    /// beginning (the source changed).
+    #[prost(bool, tag = "7")]
+    pub restart: bool,
+}
+
+/// What to do when a Transfer's destination already exists. Nothing is
+/// ever overwritten without [`IfExists::Replace`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum IfExists {
+    /// Refuse with [`ErrorCode::FileExists`].
+    Refuse = 0,
+    /// Replace it (the user decided to overwrite it).
+    Replace = 1,
+    /// Keep both: give the new file a free name (`name-1.ext`, ...).
+    KeepBoth = 2,
+}
+
+/// The reply to [`PutFile`]: send the data from `offset`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PutReady {
+    /// Bytes an interrupted attempt already delivered; the data starts
+    /// here. 0 for a fresh upload.
+    #[prost(uint64, tag = "1")]
+    pub offset: u64,
+    /// The absolute path the file will have (unless [`IfExists::KeepBoth`]
+    /// has to pick another name).
+    #[prost(bytes = "vec", tag = "2")]
+    pub path: Vec<u8>,
+}
+
+/// The next piece of a file. At most [`MAX_FILE_DATA`] bytes.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct FileData {
+    /// Where in the file the piece starts: exactly where the last ended.
+    #[prost(uint64, tag = "1")]
+    pub offset: u64,
+    /// The bytes.
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: Vec<u8>,
+}
+
+/// The most bytes one [`FileData`] carries.
+pub const MAX_FILE_DATA: usize = 256 * 1024;
+
+/// The receiver has written the file's bytes before `offset`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct FileAck {
+    /// Bytes written so far.
+    #[prost(uint64, tag = "1")]
+    pub offset: u64,
+}
+
+/// The upload's data is all sent. The reply is a [`PutDone`], or
+/// [`ErrorCode::DigestMismatch`] (the file is thrown away),
+/// [`ErrorCode::FileExists`] (one appeared meanwhile; the data stays for a
+/// retry with the same `transfer_id`).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PutEnd {
+    /// The SHA-256 of the whole file (32 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub sha256: Vec<u8>,
+}
+
+/// The uploaded file is verified and in place.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PutDone {
+    /// Its absolute path.
+    #[prost(bytes = "vec", tag = "1")]
+    pub path: Vec<u8>,
+    /// Its size.
+    #[prost(uint64, tag = "2")]
+    pub size: u64,
+}
+
+/// Downloads a file from the Host. The reply is a [`GetReady`], then
+/// [`FileData`] from `offset` and a [`GetEnd`]; or an [`Error`]:
+/// [`ErrorCode::NoSuchFile`], [`ErrorCode::NotAFile`],
+/// [`ErrorCode::PermissionDenied`], [`ErrorCode::FileChanged`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetFile {
+    /// The file: absolute, `~/...`, or relative to the home directory.
+    #[prost(bytes = "vec", tag = "1")]
+    pub path: Vec<u8>,
+    /// Bytes the Client already has from an interrupted attempt; the data
+    /// starts here.
+    #[prost(uint64, tag = "2")]
+    pub offset: u64,
+    /// The most bytes sent and not yet acknowledged; 0 for the Host's
+    /// default.
+    #[prost(uint64, tag = "3")]
+    pub window: u64,
+    /// When resuming: the size the file had, from the first [`GetReady`].
+    /// If it differs now, the reply is [`ErrorCode::FileChanged`].
+    #[prost(uint64, tag = "4")]
+    pub expect_size: u64,
+    /// When resuming: the modification time the file had.
+    #[prost(uint64, tag = "5")]
+    pub expect_modified_ns: u64,
+}
+
+/// The reply to [`GetFile`]: the data follows.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetReady {
+    /// The file's absolute path.
+    #[prost(bytes = "vec", tag = "1")]
+    pub path: Vec<u8>,
+    /// Its size: the data ends there.
+    #[prost(uint64, tag = "2")]
+    pub size: u64,
+    /// Its modification time, in nanoseconds since the Unix epoch.
+    #[prost(uint64, tag = "3")]
+    pub modified_ns: u64,
+}
+
+/// The download's data is all sent.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetEnd {
+    /// The SHA-256 of the whole file as read (32 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub sha256: Vec<u8>,
+}
+
+/// Stops the Transfer the envelope's `request_id` started, and deletes the
+/// partial file of an upload.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CancelTransfer {}
+
+/// The reply to [`CancelTransfer`]: nothing more of that Transfer follows.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TransferCancelled {}
+
 /// The Client's heartbeat on a bridge channel: a link that carries no
 /// [`Pong`] back in time is dead. Answered on any channel that isn't a
 /// terminal channel yet ([`crate::capability::PING`]).
@@ -982,6 +1259,7 @@ pub struct Ping {}
 /// The reply to [`Ping`].
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Pong {}
+
 /// Asks a bridge to delete every installed Release that is older than its
 /// own and that no Session uses any more: no Session record names it, on
 /// any machine sharing the home directory, and no program runs from it on
