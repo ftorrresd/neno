@@ -1,0 +1,15 @@
+# Recipes: the worker types their commands at the prompt, once, after approval
+
+A Recipe is a named set of Tabs, each with a Host, a starting directory and commands, that neno opens in one step. It is the first neno feature that runs commands on purpose. Everywhere else neno avoids doing that: Drops never press Enter, and Recovery never reruns commands. So Recipe commands run under four constraints.
+
+- **The worker types them, at the prompt.** A Recipe Tab's commands and starting directory are handed to the worker when its Session is created. The new shell starts directly in that directory. The worker types each command and presses Enter only when shell integration reports the prompt is ready, and starts the next command only after the previous one returns to the prompt. A command that exits non-zero stops the rest and raises an Alert on the Tab. Because the worker does this, a Recipe finishes even if the Client's computer sleeps or the network drops. We rejected having the Client type the commands after a delay: that races the user's rc files and password prompts, and it stops whenever the Client goes away. Shells without neno's shell integration (anything except bash and zsh) get their commands listed in a banner instead of typed.
+- **They run once per Session.** Each Session records which Recipe and Tab created it, in its metadata on the Host. Opening a Recipe again focuses its open Tabs, attaches detached Sessions, Recovers Interrupted ones, and creates only the missing Sessions. Commands run only in Sessions the Recipe creates. Recovery never reruns them. A "Run Recipe commands again" command, offered only in Tabs a Recipe created, types them again under the same rules.
+- **They run after approval.** Coding agents can edit the config file through the configuration skill (ADR 0013), so an edit could silently add a dangerous command. Before running a Recipe's commands for the first time, and again whenever they've changed, neno shows them and asks. Approvals are remembered in the Workspace state file by a hash of the commands, so each computer asks once.
+- **They are called Recipes, not profiles.** "Profile" already means the shell's login profile, which neno's shell integration emulates, and in other terminals it means appearance and shell settings.
+
+## Consequences
+
+- Recipes live in the config file next to the Hosts they reference. A Recipe may span Hosts; opening it opens or focuses each Host's window (ADR 0003).
+- Every Recipe is its own command, `recipe.open.<name>` (ADR 0016), so it can be found in the command palette and bound in `[keys]`. `neno --recipe <name>` opens one from a terminal. No Recipe opens by itself at launch, because Workspace restore already reopens what was open.
+- Creating a Session can carry a Recipe Tab's commands and starting directory. This is in the first `neno-server` Release, so it needs no fallback for older servers (ADR 0009).
+- The configuration skill documents Recipes, and CI runs its Recipe examples through `neno config check`.

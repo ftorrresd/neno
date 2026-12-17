@@ -26,6 +26,10 @@ _Avoid_: Pane, view, split
 The saved set of open Connections and their tabs, restored when neno launches.
 _Avoid_: Layout
 
+**Recipe**:
+A named, saved set of Tabs, each with its Host, starting directory and commands, that neno opens in one step. Opening a Recipe again reuses the Sessions it created before, and its commands run only in Sessions it creates.
+_Avoid_: Profile (that is the shell's login profile), preset, startup, layout
+
 ### Sessions
 
 **Session**:

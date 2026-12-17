@@ -4,7 +4,7 @@ Status: ready-for-agent
 
 > Your terminal. Anywhere. Always there.
 
-This spec replaces the earlier "Moorline" product specification. It uses the vocabulary in GLOSSARY.md and follows ADRs 0001–0016.
+This spec replaces the earlier "Moorline" product specification. It uses the vocabulary in GLOSSARY.md and follows ADRs 0001–0017.
 
 ## Problem Statement
 
@@ -351,7 +351,7 @@ The earlier "session manager RSS" budget is gone along with the daemon. A failed
 
 ## Further Notes
 
-- **Related specs.** Themes and the command palette, both part of milestone 3, have their own specs in the tracker: `themes` and `command-palette`.
+- **Related specs.** Themes, the command palette and Recipes, all part of milestone 3, have their own specs in the tracker: `themes`, `command-palette` and `recipes`. The worker side of Recipes ships in the first `neno-server` Release.
 - **Milestones.** Each one is testable before the next exists.
   1. **Server core:** the session worker, persistence, reboot recovery and Control, exercised with a simple attach command from any existing terminal, with no GUI.
   2. **Client core, headless:** SSH, installing and Updating `neno-server`, the bridge protocol and the configuration file, tested in CI against the container Hosts. The configuration skill is written here, as soon as the configuration format exists (ADR 0013).
