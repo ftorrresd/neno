@@ -54,7 +54,13 @@ impl Layout {
 
     /// This machine's state directory.
     pub fn machine_state_dir(&self) -> PathBuf {
-        self.state_home.join("neno/machines").join(&self.machine)
+        self.machines_dir().join(&self.machine)
+    }
+
+    /// The directory holding every machine's state directory: machines that
+    /// share a home directory each have their own in it.
+    pub fn machines_dir(&self) -> PathBuf {
+        self.state_home.join("neno/machines")
     }
 
     /// This machine's cache directory.
