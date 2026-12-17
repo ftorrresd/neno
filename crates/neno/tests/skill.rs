@@ -183,8 +183,17 @@ fn the_skill_is_a_standard_skill_md() {
     );
 }
 
+/// Every Markdown file of the skill, by its path in the skill's folder.
+fn skill_markdown() -> BTreeMap<PathBuf, String> {
+    files_under(&skill_in_repository())
+        .into_iter()
+        .filter(|(path, _)| path.extension().is_some_and(|extension| extension == "md"))
+        .map(|(path, bytes)| (path, String::from_utf8(bytes).unwrap()))
+        .collect()
+}
+
 /// The skill sends agents to `neno config path`, `check` and `schema`
-/// instead of guessing, and every `neno …` command it names exists.
+/// instead of guessing, and every `neno …` command its files name exists.
 #[test]
 fn the_skill_names_only_neno_commands_that_exist() {
     let text = skill_md();
@@ -198,7 +207,14 @@ fn the_skill_names_only_neno_commands_that_exist() {
 
     let sandbox = Sandbox::new();
     let mut named = 0;
-    for span in text.split('`').skip(1).step_by(2) {
+    let markdown = skill_markdown();
+    let spans = markdown.iter().flat_map(|(file, text)| {
+        text.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(move |span| (file, span))
+    });
+    for (file, span) in spans {
         let Some(arguments) = span.strip_prefix("neno ") else {
             continue;
         };
@@ -211,8 +227,33 @@ fn the_skill_names_only_neno_commands_that_exist() {
         let mut args = subcommands.clone();
         args.push("--help");
         let output = run(&mut sandbox.neno(&args));
-        assert!(output.status.success(), "`{span}` in SKILL.md: {output:?}");
+        assert!(
+            output.status.success(),
+            "`{span}` in {}: {output:?}",
+            file.display()
+        );
         named += 1;
     }
     assert!(named >= 3);
+}
+
+/// Topics in files of their own (Recipes) are reached through a link in
+/// SKILL.md, which must lead to a file of the skill.
+#[test]
+fn every_file_skill_md_links_to_is_in_the_skill() {
+    let files = files_under(&skill_in_repository());
+    let text = skill_md();
+    let mut linked = Vec::new();
+    for link in text.split("](").skip(1) {
+        let target = link.split(')').next().unwrap();
+        if target.contains("://") || target.starts_with('#') {
+            continue;
+        }
+        assert!(
+            files.contains_key(Path::new(target)),
+            "SKILL.md links to {target}, which isn't in skills/neno-config/"
+        );
+        linked.push(target);
+    }
+    assert!(linked.contains(&"recipes.md"), "{linked:?}");
 }
