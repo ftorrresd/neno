@@ -162,7 +162,11 @@ pub fn documented_failures(doc: &str) -> Vec<String> {
         if !in_section {
             continue;
         }
-        let Some(first) = line.trim().strip_prefix('|').and_then(|r| r.split('|').next()) else {
+        let Some(first) = line
+            .trim()
+            .strip_prefix('|')
+            .and_then(|r| r.split('|').next())
+        else {
             continue;
         };
         let first = first.trim();
@@ -175,6 +179,7 @@ pub fn documented_failures(doc: &str) -> Vec<String> {
 
 /// The rows of the first Markdown table after the line that starts with
 /// `heading`: the first two cells of each row, without the header row.
+#[cfg(test)]
 pub fn table_after(text: &str, heading: &str) -> Vec<(String, String)> {
     let mut lines = text.lines().skip_while(|line| !line.starts_with(heading));
     let mut rows = Vec::new();
@@ -323,19 +328,13 @@ pub fn ci_perf(args: &[&str]) -> Result<(), String> {
         let results = perf_dir.join("results.tsv");
         let _ = std::fs::remove_file(&results);
         let mut test = cargo();
-        test.args([
-            "test",
-            "--release",
-            "--package",
-            "neno",
-            "--test",
-            "perf",
-        ])
-        .env("NENO_EMBED_SERVER", &stripped_server)
-        .env("NENO_PERF_TESTS", "1")
-        .env("NENO_CONTAINER_TESTS", "1")
-        .env("NENO_SERVER_BIN", &server)
-        .env("NENO_PERF_RESULTS", &results);
+        test.args(["test", "--release", "--package", "neno", "--test", "perf"])
+            .env("NENO_EMBED_SERVER", &stripped_server)
+            .env("NENO_PERF_TESTS", "1")
+            .env("NENO_CONTAINER_TESTS", "1")
+            // The Release the Client embeds, for the Host and local Sessions.
+            .env("NENO_SERVER_BIN", &stripped_server)
+            .env("NENO_PERF_RESULTS", &results);
         // Judge whatever was measured even if the harness failed part way.
         let ran = run(&mut test);
         let text = std::fs::read_to_string(&results).unwrap_or_default();
@@ -356,13 +355,16 @@ pub fn ci_perf(args: &[&str]) -> Result<(), String> {
     } else {
         rows
     };
-    let table = report(&rows);
+    let table = format!("{}\n{}", machine(), report(&rows));
     let report_path = perf_dir.join("report.md");
     std::fs::write(&report_path, &table).map_err(|e| format!("{}: {e}", report_path.display()))?;
     println!("{table}");
     println!("(also in {})", report_path.display());
     if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
-        append(Path::new(&summary), &format!("## Performance budgets\n\n{table}\n"))?;
+        append(
+            Path::new(&summary),
+            &format!("## Performance budgets\n\n{table}\n"),
+        )?;
     }
     let failed = failures(&rows);
     if failed.is_empty() {
@@ -375,6 +377,37 @@ pub fn ci_perf(args: &[&str]) -> Result<(), String> {
             failed.join(", ")
         ))
     }
+}
+
+/// The machine the measurements ran on, as a line of the report: its CPU,
+/// memory, kernel and load (other jobs on a shared machine slow timings).
+fn machine() -> String {
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let cpuinfo = read("/proc/cpuinfo");
+    let model = cpuinfo
+        .lines()
+        .find_map(|line| line.strip_prefix("model name"))
+        .and_then(|rest| rest.split_once(':'))
+        .map(|(_, model)| model.trim().to_owned())
+        .unwrap_or_else(|| "unknown CPU".to_owned());
+    let cpus = cpuinfo
+        .lines()
+        .filter(|line| line.starts_with("processor"))
+        .count();
+    let memory = read("/proc/meminfo")
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse::<f64>().ok())
+        .map(|kb| format!("{:.1} GiB", kb / 1024.0 / 1024.0))
+        .unwrap_or_default();
+    let kernel = read("/proc/sys/kernel/osrelease");
+    let load = read("/proc/loadavg");
+    let load: Vec<&str> = load.split_whitespace().take(3).collect();
+    format!(
+        "Measured on {model}, {cpus} CPUs, {memory} memory, Linux {}, load average {}.\n",
+        kernel.trim(),
+        load.join(" ")
+    )
 }
 
 fn strip(binary: &Path, to: &Path) -> Result<PathBuf, String> {
@@ -570,7 +603,9 @@ mod tests {
         let doc = std::fs::read_to_string(workspace_root().join("docs/performance.md")).unwrap();
         for id in documented_failures(&doc) {
             assert!(
-                BUDGETS.iter().any(|b| b.measurements.contains(&id.as_str())),
+                BUDGETS
+                    .iter()
+                    .any(|b| b.measurements.contains(&id.as_str())),
                 "docs/performance.md lists an unknown measurement {id:?}"
             );
         }
