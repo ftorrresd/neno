@@ -121,12 +121,13 @@ impl Connection {
     }
 
     /// Takes the configuration in effect: the commands and the keys bound
-    /// to them, and the font. While the config file as saved can't be used, the window
-    /// says so in its title (`neno config check` shows why); the last good
-    /// configuration stays in effect.
+    /// to them, the Theme, the font and bold brightening. While the config
+    /// file as saved can't be used, the window says so in its title (`neno
+    /// config check` shows why); the last good configuration stays in
+    /// effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
-        self.set_font(&Look::from_config(config.config()).font, surface);
+        self.set_look(&Look::from_config(config.config()), surface);
         let problem = config.problem();
         if problem != self.config_problem {
             self.config_problem = problem;
@@ -194,6 +195,34 @@ impl Connection {
             _ => {}
         }
         Next::Open
+    }
+
+    /// Draws the window with `look` from now on. A new Theme repaints every
+    /// Tab, scrollback included, without reattaching: its colours become
+    /// each replica's defaults, so colours programs set stay on top, and
+    /// the Sessions' workers get them as presentation facts (the Theme is
+    /// kept, not previewed). A new font refits the window
+    /// ([`Connection::set_font`]).
+    pub fn set_look(&mut self, look: &Look, surface: &mut dyn Surface) {
+        self.set_font(&look.font, surface);
+        if look.bold_is_bright != self.look.bold_is_bright {
+            self.look.bold_is_bright = look.bold_is_bright;
+            self.view.set_bold_is_bright(look.bold_is_bright);
+            surface.request_redraw();
+        }
+        if look.theme != self.look.theme {
+            self.look.theme = look.theme.clone();
+            self.colors = self.look.default_colors();
+            for tab in &mut self.tabs {
+                tab.set_colors(&self.colors);
+            }
+            self.view.set_colors(&self.colors);
+            let facts = self.presentation();
+            for tab in &mut self.tabs {
+                tab.set_presentation(&facts);
+            }
+            surface.request_redraw();
+        }
     }
 
     /// Draws with `font` from now on (a family that isn't installed is

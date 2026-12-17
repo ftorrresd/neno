@@ -98,6 +98,19 @@ impl Tab {
         }
     }
 
+    /// Gives the replica a new Theme's colours as its defaults: every row,
+    /// scrollback included, is drawn in them from now on, and colours
+    /// programs set stay on top. The Session isn't reattached.
+    pub fn set_colors(&mut self, colors: &DefaultColors) {
+        if let Some(terminal) = self
+            .session
+            .as_deref_mut()
+            .and_then(AttachedSession::terminal_mut)
+        {
+            let _ = terminal.set_default_colors(colors);
+        }
+    }
+
     pub fn set_presentation(&mut self, facts: &PresentationFacts) {
         if let Some(session) = self.attached() {
             let _ = session.set_presentation(facts.clone());

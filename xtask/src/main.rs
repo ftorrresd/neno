@@ -104,11 +104,12 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// Runs neno-render's golden-image tests (the terminal's and the
-/// widgets'), rewriting the images when `update` is set.
+/// Runs the golden-image tests: neno-render's (the terminal's and the
+/// widgets') and the app's (a window's Theme, against a local Session),
+/// rewriting the images when `update` is set.
 fn golden(update: bool) -> Result<(), String> {
-    let mut command = cargo();
-    command.args([
+    let mut render = cargo();
+    render.args([
         "test",
         "--package",
         "neno-render",
@@ -117,10 +118,27 @@ fn golden(update: bool) -> Result<(), String> {
         "--test",
         "ui_golden",
     ]);
-    if update {
-        command.env("NENO_UPDATE_GOLDEN", "1");
+    // The app's draw a Session on a `neno-server` cargo builds.
+    let mut server = cargo();
+    server.args(["build", "--package", "neno-server"]);
+    let mut app = cargo();
+    app.args([
+        "test",
+        "--package",
+        "neno",
+        "--test",
+        "connection",
+        "--",
+        "golden",
+    ]);
+    for command in [&mut render, &mut app] {
+        if update {
+            command.env("NENO_UPDATE_GOLDEN", "1");
+        }
     }
-    run(&mut command)
+    run(&mut render)?;
+    run(&mut server)?;
+    run(&mut app)
 }
 
 /// Builds the static `neno-server` and returns its path. A build with a
