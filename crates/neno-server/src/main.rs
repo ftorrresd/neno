@@ -16,6 +16,7 @@ mod releases;
 mod saved;
 mod sessions;
 mod storage;
+mod transfer;
 mod worker;
 
 use std::ffi::OsString;
@@ -86,6 +87,19 @@ enum Command {
         stdio: bool,
         /// The most bytes neno's saved state on this machine may take
         /// before new Sessions are refused.
+        #[arg(long, default_value_t = storage::DEFAULT_TOTAL_QUOTA)]
+        storage_quota: u64,
+    },
+    /// Move files between a Client and this machine (uploads, downloads
+    /// and Drops) on stdin and stdout. Clients start it over SSH, on a
+    /// channel of its own.
+    Transfer {
+        /// Speak the transfer protocol on stdin and stdout (the only way
+        /// today).
+        #[arg(long, required = true)]
+        stdio: bool,
+        /// The most bytes neno's saved state and Drops on this machine may
+        /// take: a Drop that would go over it is refused.
         #[arg(long, default_value_t = storage::DEFAULT_TOTAL_QUOTA)]
         storage_quota: u64,
     },
@@ -231,6 +245,10 @@ fn main() -> ExitCode {
             stdio: _,
             storage_quota,
         } => bridge::run(bridge::BridgeArgs { storage_quota }),
+        Command::Transfer {
+            stdio: _,
+            storage_quota,
+        } => transfer::run(transfer::TransferArgs { storage_quota }),
         Command::Neno { args } => in_session::run(args),
         Command::ExecShell { shell, args } => worker::shell::exec_login_shell(&shell, &args),
     }

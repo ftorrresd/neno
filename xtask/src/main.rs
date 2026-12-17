@@ -203,6 +203,9 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-client-core", "auth"),
     ("neno-client-core", "sessions"),
     ("neno-client-core", "releases"),
+    ("neno-client-core", "transfers"),
+    // Also needs a display (NENO_DISPLAY_TESTS=1); skipped without one.
+    ("neno", "display"),
     ("neno-server", "hosts_zsh"),
 ];
 

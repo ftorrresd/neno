@@ -7,13 +7,38 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The library is the Client's desktop app (`neno::app`), so tests can drive
+# it; the binary is its command line.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "neno"
+path = "src/main.rs"
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 neno-client-core = { path = "../neno-client-core" }
+neno-platform = { path = "../neno-platform" }
+neno-proto = { path = "../neno-proto" }
+neno-render = { path = "../neno-render" }
+neno-theme = { path = "../neno-theme" }
+neno-vt = { path = "../neno-vt" }
 serde_json = "1"
+# The client core's runtime: SSH, bridges and Sessions run on its threads
+# while the event loop owns the windows.
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+neno-test-hosts = { path = "../neno-test-hosts" }
 tempfile = "3"
 
 [lints]
 workspace = true
+
+# Opens real windows on the display in the environment: needs the main
+# thread, so no libtest harness. Skipped unless NENO_DISPLAY_TESTS=1 and
+# NENO_CONTAINER_TESTS=1.
+[[test]]
+name = "display"
+harness = false
