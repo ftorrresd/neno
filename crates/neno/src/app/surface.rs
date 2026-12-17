@@ -1,5 +1,6 @@
 //! What a window's state needs from the window on screen.
 
+use neno_platform::Clipboard;
 use neno_render::ui::{CursorShape, ResizeDirection};
 use neno_render::{Damage, Frame};
 
@@ -70,6 +71,17 @@ pub trait Surface {
     fn set_cursor(&mut self, shape: CursorShape) {
         let _ = shape;
     }
+
+    /// Puts `text` on `clipboard`.
+    fn set_clipboard(&mut self, clipboard: Clipboard, text: String) {
+        let _ = (clipboard, text);
+    }
+
+    /// Asks for the text on `clipboard`, which comes as
+    /// [`neno_platform::Event::ClipboardText`].
+    fn read_clipboard(&mut self, clipboard: Clipboard) {
+        let _ = clipboard;
+    }
 }
 
 impl Surface for neno_platform::Window {
@@ -131,5 +143,13 @@ impl Surface for neno_platform::Window {
 
     fn set_cursor(&mut self, shape: CursorShape) {
         neno_platform::Window::set_cursor(self, shape);
+    }
+
+    fn set_clipboard(&mut self, clipboard: Clipboard, text: String) {
+        neno_platform::Window::set_clipboard(self, clipboard, text);
+    }
+
+    fn read_clipboard(&mut self, clipboard: Clipboard) {
+        neno_platform::Window::read_clipboard(self, clipboard);
     }
 }

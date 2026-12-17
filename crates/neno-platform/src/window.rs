@@ -14,6 +14,7 @@ use winit::window::{
 };
 
 use crate::PlatformError;
+use crate::clipboard::{Clipboard, Request};
 use crate::keyboard::Keyboard;
 use crate::pacing::{FramePacer, Pace};
 
@@ -61,6 +62,10 @@ pub struct Window {
     pub(crate) occluded: bool,
     /// A size the window took at once on request, for a `Resized` event.
     pub(crate) resized: Option<(u32, u32)>,
+    /// Where the pointer last moved to (physical pixels).
+    pub(crate) pointer: (f64, f64),
+    /// What this window asked of the clipboards, served by the runner.
+    pub(crate) clipboard: Vec<Request>,
 }
 
 impl Window {
@@ -76,6 +81,8 @@ impl Window {
             focused: false,
             occluded: false,
             resized: None,
+            pointer: (0.0, 0.0),
+            clipboard: Vec::new(),
         }
     }
 
@@ -114,6 +121,19 @@ impl Window {
     /// The keyboard state (modifiers held).
     pub fn keyboard(&self) -> &Keyboard {
         &self.keyboard
+    }
+
+    /// Puts `text` on `clipboard`. On Wayland this takes effect only once
+    /// this process has had a key press or click (the display server wants
+    /// one); a write before that waits for it.
+    pub fn set_clipboard(&mut self, clipboard: Clipboard, text: String) {
+        self.clipboard.push(Request::Write(clipboard, text));
+    }
+
+    /// Asks for the text on `clipboard`: a [`crate::Event::ClipboardText`]
+    /// brings it.
+    pub fn read_clipboard(&mut self, clipboard: Clipboard) {
+        self.clipboard.push(Request::Read(clipboard));
     }
 
     /// Asks for a new surface size in physical pixels. The display server

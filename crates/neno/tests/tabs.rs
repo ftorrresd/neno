@@ -219,10 +219,10 @@ impl Window {
     }
 
     fn pointer(&mut self, event: PointerEvent) {
-        let connection = self.connection.as_mut().expect("open");
-        let next = connection.pointer(event, &mut self.surface);
-        self.record(next);
-        self.draw();
+        self.event(Event::Pointer {
+            event,
+            mods: Mods::empty(),
+        });
     }
 
     fn record(&mut self, next: Next) {

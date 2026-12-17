@@ -112,6 +112,13 @@ pub(super) struct HostEntry {
     /// directory, and relative paths are relative to it.
     #[schemars(length(min = 1))]
     pub identity_file: Option<String>,
+    /// Whether programs on this Host may put text on this computer's
+    /// clipboard (OSC 52, as when vim or tmux yanks). Only the window in
+    /// Control of a Session takes them. Programs can never read the
+    /// clipboard, whatever this says. Default: true; false locks down a
+    /// Host you don't trust.
+    #[schemars(extend("default" = true))]
+    pub clipboard_write: Option<bool>,
 }
 
 /// One Recipe: its Tabs, and the Host they open on unless they name

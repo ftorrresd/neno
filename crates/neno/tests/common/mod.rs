@@ -6,6 +6,7 @@
 
 pub mod keys;
 pub mod local;
+pub mod window;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

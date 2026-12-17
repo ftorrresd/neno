@@ -16,13 +16,15 @@
 mod tabs;
 mod title_bar;
 
+mod clipboard;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neno_client_core::config::Host;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
-use neno_platform::Event;
+use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
 use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
@@ -36,6 +38,7 @@ use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
 use tabs::NewTabMenu;
+use clipboard::ClipboardState;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -104,6 +107,11 @@ pub struct Connection {
     cursor: Option<CursorShape>,
     /// The text field the input method composes for, if not the terminal.
     ime_field: Option<ImeRequest>,
+    /// A paste into the open dialog's or menu's field waits for this
+    /// clipboard's text.
+    field_paste: Option<Clipboard>,
+    /// Selection, copy and paste.
+    clipboard: ClipboardState,
 }
 
 impl Connection {
@@ -150,6 +158,8 @@ impl Connection {
             next_banner: title_bar::FIRST_FAILURE_BANNER,
             cursor: None,
             ime_field: None,
+            field_paste: None,
+            clipboard: ClipboardState::default(),
             host,
         };
         connection.view.fit_notice(grid);
@@ -245,6 +255,14 @@ impl Connection {
                     surface.request_redraw();
                 } else if let Some(tab) = self.active_tab_mut() {
                     tab.input(text.as_bytes());
+                    self.typed(surface);
+                }
+                Next::Open
+            }
+            Event::Pointer { event, mods } => self.pointer(event, mods, surface),
+            Event::ClipboardText { clipboard, text } => {
+                if !self.paste_into_field(clipboard, text.as_deref(), surface) {
+                    self.clipboard_text(clipboard, text, surface);
                 }
                 Next::Open
             }
@@ -353,8 +371,12 @@ impl Connection {
                     keys,
                     ..
                 } = self;
-                if let Some(tab) = tabs.iter_mut().find(|tab| Some(tab.id) == *active) {
-                    tab.key(&key, encoder, keys);
+                let sent = tabs
+                    .iter_mut()
+                    .find(|tab| Some(tab.id) == *active)
+                    .is_some_and(|tab| tab.key(&key, encoder, keys));
+                if sent {
+                    self.typed(surface);
                 }
             }
         }
@@ -370,12 +392,13 @@ impl Connection {
         if command.availability(&self.command_context()) != Availability::Enabled {
             return Next::Open;
         }
-        // Each command's ticket runs it here: the clipboard (24), the host
-        // picker (26), the palette and its value steps (command-palette 02
+        // Each command's ticket runs it here: the host picker (26), the palette and its value steps (command-palette 02
         // and 04), Control (29), Update and Move (30), Terminate and the
         // config file's location (31), Transfers (35), Themes (themes 06)
         // and Recipes (recipes 05 and 07).
         match id.as_str() {
+            ids::CLIPBOARD_COPY => self.copy(surface),
+            ids::CLIPBOARD_PASTE => self.paste(Clipboard::Standard, surface),
             ids::TAB_NEW => self.open_new_tab(surface),
             ids::TAB_CLOSE => {
                 if let Some(active) = self.active {
@@ -499,8 +522,12 @@ impl Connection {
         let mut labels = false;
         let mut ended = Vec::new();
         let mut lost = Vec::new();
+        let mut clipboard_writes = Vec::new();
         for tab in &mut self.tabs {
-            let changes = tab.read_events(deadline, &self.colors);
+            let mut changes = tab.read_events(deadline, &self.colors);
+            if !changes.clipboard.is_empty() {
+                clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
+            }
             let active = Some(tab.id) == self.active;
             if active && changes.caught_up {
                 self.view.invalidate();
@@ -513,6 +540,9 @@ impl Connection {
             } else if let Some(reason) = changes.lost {
                 lost.push((tab.id, reason));
             }
+        }
+        for (tab, writes) in clipboard_writes {
+            self.clipboard_writes(tab, writes, surface);
         }
         if more {
             // Read the rest after the next frame.

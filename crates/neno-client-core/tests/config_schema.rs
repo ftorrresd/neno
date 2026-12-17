@@ -44,7 +44,24 @@ fn the_schema_is_draft_2020_12_and_describes_hosts() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(properties, ["address", "identity-file", "port", "user"]);
+    assert_eq!(
+        properties,
+        [
+            "address",
+            "clipboard-write",
+            "identity-file",
+            "port",
+            "user"
+        ]
+    );
+    assert_eq!(
+        host["properties"]["clipboard-write"],
+        json!({
+            "description": host["properties"]["clipboard-write"]["description"],
+            "type": "boolean",
+            "default": true,
+        })
+    );
     assert_eq!(
         host["properties"]["port"],
         json!({
@@ -205,6 +222,9 @@ fn the_schema_and_the_parser_agree() {
         "[hosts.web]\nuser = \"\"\n",
         "[hosts.web]\nidentity-file = \"\"\n",
         "theme = \"Dracula\"\n",
+        "[hosts.web]\nclipboard-write = false\n",
+        "[hosts.web]\nclipboard-write = true\n",
+        "[hosts.web]\nclipboard-write = \"no\"\n",
         // Recipes, on a Host the file defines (the schema can't know which
         // Hosts exist, so unknown Hosts are left to the parser's tests).
         "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\ndirectory = \"~/api\"\ncommands = [\"make run\"]\nfocus = true\n",

@@ -237,6 +237,11 @@ impl View {
         self.cell_at(0, 0)
     }
 
+    /// The space between the terminal area's edges and its cells.
+    pub fn padding(&self) -> u32 {
+        self.renderer.padding()
+    }
+
     /// Cell `(col, row)` of the terminal in physical pixels in the window.
     fn cell_at(&self, col: u16, row: u16) -> (u32, u32, u32, u32) {
         let cell = self.renderer.cell_size();

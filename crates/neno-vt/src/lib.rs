@@ -22,8 +22,13 @@ mod key;
 mod render_state;
 mod terminal_setup;
 
+// Selection and paste for the Client (ticket 24).
+mod ffi_selection;
+mod selection;
+
 pub use key::*;
 pub use render_state::*;
+pub use selection::{ClickSettings, PointerAt, SelectionLayout, encode_paste};
 pub use terminal_setup::*;
 
 use std::ffi::c_void;
@@ -218,6 +223,9 @@ pub struct Terminal {
     raw: NonNull<ffi::GhosttyTerminalImpl>,
     /// From `Box::into_raw`, freed on drop; also the callbacks' USERDATA.
     effects: NonNull<Effects>,
+    /// The pointer's selection gesture, made on the first press. Dropped
+    /// after the terminal is freed (fields drop after `Drop::drop`).
+    gesture: Option<selection::Gesture>,
 }
 
 // SAFETY: a terminal has no thread affinity; it only must not be used from two
@@ -261,7 +269,11 @@ impl Terminal {
     /// allocator and gives it its [`Effects`], with side effects off.
     fn adopt(raw: NonNull<ffi::GhosttyTerminalImpl>) -> Result<Terminal, Error> {
         let effects = NonNull::from(Box::leak(Box::<Effects>::default()));
-        let terminal = Terminal { raw, effects };
+        let terminal = Terminal {
+            raw,
+            effects,
+            gesture: None,
+        };
         // SAFETY: the handle is live, and USERDATA takes the pointer itself;
         // it stays valid until the terminal is freed.
         check(unsafe {

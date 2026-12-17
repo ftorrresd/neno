@@ -4,9 +4,11 @@
 //! open Tabs; the new-tab menu), keys while a dialog or menu is open,
 //! banners, and where the input method composes.
 
+use neno_platform::Clipboard;
 use neno_render::ui::{
     Banner, BannerKind, KeyInput, KeyResult, PointerEvent, PointerResult, TextPurpose, UiAction,
 };
+use neno_vt::Mods;
 
 use super::super::surface::Surface;
 use super::{Connection, Next};
@@ -21,7 +23,12 @@ impl Connection {
     /// Handles a pointer event (physical pixels from the window's top-left
     /// corner): the title bar, banners and any open dialog or menu take
     /// it first; what they leave is the terminal's.
-    pub fn pointer(&mut self, event: PointerEvent, surface: &mut dyn Surface) -> Next {
+    pub(super) fn pointer(
+        &mut self,
+        event: PointerEvent,
+        mods: Mods,
+        surface: &mut dyn Surface,
+    ) -> Next {
         let result = self.view.ui_mut().pointer(event);
         if let PointerEvent::Moved { x, y } = event {
             let shape = self.view.ui_mut().cursor_at(x, y);
@@ -33,10 +40,14 @@ impl Connection {
         let next = match result {
             PointerResult::Handled(Some(action)) => self.ui_action(action, surface),
             PointerResult::Handled(None) => Next::Open,
-            // Selection (ticket 24) and mouse reports (23) take it here, in
-            // the terminal area's coordinates: subtract
-            // `self.view.ui().terminal_area()`'s origin.
-            PointerResult::Terminal => Next::Open,
+            // Selection and mouse reports, in the terminal area's
+            // coordinates.
+            PointerResult::Terminal => {
+                let area = self.view.ui().terminal_area();
+                let event = in_area(event, f64::from(area.x), f64::from(area.y));
+                self.terminal_pointer(event, mods, surface);
+                Next::Open
+            }
         };
         if self.view.ui().is_dirty() {
             surface.request_redraw();
@@ -98,9 +109,33 @@ impl Connection {
         match result {
             KeyResult::Handled(Some(action)) => self.ui_action(action, surface),
             KeyResult::Command(id) => self.run_command(&id, surface),
-            // Pasting into a field needs the clipboard (ticket 24).
-            KeyResult::Handled(None) | KeyResult::Paste | KeyResult::Terminal => Next::Open,
+            KeyResult::Paste => {
+                self.field_paste = Some(Clipboard::Standard);
+                surface.read_clipboard(Clipboard::Standard);
+                Next::Open
+            }
+            KeyResult::Handled(None) | KeyResult::Terminal => Next::Open,
         }
+    }
+
+    /// Text from a clipboard for a paste into the open dialog's or menu's
+    /// field: `false` if no such paste waits for it.
+    pub(super) fn paste_into_field(
+        &mut self,
+        clipboard: Clipboard,
+        text: Option<&str>,
+        surface: &mut dyn Surface,
+    ) -> bool {
+        if self.field_paste != Some(clipboard) {
+            return false;
+        }
+        self.field_paste = None;
+        // One line: a name, a search.
+        let text = text.unwrap_or_default().lines().next().unwrap_or_default();
+        if self.view.ui_mut().text(text) {
+            surface.request_redraw();
+        }
+        true
     }
 
     /// Shows a banner below the title bar (the terminal makes room).
@@ -160,5 +195,32 @@ impl Connection {
             }
         }
         self.ime_field = field;
+    }
+}
+
+/// `event` with its position moved by `(-dx, -dy)`.
+fn in_area(event: PointerEvent, dx: f64, dy: f64) -> PointerEvent {
+    match event {
+        PointerEvent::Moved { x, y } => PointerEvent::Moved {
+            x: x - dx,
+            y: y - dy,
+        },
+        PointerEvent::Pressed { x, y, button, time } => PointerEvent::Pressed {
+            x: x - dx,
+            y: y - dy,
+            button,
+            time,
+        },
+        PointerEvent::Released { x, y, button } => PointerEvent::Released {
+            x: x - dx,
+            y: y - dy,
+            button,
+        },
+        PointerEvent::Scrolled { x, y, lines } => PointerEvent::Scrolled {
+            x: x - dx,
+            y: y - dy,
+            lines,
+        },
+        PointerEvent::Left => PointerEvent::Left,
     }
 }
