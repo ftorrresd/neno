@@ -4,20 +4,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use neno_client_core::config::Host;
+use neno_client_core::config::{Host, Reload};
 use neno_platform::{App, Event, Platform, PlatformError, WindowId, WindowOptions};
 use neno_render::Fonts;
 
+use super::config::AppConfig;
 use super::connection::{Closing, Connection, Next};
 use super::core::{Connector, Core};
 use super::look::Look;
 
 /// The desktop app: one window (Connection) per Host, the client core's
-/// runtime, and the windows still detaching after they closed. Run it with
-/// [`neno_platform::run`]; the loop ends once the last window has closed
-/// and detached.
+/// runtime, the config file, and the windows still detaching after they
+/// closed. Run it with [`neno_platform::run`]; the loop ends once the last
+/// window has closed and detached.
 pub struct Client {
     connector: Option<Connector>,
+    /// The config file, reloaded when it is saved; `None`: the defaults.
+    config: Option<AppConfig>,
     look: Look,
     fonts: fn() -> Fonts,
     at_start: Vec<Host>,
@@ -32,6 +35,7 @@ impl Client {
     pub fn new(connector: Connector, hosts: Vec<Host>) -> Client {
         Client {
             connector: Some(connector),
+            config: None,
             look: Look::default(),
             fonts: Fonts::with_system_fonts,
             at_start: hosts,
@@ -39,6 +43,13 @@ impl Client {
             windows: HashMap::new(),
             closing: Vec::new(),
         }
+    }
+
+    /// Uses the config file's configuration, reloading it whenever it is
+    /// saved, instead of the defaults.
+    pub fn with_config(mut self, config: AppConfig) -> Client {
+        self.config = Some(config);
+        self
     }
 
     /// Uses these fonts instead of the embedded font plus the system's
@@ -63,7 +74,10 @@ impl Client {
         };
         let id = platform.open_window(&options)?;
         let window = platform.window(id).expect("just opened");
-        let connection = Connection::open(core, host, (self.fonts)(), &self.look, window);
+        let mut connection = Connection::open(core, host, (self.fonts)(), &self.look, window);
+        if let Some(config) = &self.config {
+            connection.configure(config, window);
+        }
         self.windows.insert(id, connection);
         Ok(id)
     }
@@ -84,6 +98,32 @@ impl Client {
         if let Some(connection) = self.windows.remove(&id) {
             platform.close_window(id);
             self.closing.push(connection.close());
+        }
+    }
+
+    /// Reloads the config file if it was saved, and gives every window
+    /// the result.
+    fn reload_config(&mut self, platform: &mut Platform<'_>) {
+        let Some(config) = &mut self.config else {
+            return;
+        };
+        match config.reload_if_changed() {
+            None | Some(Reload::Unchanged) => return,
+            Some(Reload::Applied) => {
+                for warning in config.live().warnings() {
+                    eprintln!("neno: {}, {warning}", config.live().path().display());
+                }
+            }
+            Some(Reload::Rejected) => {
+                if let Some(problem) = config.problem() {
+                    eprintln!("neno: the config file isn't applied: {problem}");
+                }
+            }
+        }
+        for (id, connection) in &mut self.windows {
+            if let Some(window) = platform.window(*id) {
+                connection.configure(config, window);
+            }
         }
     }
 
@@ -108,6 +148,15 @@ impl App for Client {
                 return;
             }
         }
+        if let Some(config) = &mut self.config {
+            let waker = platform.waker();
+            if let Err(error) = config.watch(Arc::new(move || waker.wake())) {
+                eprintln!(
+                    "neno: cannot watch {} for changes: {error}",
+                    config.live().path().display()
+                );
+            }
+        }
         for host in std::mem::take(&mut self.at_start) {
             if let Err(error) = self.open(platform, host) {
                 eprintln!("neno: {error}");
@@ -128,6 +177,7 @@ impl App for Client {
     }
 
     fn woken(&mut self, platform: &mut Platform<'_>) {
+        self.reload_config(platform);
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for id in ids {
             let (Some(connection), Some(window)) = (self.windows.get_mut(&id), platform.window(id))
