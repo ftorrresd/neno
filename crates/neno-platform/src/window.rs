@@ -32,6 +32,9 @@ pub struct WindowOptions {
     pub height: f64,
     /// The Wayland app id and X11 `WM_CLASS` (`"neno"`).
     pub app_id: String,
+    /// Whether the desktop draws the title bar and frame. Off for neno's
+    /// windows, which draw their own (ADR 0015): see [`Window::drag_window`].
+    pub decorations: bool,
 }
 
 impl Default for WindowOptions {
@@ -41,6 +44,7 @@ impl Default for WindowOptions {
             width: 800.0,
             height: 500.0,
             app_id: "neno".to_owned(),
+            decorations: true,
         }
     }
 }
@@ -234,4 +238,73 @@ fn ime_data((x, y, w, h): (u32, u32, u32, u32)) -> ImeRequestData {
             PhysicalPosition::new(x, y).into(),
             PhysicalSize::new(w, h).into(),
         )
+}
+
+/// Moving, resizing and the window menu, for neno's own title bar (ADR
+/// 0015): windows open without the desktop's title bar when
+/// [`WindowOptions::decorations`] is off.
+impl Window {
+    /// Starts moving the window with the pointer. Call it while the
+    /// button that started the drag is still down (Wayland needs that).
+    pub fn drag_window(&self) {
+        // Refused when no button is down or the platform can't.
+        let _ = self.winit().drag_window();
+    }
+
+    /// Starts resizing the window from an edge or corner with the
+    /// pointer, while the button is still down.
+    pub fn drag_resize_window(&self, direction: neno_render::ui::ResizeDirection) {
+        let _ = self.winit().drag_resize_window(resize_direction(direction));
+    }
+
+    /// Shows the desktop's window menu at `(x, y)` (physical pixels in the
+    /// window). Wayland only: X11 has no request for it.
+    pub fn show_window_menu(&self, x: f64, y: f64) {
+        self.winit()
+            .show_window_menu(winit::dpi::PhysicalPosition::new(x, y).into());
+    }
+
+    /// Minimises the window.
+    pub fn minimize(&self) {
+        self.winit().set_minimized(true);
+    }
+
+    /// Maximises the window, or restores it.
+    pub fn set_maximized(&self, maximized: bool) {
+        self.winit().set_maximized(maximized);
+    }
+
+    /// Whether the window is maximised.
+    pub fn is_maximized(&self) -> bool {
+        self.winit().is_maximized()
+    }
+
+    /// Shows this pointer shape over the window.
+    pub fn set_cursor(&self, shape: neno_render::ui::CursorShape) {
+        use neno_render::ui::CursorShape;
+        use winit::cursor::CursorIcon;
+        let icon = match shape {
+            CursorShape::Default => CursorIcon::Default,
+            CursorShape::Text => CursorIcon::Text,
+            CursorShape::Resize(direction) => resize_direction(direction).into(),
+        };
+        self.winit().set_cursor(icon.into());
+    }
+}
+
+fn resize_direction(
+    direction: neno_render::ui::ResizeDirection,
+) -> winit::window::ResizeDirection {
+    use neno_render::ui::ResizeDirection as Ours;
+    use winit::window::ResizeDirection as Winit;
+    match direction {
+        Ours::North => Winit::North,
+        Ours::South => Winit::South,
+        Ours::East => Winit::East,
+        Ours::West => Winit::West,
+        Ours::NorthEast => Winit::NorthEast,
+        Ours::NorthWest => Winit::NorthWest,
+        Ours::SouthEast => Winit::SouthEast,
+        Ours::SouthWest => Winit::SouthWest,
+    }
 }
