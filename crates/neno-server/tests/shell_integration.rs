@@ -9,6 +9,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use common::Sandbox;
 
@@ -400,4 +401,183 @@ fn sessions_have_a_neno_command_and_path_is_left_alone() {
     attacher.type_bytes(b"echo \"path=$PATH\"\n");
     let path = attacher.wait_for_line("PATH", |line| line.starts_with("path="));
     assert!(!path.contains("neno"), "{path}");
+}
+
+/// The same bash under another name: a plain login shell to neno.
+fn plain_bash(sandbox: &Sandbox) -> PathBuf {
+    let path = sandbox.root.join("plain/bash-plain");
+    if !path.exists() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/bin/bash", &path).unwrap();
+    }
+    path
+}
+
+/// Types the same lines into neno's bash and into a plain login bash, both
+/// started with `profile` as `~/.bash_profile`, and checks that both
+/// screens end up the same: neno's hook shows nothing and changes nothing
+/// the prompt or the user's hooks see. Each line is typed `pause` after its
+/// prompt appeared. Returns neno's screen and its raw output.
+fn same_screen_as_plain_bash(profile: &str, lines: &[&str], pause: Duration) -> (String, Vec<u8>) {
+    let sandbox = Sandbox::new();
+    // The shells wait until both are attached, so the screens show
+    // everything from the first prompt on.
+    write(
+        &sandbox.home.join(".bash_profile"),
+        &format!("until [ -e ~/.go ]; do sleep 0.05; done\n{profile}"),
+    );
+    let plain_shell = plain_bash(&sandbox);
+    let neno = sandbox.create_session();
+    let plain = sandbox.create_session_with(|command| {
+        command.env("SHELL", &plain_shell);
+    });
+    let mut attachers = [sandbox.attach(&neno), sandbox.attach(&plain)];
+    for attacher in &attachers {
+        common::wait_for("the attach banner", || {
+            attacher.stderr.text().contains("[attached").then_some(())
+        });
+    }
+    write(&sandbox.home.join(".go"), "");
+    for attacher in &mut attachers {
+        // One line per prompt, so the terminal never echoes type-ahead.
+        for (typed, line) in lines.iter().chain(&["echo done-$((6 * 7))"]).enumerate() {
+            common::wait_for("a prompt", || {
+                (prompts_drawn(&attacher.screen()) > typed).then_some(())
+            });
+            std::thread::sleep(pause);
+            attacher.type_bytes(format!("{line}\n").as_bytes());
+        }
+        attacher.wait_for_line("the last command", |line| line == "done-42");
+    }
+    let deadline = Instant::now() + common::TIMEOUT;
+    loop {
+        let [neno_screen, plain_screen] = [attachers[0].screen(), attachers[1].screen()];
+        if neno_screen == plain_screen {
+            return (neno_screen, attachers[0].stdout.bytes());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "neno's bash shows\n{neno_screen}\nwhere plain bash shows\n{plain_screen}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// How many prompts (ending in `$`) a screen shows.
+fn prompts_drawn(screen: &str) -> usize {
+    screen
+        .lines()
+        .filter(|line| line.contains("$ ") || line.ends_with('$'))
+        .count()
+}
+
+/// Whether neno wrote any of the in-band marks other terminals' shell
+/// integrations use (OSC 133 prompt marks, OSC 7 directories).
+fn has_in_band_marks(output: &[u8]) -> bool {
+    output
+        .windows(6)
+        .any(|w| w == b"\x1b]133;" || w.starts_with(b"\x1b]7;"))
+}
+
+#[test]
+fn a_plain_prompt_and_its_hooks_see_the_exit_status_as_without_neno() {
+    let (screen, output) = same_screen_as_plain_bash(
+        "PS1='[$? ${PIPESTATUS[*]}|$hook_saw] $ '\n\
+         user_hook() { hook_saw=$?; }\n\
+         PROMPT_COMMAND=user_hook\n",
+        &["(exit 3)", "", "true | (exit 4)", "false", "true"],
+        Duration::ZERO,
+    );
+    assert!(
+        screen.contains("[3 3|3] $\n[3 3|3] $ true | (exit 4)\n[4 0 4|4] $ false\n[1 1|1] $ true"),
+        "{screen}"
+    );
+    assert!(!has_in_band_marks(&output));
+}
+
+#[test]
+fn an_array_prompt_command_keeps_every_status_for_each_hook() {
+    let (screen, _) = same_screen_as_plain_bash(
+        "PS1='[$hook_saw] $ '\n\
+         first() { first_saw=\"$? ${PIPESTATUS[*]}\"; }\n\
+         second() { hook_saw=\"$first_saw/$? ${PIPESTATUS[*]}\"; }\n\
+         PROMPT_COMMAND=(first second)\n",
+        &["true | (exit 4)"],
+        Duration::ZERO,
+    );
+    assert!(screen.contains("[4 0 4/4 0 4] $ echo done"), "{screen}");
+}
+
+/// A prompt set up the way Starship's bash init does it, to check neno's
+/// hook gets along with one: PROMPT_COMMAND is wrapped between a function
+/// that saves `$?` and one that draws the prompt, and a DEBUG trap (what
+/// Starship uses on bash before 4.4) starts the timer for the next command
+/// once the prompt is drawn. A hook that ran after the prompt is drawn would
+/// start it, and the user's time at the prompt would count. (bash 5+)
+const STARSHIP_LIKE: &str = r#"PS1='$ '
+PROMPT_COMMAND='old_hook=ran'
+fx_ready= fx_started=
+fx_preexec() {
+    if [[ $fx_ready == true ]]; then fx_ready=false; fx_started=${EPOCHREALTIME/[.,]/}; fi
+}
+fx_set_status() { return "$1"; }
+fx_pre() { fx_status=$?; fx_set_status "$fx_status"; }
+fx_post() {
+    fx_took=quick
+    if [[ -n $fx_started ]] && ((${EPOCHREALTIME/[.,]/} - fx_started > 300000)); then
+        fx_took=slow
+    fi
+    fx_started=
+    PS1="[$fx_status $old_hook $fx_took] \$ "
+    fx_ready=true
+}
+PROMPT_COMMAND=$'fx_pre\n'"$PROMPT_COMMAND"$'\nfx_post'
+trap 'fx_preexec' DEBUG
+"#;
+
+#[test]
+fn a_starship_like_prompt_works_as_without_neno() {
+    let (screen, _) = same_screen_as_plain_bash(
+        STARSHIP_LIKE,
+        &["(exit 3)", "", "true"],
+        Duration::from_millis(500),
+    );
+    assert!(
+        screen.contains("[3 ran quick] $\n[3 ran quick] $ true\n[0 ran quick] $"),
+        "{screen}"
+    );
+}
+
+/// The real Starship, when `NENO_STARSHIP` names its binary: the tests
+/// don't download it.
+#[test]
+fn starship_works_as_without_neno() {
+    let Some(starship) = std::env::var_os("NENO_STARSHIP") else {
+        eprintln!("skipped: set NENO_STARSHIP to a starship binary to run this test");
+        return;
+    };
+    let starship = fs::canonicalize(starship).unwrap();
+    let profile = format!(
+        r#"PS1='$ '
+export STARSHIP_CONFIG="$HOME/starship.toml"
+cat >"$STARSHIP_CONFIG" <<'TOML'
+add_newline = false
+format = '$status\$ '
+[status]
+disabled = false
+format = '$status '
+TOML
+eval "$('{}' init bash)"
+"#,
+        starship.display()
+    );
+    let (screen, _) = same_screen_as_plain_bash(
+        &profile,
+        &["(exit 3)", "", "true | (exit 4)", "true"],
+        Duration::from_millis(100),
+    );
+    assert!(
+        screen.contains("3 $\n3 $ true | (exit 4)\n4 $ true\n$"),
+        "{screen}"
+    );
 }
