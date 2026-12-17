@@ -375,3 +375,79 @@ fn encode(terminal: &neno_vt::Terminal, key: neno_vt::Key) -> Vec<u8> {
         .unwrap();
     out
 }
+
+#[tokio::test]
+async fn the_session_gets_its_own_command_history_back() {
+    let sandbox = Sandbox::booted();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let other = create(&bridge, &sandbox, None).await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(&mut session, "echo own-first", "own-first").await;
+    run(&mut session, "echo own-$((2*3))", "own-6").await;
+    // Another Session's command is the last in the user's history file.
+    let mut elsewhere = bridge.attach(&other, sized(80, 24)).await.unwrap();
+    run(&mut elsewhere, "echo elsewhere", "elsewhere").await;
+    settle(&mut session).await;
+    settle(&mut elsewhere).await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    wait_for_text(&mut recovered, "Its command history is back.").await;
+    let new_prompt = |text: &str| {
+        let banner = line_of(text, "Its command history is back.");
+        text.lines().skip(banner + 1).collect::<Vec<_>>().join("\n")
+    };
+    until_screen(&mut recovered, "the new prompt", |text| {
+        new_prompt(text).starts_with('$')
+    })
+    .await;
+
+    // Up shows the Session's own last command.
+    recovered.input(b"\x1b[A".to_vec()).unwrap();
+    until_screen(&mut recovered, "the last command", |text| {
+        new_prompt(text).contains("$ echo own-$((2*3))")
+    })
+    .await;
+    recovered.input(b"\n".to_vec()).unwrap();
+    until_screen(&mut recovered, "it to run again", |text| {
+        new_prompt(text).contains("\nown-6")
+    })
+    .await;
+    run(&mut recovered, "echo own-third", "own-third").await;
+    settle(&mut recovered).await;
+
+    // Nothing is written twice: not to the Session's history, nor to the
+    // user's history file.
+    let own = std::fs::read_to_string(sandbox.session_dir(&id).unwrap().join("shell/bash_history"))
+        .unwrap();
+    let users = std::fs::read_to_string(sandbox.home.join(".bash_history")).unwrap();
+    for history in [&own, &users] {
+        assert_eq!(count_lines(history, "echo own-first"), 1, "{history}");
+        assert_eq!(count_lines(history, "echo own-third"), 1, "{history}");
+    }
+    assert_eq!(count_lines(&own, "echo elsewhere"), 0, "{own}");
+}
+
+fn count_lines(text: &str, line: &str) -> usize {
+    text.lines().filter(|l| *l == line).count()
+}
+
+/// Applies events until the replica's screen passes `check`.
+async fn until_screen(session: &mut AttachedSession, what: &str, check: impl Fn(&str) -> bool) {
+    let found = tokio::time::timeout(TIMEOUT, async {
+        while !check(&screen(session)) {
+            if session.next_event().await.is_none() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        found.is_ok() && check(&screen(session)),
+        "no {what}; the screen:\n{}",
+        screen(session)
+    );
+}

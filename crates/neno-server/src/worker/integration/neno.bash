@@ -21,8 +21,21 @@ builtin unset ENV
 # module). The worker copies the new history to $HISTFILE. The hook keeps
 # the exit status for the rest of PROMPT_COMMAND and the prompt, prints
 # nothing and never forks.
+#
+# At the first prompt, after bash loaded $HISTFILE, the hook reads back the
+# Session's own history if it has any (the Session was Recovered), so its
+# commands come last, after any other Session's. `history -a /dev/null`
+# then counts them as written, in case this bash counts lines read as new,
+# so they are never appended again.
 __neno_prompt() {
     builtin local __neno_status=$?
+    if [[ -n ${__neno_restore-} ]]; then
+        builtin unset __neno_restore
+        if [[ -s $__neno_history ]]; then
+            builtin history -r "$__neno_history" 2>/dev/null
+            builtin history -a /dev/null 2>/dev/null
+        fi
+    fi
     builtin history -a "$__neno_history" 2>/dev/null
     if [[ -p $__neno_reports ]]; then
         builtin printf 'shell=bash\0pid=%s\0status=%s\0cwd=%s\0histfile=%s\0\0' \
@@ -71,6 +84,7 @@ builtin unset __neno_file
 # command. An array PROMPT_COMMAND (bash 5.1+) stays an array; bash gives
 # each of its elements the command's $? and PIPESTATUS.
 __neno_hook=__neno_prompt
+__neno_restore=1
 if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))) &&
     [[ ${PROMPT_COMMAND@a} == *a* ]]; then
     PROMPT_COMMAND=('${__neno_hook-}' "${PROMPT_COMMAND[@]}")
