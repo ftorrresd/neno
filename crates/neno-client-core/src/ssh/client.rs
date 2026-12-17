@@ -1,26 +1,24 @@
 //! Connecting to a Host: TCP, the SSH handshake with neno's own host-key
-//! check, and authentication with key files or an ssh-agent.
+//! check, then authentication (`auth.rs`).
 
 use std::borrow::Cow;
 use std::fmt;
-use std::future::Future;
 use std::net::Shutdown;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use russh::client::{self, AuthResult, ChannelOpenHandle, Handle, Msg, Session};
-use russh::keys::agent::AgentIdentity;
-use russh::keys::agent::client::AgentClient;
-use russh::keys::{Algorithm, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::client::{self, ChannelOpenHandle, Handle, Msg, Session};
+use russh::keys::{Algorithm, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, SshId};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-use super::key_file::{KeyFileError, load_private_key};
+use super::auth::{AgentSocket, AuthAttempt, AuthMethod, Login, Offered, PASSWORD_ATTEMPTS};
 use super::known_hosts::{
     ChangedHostKey, HostKeyCheck, KnownHosts, KnownHostsFiles, NewHostKey, RevokedHostKey,
 };
+use super::passwords::Passwords;
 use super::prompter::{HostKeyDecision, Prompter};
 
 /// The identification neno sends, such as `SSH-2.0-neno_0.1.0`.
@@ -50,11 +48,19 @@ pub struct SshTarget {
     pub keepalive_interval: Option<Duration>,
     /// Close the connection after this many unanswered keepalives.
     pub keepalive_max: usize,
+    /// The passwords the Client remembers: by default the Client's own
+    /// store ([`Passwords::client`]), shared by every target.
+    pub passwords: Passwords,
+    /// How many passwords (or keyboard-interactive exchanges) to try before
+    /// giving up on that method: `NumberOfPasswordPrompts`, by default
+    /// [`PASSWORD_ATTEMPTS`].
+    pub password_attempts: u32,
 }
 
 impl SshTarget {
     /// A target that authenticates with the ssh-agent from `SSH_AUTH_SOCK`,
-    /// with a 15 s connect timeout and a keepalive every 15 s.
+    /// with a 15 s connect timeout, a keepalive every 15 s, and the
+    /// Client's password store.
     pub fn new(
         host: impl Into<String>,
         port: u16,
@@ -71,6 +77,8 @@ impl SshTarget {
             connect_timeout: Duration::from_secs(15),
             keepalive_interval: Some(Duration::from_secs(15)),
             keepalive_max: 3,
+            passwords: Passwords::client(),
+            password_attempts: PASSWORD_ATTEMPTS,
         }
     }
 
@@ -79,75 +87,11 @@ impl SshTarget {
         self.host_key_alias.as_deref().unwrap_or(&self.host)
     }
 
-    fn address(&self) -> String {
+    pub(super) fn address(&self) -> String {
         if self.host.contains(':') {
             format!("[{}]:{}", self.host, self.port)
         } else {
             format!("{}:{}", self.host, self.port)
-        }
-    }
-}
-
-/// One way to authenticate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AuthMethod {
-    /// Every key an ssh-agent holds. The agent is never forwarded.
-    Agent(AgentSocket),
-    /// A private key file. Its passphrase, if any, comes from the
-    /// [`Prompter`].
-    KeyFile(PathBuf),
-}
-
-/// Where the ssh-agent listens.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AgentSocket {
-    /// The socket named by `SSH_AUTH_SOCK`, read when connecting.
-    Env,
-    /// This socket (`IdentityAgent`).
-    Path(PathBuf),
-}
-
-impl fmt::Display for AuthMethod {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AuthMethod::Agent(AgentSocket::Env) => f.write_str("ssh-agent (SSH_AUTH_SOCK)"),
-            AuthMethod::Agent(AgentSocket::Path(path)) => {
-                write!(f, "ssh-agent at {}", path.display())
-            }
-            AuthMethod::KeyFile(path) => write!(f, "key {}", path.display()),
-        }
-    }
-}
-
-/// What happened to one authentication method.
-#[derive(Debug)]
-pub struct AuthAttempt {
-    /// The method.
-    pub method: AuthMethod,
-    /// Why it didn't log in.
-    pub outcome: AuthOutcome,
-}
-
-/// Why an authentication method didn't log in.
-#[derive(Debug)]
-pub enum AuthOutcome {
-    /// The Host refused it (for the agent: every key it holds).
-    Refused,
-    /// The key file couldn't be used.
-    KeyFile(KeyFileError),
-    /// No ssh-agent could be reached.
-    AgentUnavailable(String),
-    /// The ssh-agent holds no keys.
-    AgentEmpty,
-}
-
-impl fmt::Display for AuthAttempt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.outcome {
-            AuthOutcome::Refused => write!(f, "{}: refused by the Host", self.method),
-            AuthOutcome::KeyFile(error) => write!(f, "{}: {error}", self.method),
-            AuthOutcome::AgentUnavailable(why) => write!(f, "{}: {why}", self.method),
-            AuthOutcome::AgentEmpty => write!(f, "{}: holds no keys", self.method),
         }
     }
 }
@@ -213,6 +157,20 @@ pub enum SshError {
         /// What was tried, in order.
         attempts: Vec<AuthAttempt>,
     },
+    /// The Host accepts only authentication methods neno doesn't support,
+    /// such as Kerberos/GSSAPI (`gssapi-with-mic`) or host-based logins.
+    #[error("{}", unsupported_message(user, host, methods))]
+    AuthenticationNotSupported {
+        /// The remote account.
+        user: String,
+        /// The Host's address.
+        host: String,
+        /// The methods the Host accepts (as SSH names), none of which
+        /// neno can use.
+        methods: Vec<String>,
+        /// What was tried before, in order.
+        attempts: Vec<AuthAttempt>,
+    },
     /// An SSH protocol or transport error.
     #[error("SSH: {0}")]
     Ssh(#[from] russh::Error),
@@ -238,6 +196,24 @@ fn changed_message(changed: &ChangedHostKey) -> String {
         message.push_str(&advice);
     }
     message
+}
+
+fn unsupported_message(user: &str, host: &str, methods: &[String]) -> String {
+    if methods.is_empty() {
+        return format!("{user}@{host} offers no authentication method neno supports");
+    }
+    let described: Vec<String> = methods
+        .iter()
+        .map(|method| match method.as_str() {
+            "gssapi-with-mic" => "Kerberos/GSSAPI (gssapi-with-mic)".to_owned(),
+            "hostbased" => "host-based authentication (hostbased)".to_owned(),
+            other => other.to_owned(),
+        })
+        .collect();
+    format!(
+        "{user}@{host} accepts only {}, which neno does not support",
+        described.join(", ")
+    )
 }
 
 fn attempts_message(attempts: &[AuthAttempt]) -> String {
@@ -373,18 +349,29 @@ pub async fn connect(
         ..Default::default()
     });
     let (asking, asking_watch) = watch::channel(false);
+    let server_id = Arc::new(OnceLock::new());
     let handler = ClientHandler {
         host: target.host_key_name().to_owned(),
         port: target.port,
         known_hosts,
         prompter: prompter.clone(),
         asking,
+        server_id: server_id.clone(),
     };
     let mut handle = tokio::select! {
         handle = client::connect_stream(config, stream, handler) => handle?,
         () = network_deadline(asking_watch, target.connect_timeout) => return Err(timed_out()),
     };
-    authenticate(&mut handle, target, &*prompter, &timed_out).await?;
+    Login {
+        handle: &mut handle,
+        target,
+        prompter: &*prompter,
+        timed_out: &timed_out,
+        server_id: server_id.get().map_or("", String::as_str),
+        offered: Offered::default(),
+    }
+    .authenticate()
+    .await?;
     Ok(SshConnection {
         handle,
         socket: guard.disarm(),
@@ -445,139 +432,17 @@ fn prefer_known_types(known: &[Algorithm], defaults: &[Algorithm]) -> Vec<Algori
     first.into_iter().chain(rest).collect()
 }
 
-async fn authenticate(
-    handle: &mut Handle<ClientHandler>,
-    target: &SshTarget,
-    prompter: &dyn Prompter,
-    timed_out: &dyn Fn() -> SshError,
-) -> Result<(), SshError> {
-    let mut attempts = Vec::new();
-    for method in &target.auth {
-        let outcome = match method {
-            AuthMethod::Agent(socket) => agent_login(handle, target, socket, timed_out).await?,
-            AuthMethod::KeyFile(path) => match load_private_key(path, prompter).await {
-                Err(error) => Some(AuthOutcome::KeyFile(error)),
-                Ok(key) => {
-                    let hash = within(target, timed_out, handle.best_supported_rsa_hash())
-                        .await??
-                        .flatten();
-                    let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                    let result = within(
-                        target,
-                        timed_out,
-                        handle.authenticate_publickey(&target.user, key),
-                    )
-                    .await??;
-                    (!result.success()).then_some(AuthOutcome::Refused)
-                }
-            },
-        };
-        match outcome {
-            None => return Ok(()),
-            Some(outcome) => attempts.push(AuthAttempt {
-                method: method.clone(),
-                outcome,
-            }),
-        }
-    }
-    Err(SshError::AuthenticationFailed {
-        user: target.user.clone(),
-        host: target.address(),
-        attempts,
-    })
-}
-
-/// Tries every key the agent holds. `None` means logged in.
-async fn agent_login(
-    handle: &mut Handle<ClientHandler>,
-    target: &SshTarget,
-    socket: &AgentSocket,
-    timed_out: &dyn Fn() -> SshError,
-) -> Result<Option<AuthOutcome>, SshError> {
-    let path = match socket {
-        AgentSocket::Path(path) => path.clone(),
-        AgentSocket::Env => match std::env::var_os("SSH_AUTH_SOCK") {
-            Some(path) if !path.is_empty() => PathBuf::from(path),
-            _ => {
-                return Ok(Some(AuthOutcome::AgentUnavailable(
-                    "SSH_AUTH_SOCK is not set".to_owned(),
-                )));
-            }
-        },
-    };
-    let mut agent = match AgentClient::connect_uds(&path).await {
-        Ok(agent) => agent,
-        Err(error) => {
-            return Ok(Some(AuthOutcome::AgentUnavailable(format!(
-                "cannot connect to {}: {error}",
-                path.display()
-            ))));
-        }
-    };
-    if let Some(binding) = handle.agent_session_binding() {
-        // Lets the agent use destination-constrained keys. Older agents
-        // don't know the extension; that's fine.
-        let _ = agent.bind_session(binding, false).await;
-    }
-    let identities = match agent.request_identities().await {
-        Ok(identities) => identities,
-        Err(error) => {
-            return Ok(Some(AuthOutcome::AgentUnavailable(format!(
-                "cannot list its keys: {error}"
-            ))));
-        }
-    };
-    let keys: Vec<_> = identities
-        .into_iter()
-        .filter_map(|identity| match identity {
-            AgentIdentity::PublicKey { key, .. } => Some(key),
-            // Certificates in the agent come with ticket M12.
-            AgentIdentity::Certificate { .. } => None,
-        })
-        .collect();
-    if keys.is_empty() {
-        return Ok(Some(AuthOutcome::AgentEmpty));
-    }
-    for key in keys {
-        let hash = within(target, timed_out, handle.best_supported_rsa_hash())
-            .await??
-            .flatten();
-        let result = within(
-            target,
-            timed_out,
-            handle.authenticate_publickey_with(&target.user, key, hash, &mut agent),
-        )
-        .await?;
-        // An agent that won't sign with one key (a confirmation declined,
-        // say) doesn't stop the others from being tried.
-        if matches!(result, Ok(AuthResult::Success)) {
-            return Ok(None);
-        }
-        if handle.is_closed() {
-            return Err(russh::Error::Disconnect.into());
-        }
-    }
-    Ok(Some(AuthOutcome::Refused))
-}
-
-async fn within<T>(
-    target: &SshTarget,
-    timed_out: &dyn Fn() -> SshError,
-    step: impl Future<Output = T>,
-) -> Result<T, SshError> {
-    tokio::time::timeout(target.connect_timeout, step)
-        .await
-        .map_err(|_| timed_out())
-}
-
 /// russh's callbacks for one connection.
-struct ClientHandler {
+pub(super) struct ClientHandler {
     host: String,
     port: u16,
     known_hosts: KnownHosts,
     prompter: Arc<dyn Prompter>,
     /// True while the user is being asked something.
     asking: watch::Sender<bool>,
+    /// The Host's identification string (`SSH-2.0-OpenSSH_9.6p1 …`), once
+    /// the handshake is done.
+    server_id: Arc<OnceLock<String>>,
 }
 
 impl client::Handler for ClientHandler {
@@ -605,6 +470,17 @@ impl client::Handler for ClientHandler {
                 Ok(true)
             }
         }
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        _names: &russh::Names,
+        session: &mut Session,
+    ) -> Result<(), SshError> {
+        let id = String::from_utf8_lossy(session.remote_sshid()).into_owned();
+        let _ = self.server_id.set(id);
+        Ok(())
     }
 
     // The Host may not open channels towards the Client: no agent

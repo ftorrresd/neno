@@ -18,35 +18,53 @@
 //!    `/dev/null`.
 
 mod clients;
+mod outbox;
+mod presentation;
+mod programs;
 mod pty;
+mod replay;
 pub mod shell;
 mod socket;
+mod sync;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use neno_proto::{Body, Envelope, Output, SessionEnded};
+use neno_proto::{
+    Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_FRAME_LEN, Output,
+    Resized, SessionEnded, SessionInfo,
+};
 use neno_vt::Terminal;
+use rustix::process::Signal;
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::identity::ProcessIdentity;
 use crate::layout::Layout;
-use crate::record::{SessionId, SessionRecord, ShellRecord};
+use crate::record::{SessionId, SessionRecord, ShellRecord, session_name};
 use crate::release::ReleaseIdentity;
-use clients::{ClientEvent, Clients};
+use clients::{ClientEvent, ClientId, Clients};
+use presentation::Presentation;
+pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
+use replay::ReplayBuffer;
 use shell::LoginShell;
 use socket::Listener;
 
 /// The most PTY output read and forwarded in one go.
 const READ_CHUNK: usize = 64 * 1024;
+
+/// How often a terminated Session's programs are killed again while its
+/// shell has not been reaped.
+const KILL_RETRY: Duration = Duration::from_millis(200);
 
 /// The most input queued for the PTY. Input arriving while it is full is
 /// dropped whole, so an escape sequence is never torn.
@@ -61,6 +79,11 @@ pub struct WorkerArgs {
     pub cols: u16,
     /// Initial height in cells.
     pub rows: u16,
+    /// Bytes of recent events kept for attachers to catch up by replay;
+    /// also the most bytes queued for any one attacher.
+    pub replay_buffer: usize,
+    /// The Session's name, if it starts with one.
+    pub name: Option<String>,
 }
 
 /// Runs a Session until its shell exits.
@@ -145,8 +168,6 @@ struct Size {
 struct Worker {
     layout: Layout,
     session: SessionId,
-    dir: PathBuf,
-    record: SessionRecord,
     shell: tokio::process::Child,
     listener: Listener,
     state: SessionState,
@@ -155,23 +176,44 @@ struct Worker {
 /// What the event loop's handlers change.
 struct SessionState {
     session: SessionId,
+    /// The Session's state directory.
+    dir: PathBuf,
+    /// The Session's metadata, as last written to `dir`. Only this worker
+    /// writes it.
+    record: SessionRecord,
     /// The PTY master, three times: tokio's pipe types register any
     /// non-blocking descriptor with the reactor (its `AsyncFd` needs
     /// `unsafe`), and the third is for size changes.
     pty_reader: pipe::Receiver,
     pty_writer: pipe::Sender,
     pty_master: OwnedFd,
+    /// Answers programs' queries (side effects on, ADR 0006).
     terminal: Terminal,
     size: Size,
+    /// What queries are answered from: the last facts the attacher in
+    /// Control sent, or the fallback.
+    presentation: Presentation,
+    /// The Session's generation: every event carries it.
+    generation: u64,
+    /// The sequence number of the last event.
+    sequence: u64,
+    replay: ReplayBuffer,
     pty_input: VecDeque<u8>,
     pty_open: bool,
     clients: Clients,
+    /// Connections that asked to terminate the Session, with their request
+    /// IDs. Each gets a `SessionEnded` reply once it has Ended.
+    terminate_requests: Vec<(ClientId, u64)>,
 }
 
 impl Worker {
     fn start(args: &WorkerArgs) -> io::Result<Worker> {
         let layout = Layout::from_env()?;
         let session = SessionId::parse(&args.session).map_err(io::Error::other)?;
+        let name = match &args.name {
+            Some(name) => session_name(name).map_err(io::Error::other)?,
+            None => None,
+        };
         let dir = layout.session_dir(&session);
         if !dir.is_dir() {
             return Err(io::Error::other(format!(
@@ -184,12 +226,17 @@ impl Worker {
             rows: args.rows.max(1),
         };
         let login = LoginShell::for_session(&session)?;
-        let pty = pty::open(size.cols, size.rows)?;
+        let presentation = Presentation::fallback();
+        let pty = pty::open(size.cols, size.rows, presentation.cell)?;
         let shell = spawn_shell(&login, pty.slave)?;
         let shell_pid = shell
             .id()
             .ok_or_else(|| io::Error::other("the shell exited at once"))?;
-        let terminal = Terminal::new(size.cols, size.rows).map_err(io::Error::other)?;
+        let mut terminal = Terminal::new(size.cols, size.rows).map_err(io::Error::other)?;
+        terminal.set_side_effects(true).map_err(io::Error::other)?;
+        presentation
+            .apply(&mut terminal)
+            .map_err(io::Error::other)?;
         let listener = Listener::bind(&layout, &session)?;
         let record = SessionRecord {
             format: SessionRecord::FORMAT,
@@ -205,6 +252,9 @@ impl Worker {
                 path: login.path.clone(),
                 pid: shell_pid,
             },
+            name,
+            cwd: Some(login.cwd.clone()),
+            presentation: None,
         };
         record.write(&dir)?;
         log(format_args!(
@@ -214,20 +264,25 @@ impl Worker {
         ));
         Ok(Worker {
             layout,
-            dir,
-            record,
             shell,
             listener,
             state: SessionState {
                 session: session.clone(),
+                dir,
+                record,
                 pty_reader: pipe::Receiver::from_owned_fd_unchecked(pty.master.try_clone()?)?,
                 pty_writer: pipe::Sender::from_owned_fd_unchecked(pty.master.try_clone()?)?,
                 pty_master: pty.master,
                 terminal,
                 size,
+                presentation,
+                generation: sync::FIRST_GENERATION,
+                sequence: 0,
+                replay: ReplayBuffer::new(args.replay_buffer),
                 pty_input: VecDeque::new(),
                 pty_open: true,
-                clients: Clients::default(),
+                clients: Clients::new(args.replay_buffer),
+                terminate_requests: Vec::new(),
             },
             session,
         })
@@ -243,18 +298,33 @@ impl Worker {
             }
         };
         let mut buf = vec![0u8; READ_CHUNK];
+        // Set once the Session is being terminated: when programs that
+        // ignored the hang-up get killed.
+        let mut kill_at: Option<Instant> = None;
         loop {
             let state = &mut self.state;
             let writing = state.pty_open && !state.pty_input.is_empty();
             tokio::select! {
                 status = self.shell.wait() => {
-                    return self.end(status).await;
+                    return self.end(status, kill_at).await;
                 }
                 accepted = self.listener.socket.accept() => match accepted {
                     Ok((stream, _)) => state.clients.accept(stream, &events_tx),
                     Err(error) => log(format_args!("accept failed: {error}")),
                 },
-                Some(event) = events.recv() => state.handle(event),
+                Some(event) = events.recv() => {
+                    state.handle(event);
+                    if kill_at.is_none() && !state.terminate_requests.is_empty() {
+                        log(format_args!("terminating Session {}", state.session));
+                        programs::hang_up(state.record.shell.pid);
+                        kill_at = Some(Instant::now() + programs::GRACE);
+                    }
+                }
+                () = sleep_until_or_never(kill_at) => {
+                    // The shell itself ignored the hang-up.
+                    programs::signal_programs(state.record.shell.pid, Signal::KILL);
+                    kill_at = Some(Instant::now() + KILL_RETRY);
+                }
                 ready = state.pty_reader.readable(), if state.pty_open => {
                     let n = ready.and_then(|()| read_pty(&state.pty_reader, &mut buf));
                     match n {
@@ -299,21 +369,26 @@ impl Worker {
                     listener.path.display()
                 ));
                 self.listener = listener;
-                if self.record.socket != self.listener.path {
-                    self.record.socket = self.listener.path.clone();
-                    if let Err(error) = self.record.write(&self.dir) {
-                        log(format_args!("cannot update the Session record: {error}"));
-                    }
+                if self.state.record.socket != self.listener.path {
+                    self.state.record.socket = self.listener.path.clone();
+                    self.state.save_record();
                 }
             }
             Err(error) => log(format_args!("cannot re-create the socket: {error}")),
         }
     }
 
-    /// The shell exited: the Session is Ended. Attachers get the last output
-    /// and a Session-ended event, and the Session's state is deleted.
-    async fn end(mut self, status: io::Result<ExitStatus>) -> ExitCode {
+    /// The shell exited, or was terminated: the Session is Ended. When it
+    /// was terminated, the programs left in it are finished off. Attachers
+    /// get the last output; then the Session's socket and state are deleted,
+    /// and only then is everyone told, so whoever hears of the end no longer
+    /// finds the Session.
+    async fn end(mut self, status: io::Result<ExitStatus>, kill_at: Option<Instant>) -> ExitCode {
         let state = &mut self.state;
+        let terminated = kill_at.is_some();
+        if let Some(kill_at) = kill_at {
+            programs::finish(state.record.shell.pid, kill_at).await;
+        }
         let mut buf = vec![0u8; READ_CHUNK];
         while state.pty_open {
             match read_pty(&state.pty_reader, &mut buf) {
@@ -326,21 +401,40 @@ impl Worker {
             Err(_) => (None, None),
         };
         log(format_args!(
-            "Session {} ended: exit code {exit_code:?}, signal {signal:?}",
+            "Session {} ended: exit code {exit_code:?}, signal {signal:?}, terminated {terminated}",
             self.session
         ));
-        state
-            .clients
-            .broadcast(Envelope::event(Body::SessionEnded(SessionEnded {
-                exit_code,
-                signal,
-            })));
-        state.clients.close_all(Duration::from_secs(2)).await;
         self.listener.remove_file();
-        if let Err(error) = fs::remove_dir_all(&self.dir) {
+        if let Err(error) = fs::remove_dir_all(&state.dir) {
             log(format_args!("cannot delete the Session's state: {error}"));
         }
+        let ended = SessionEnded {
+            exit_code,
+            signal,
+            terminated,
+        };
+        let requesters: Vec<ClientId> =
+            state.terminate_requests.iter().map(|&(id, _)| id).collect();
+        state.clients.broadcast_except(
+            Envelope::event(Body::SessionEnded(ended.clone())),
+            &requesters,
+        );
+        for &(id, request_id) in &state.terminate_requests {
+            state.clients.send(
+                id,
+                Envelope::request(request_id, Body::SessionEnded(ended.clone())),
+            );
+        }
+        state.clients.close_all(Duration::from_secs(2)).await;
         ExitCode::SUCCESS
+    }
+}
+
+/// Sleeps until `deadline`, or forever if there is none.
+async fn sleep_until_or_never(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -373,12 +467,124 @@ fn spawn_shell(login: &LoginShell, slave: OwnedFd) -> io::Result<tokio::process:
 }
 
 impl SessionState {
-    /// Feeds the shell's output to the terminal and to every attacher.
+    /// Replaces the Session's metadata file with [`SessionState::record`].
+    fn save_record(&self) {
+        if let Err(error) = self.record.write(&self.dir) {
+            log(format_args!("cannot update the Session record: {error}"));
+        }
+    }
+
+    /// What the Session is like now. Refreshes the last known working
+    /// directory first.
+    fn describe(&mut self) -> SessionInfo {
+        self.refresh_cwd();
+        SessionInfo {
+            session_id: self.session.as_str().to_owned(),
+            name: self.record.name.clone().unwrap_or_default(),
+            release_id: self.record.release_id.clone(),
+            cwd: self
+                .record
+                .cwd
+                .as_ref()
+                .map(|cwd| cwd.as_os_str().as_bytes().to_vec())
+                .unwrap_or_default(),
+            attachers: self.clients.attached(),
+        }
+    }
+
+    /// Reads the shell's working directory and records it if it changed.
+    fn refresh_cwd(&mut self) {
+        let Ok(cwd) = fs::read_link(format!("/proc/{}/cwd", self.record.shell.pid)) else {
+            return;
+        };
+        if self.record.cwd.as_ref() != Some(&cwd) {
+            self.record.cwd = Some(cwd);
+            self.save_record();
+        }
+    }
+
+    /// Feeds the shell's output to the terminal and to every attacher, then
+    /// acts on what the output asked for.
     fn forward_output(&mut self, data: &[u8]) {
         self.terminal.write(data);
-        self.clients.broadcast(Envelope::event(Body::Output(Output {
-            data: data.to_vec(),
-        })));
+        self.publish(|generation, sequence| {
+            Body::Output(Output {
+                data: data.to_vec(),
+                generation,
+                sequence,
+            })
+        });
+        self.pass_on_effects();
+    }
+
+    /// Writes the terminal's replies to the PTY, each whole, and passes
+    /// clipboard writes to the attacher in Control. Nobody else answers
+    /// queries (ADR 0006), so they get answers even while nothing is
+    /// attached.
+    fn pass_on_effects(&mut self) {
+        let replies = self.terminal.take_replies();
+        if !replies.is_empty() {
+            self.queue_input(&replies);
+        }
+        for write in self.terminal.take_clipboard_writes() {
+            let size: usize = write.contents.iter().map(|c| c.data.len()).sum();
+            // Leave room for the envelope around the data.
+            if size > MAX_FRAME_LEN - 4096 {
+                log(format_args!(
+                    "dropped a clipboard write of {size} bytes: too large to send"
+                ));
+                continue;
+            }
+            let location = match write.location {
+                neno_vt::ClipboardLocation::Standard => ClipboardLocation::Standard,
+                neno_vt::ClipboardLocation::Selection => ClipboardLocation::Selection,
+                neno_vt::ClipboardLocation::Primary => ClipboardLocation::Primary,
+            };
+            let contents = write
+                .contents
+                .into_iter()
+                .map(|content| ClipboardContent {
+                    mime: content.mime,
+                    data: content.data,
+                })
+                .collect();
+            self.clients
+                .send_to_control(Envelope::event(Body::ClipboardWrite(ClipboardWrite {
+                    location: location as i32,
+                    contents,
+                })));
+        }
+    }
+
+    /// New presentation facts from the attacher in Control. Programs that
+    /// asked are told about new colours (mode 2031) and a new cell size
+    /// (mode 2048); the Session record is rewritten.
+    fn set_presentation(&mut self, presentation: Presentation) -> io::Result<()> {
+        if presentation == self.presentation {
+            return Ok(());
+        }
+        if presentation.colors_differ(&self.presentation) {
+            presentation
+                .apply_colors(&mut self.terminal)
+                .map_err(io::Error::other)?;
+            self.terminal.report_color_change();
+        }
+        if presentation.cell != self.presentation.cell {
+            pty::resize(
+                &self.pty_master,
+                self.size.cols,
+                self.size.rows,
+                presentation.cell,
+            )?;
+            self.terminal
+                .set_cell_size(Some(presentation.cell))
+                .map_err(io::Error::other)?;
+        }
+        self.record.presentation = Some(presentation.to_record());
+        self.presentation = presentation;
+        self.save_record();
+        self.pass_on_effects();
+        Ok(())
     }
 
     /// Queues input for the PTY, or drops it whole if the queue is full.
@@ -393,12 +599,32 @@ impl SessionState {
         self.pty_input.extend(data);
     }
 
+    /// Changes the Session's size: the PTY's, the terminal's, and every
+    /// attacher's, through a resize event.
     fn resize(&mut self, size: Size) -> io::Result<()> {
-        pty::resize(&self.pty_master, size.cols, size.rows)?;
+        if size == self.size {
+            return Ok(());
+        }
+        pty::resize(
+            &self.pty_master,
+            size.cols,
+            size.rows,
+            self.presentation.cell,
+        )?;
         self.terminal
             .resize(size.cols, size.rows)
             .map_err(io::Error::other)?;
         self.size = size;
+        self.publish(|generation, sequence| {
+            Body::Resized(Resized {
+                cols: size.cols.into(),
+                rows: size.rows.into(),
+                generation,
+                sequence,
+            })
+        });
+        // A program that asked for in-band size reports (mode 2048) gets one.
+        self.pass_on_effects();
         Ok(())
     }
 }

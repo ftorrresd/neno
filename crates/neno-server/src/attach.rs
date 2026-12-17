@@ -2,12 +2,19 @@
 //! Session in whatever terminal runs it, on the Host itself.
 //!
 //! It speaks the same framed protocol as the bridge: `Hello`, then `Attach`
-//! with this terminal's size, then `Input` for every keystroke and `Resize`
-//! on SIGWINCH, while `Output` goes to stdout. Ctrl+\ (or the end of stdin)
-//! detaches; the Session keeps running.
+//! with this terminal's size, asking to catch up with plain terminal output,
+//! then `Input` for every keystroke and `Resize` on SIGWINCH. The plain
+//! terminal output (the Session's screen and scrollback, written over a
+//! cleared screen) and then every `Output` go to stdout. Ctrl+\ (or the end
+//! of stdin) detaches; the Session keeps running.
 //!
 //! When stdin is a terminal it is put in raw mode, so every key, Ctrl+C
 //! included, goes to the Session. Otherwise the Session keeps its size.
+//!
+//! The worker answers programs' terminal queries (ADR 0006), so queries are
+//! taken out of the output ([`QueryFilter`]): the terminal running this
+//! command must not answer them a second time through stdin. It sends no
+//! presentation facts; the worker keeps the last ones it got.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -15,8 +22,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use neno_proto::{
-    Attach, Body, Detach, Envelope, ErrorCode, Hello, Input, PROTOCOL_REVISION, Resize,
-    SessionEnded, decode_payload, encode_frame, frame_len, read_frame, write_frame,
+    Attach, Body, Detach, Envelope, ErrorCode, Hello, Input, MAX_SNAPSHOT_LEN, PROTOCOL_REVISION,
+    Resize, SessionEnded, SnapshotReceiver, SyncMethod, decode_payload, encode_frame, frame_len,
+    read_frame, write_frame,
 };
 use rustix::termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +34,7 @@ use tokio::sync::mpsc;
 
 use crate::connect::connect;
 use crate::layout::Layout;
+use crate::query_filter::QueryFilter;
 use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
 
@@ -75,7 +84,7 @@ fn attach(session: &SessionId) -> Result<(), String> {
             }),
         ),
     )?;
-    request(
+    let attached = request(
         &mut stream,
         Envelope::request(
             2,
@@ -83,13 +92,22 @@ fn attach(session: &SessionId) -> Result<(), String> {
                 session_id: session.as_str().to_owned(),
                 cols,
                 rows,
+                // A real terminal shows the screen; it can't load a snapshot.
+                plain_output: true,
+                ..Attach::default()
             }),
         ),
     )?;
+    let name = match attached.body {
+        Some(Body::Attached(attached)) if !attached.name.is_empty() => {
+            format!(" ({:?})", attached.name)
+        }
+        _ => String::new(),
+    };
 
     let raw_mode = if is_tty { RawMode::enter() } else { None };
     let newline = if raw_mode.is_some() { "\r\n" } else { "\n" };
-    eprint!("[attached to Session {session}; Ctrl+\\ detaches]{newline}");
+    eprint!("[attached to Session {session}{name}; Ctrl+\\ detaches]{newline}");
 
     let ending = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -97,7 +115,7 @@ fn attach(session: &SessionId) -> Result<(), String> {
         .map_err(|error| error.to_string())
         .and_then(|runtime| {
             runtime
-                .block_on(pump(stream, is_tty))
+                .block_on(pump(stream, session, is_tty))
                 .map_err(|e| e.to_string())
         });
     drop(raw_mode);
@@ -105,6 +123,10 @@ fn attach(session: &SessionId) -> Result<(), String> {
         Ending::Detached => {
             eprint!("[detached from Session {session}]{newline}");
             // Leave without waiting for the blocked stdin reader thread.
+            std::process::exit(0);
+        }
+        Ending::Ended(ended) if ended.terminated => {
+            eprint!("[Session {session} was terminated]{newline}");
             std::process::exit(0);
         }
         Ending::Ended(ended) => {
@@ -151,7 +173,7 @@ fn terminal_size() -> (u32, u32) {
 }
 
 /// Moves bytes both ways until the user detaches or the Session ends.
-async fn pump(stream: UnixStream, is_tty: bool) -> io::Result<Ending> {
+async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Result<Ending> {
     stream.set_nonblocking(true)?;
     let (reader, mut writer) = tokio::net::UnixStream::from_std(stream)?.into_split();
     let mut frames = spawn_frame_reader(reader);
@@ -159,16 +181,45 @@ async fn pump(stream: UnixStream, is_tty: bool) -> io::Result<Ending> {
     let mut window = signal(SignalKind::window_change())?;
     let mut detaching = false;
     let mut stdout = io::stdout();
+    let mut queries = QueryFilter::default();
+    let mut screen: Option<SnapshotReceiver> = None;
     loop {
         tokio::select! {
             frame = frames.recv() => match frame {
                 Some(Ok(envelope)) => match envelope.body {
                     Some(Body::Output(output)) => {
-                        stdout.write_all(&output.data)?;
+                        stdout.write_all(&queries.filter(&output.data))?;
                         stdout.flush()?;
+                    }
+                    Some(Body::SnapshotBegin(begin)) => {
+                        if begin.method() != SyncMethod::PlainOutput {
+                            return Ok(Ending::Lost("the worker sent a snapshot this command can't show".to_owned()));
+                        }
+                        screen = Some(SnapshotReceiver::new(begin, MAX_SNAPSHOT_LEN).map_err(io::Error::other)?);
+                    }
+                    Some(Body::SnapshotChunk(chunk)) => {
+                        if let Some(screen) = screen.as_mut() {
+                            screen.chunk(&chunk).map_err(io::Error::other)?;
+                        }
+                    }
+                    Some(Body::SnapshotEnd(_)) => {
+                        if let Some(screen) = screen.take() {
+                            let (_, data) = screen.finish().map_err(io::Error::other)?;
+                            // Reset the style, clear the screen, then draw the
+                            // Session's.
+                            stdout.write_all(b"\x1b[0m\x1b[H\x1b[2J")?;
+                            stdout.write_all(&data)?;
+                            stdout.flush()?;
+                        }
                     }
                     Some(Body::Detached(_)) => return Ok(Ending::Detached),
                     Some(Body::SessionEnded(ended)) => return Ok(Ending::Ended(ended)),
+                    Some(Body::SessionChanged(changed)) if changed.name.is_empty() => {
+                        eprint!("[Session {session} no longer has a name]\r\n");
+                    }
+                    Some(Body::SessionChanged(changed)) => {
+                        eprint!("[Session {session} is now named {:?}]\r\n", changed.name);
+                    }
                     Some(Body::Error(error)) => {
                         eprint!("[the worker reported {:?}: {}]\r\n", error.code(), error.message);
                     }

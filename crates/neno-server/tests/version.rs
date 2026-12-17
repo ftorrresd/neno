@@ -85,3 +85,38 @@ fn target_env() -> &'static str {
         "gnu"
     }
 }
+
+/// What `sha256sum` says about `path`, as an independent check.
+fn sha256sum(path: &str) -> String {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .expect("run sha256sum");
+    assert!(output.status.success(), "sha256sum failed: {output:?}");
+    String::from_utf8(output.stdout)
+        .expect("UTF-8 output")
+        .split_whitespace()
+        .next()
+        .expect("a digest")
+        .to_owned()
+}
+
+#[test]
+fn version_sha256_adds_the_digest_of_the_running_binary() {
+    let binary = env!("CARGO_BIN_EXE_neno-server");
+    let output = Command::new(binary)
+        .args(["version", "--sha256"])
+        .output()
+        .expect("run neno-server");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    let lines: Vec<&str> = text.lines().collect();
+
+    // The identity first, unchanged, then the digest.
+    let plain = Command::new(binary).arg("version").output().unwrap().stdout;
+    assert!(text.starts_with(std::str::from_utf8(&plain).unwrap()));
+    assert_eq!(
+        lines.last().copied(),
+        Some(format!("sha256: {}", sha256sum(binary)).as_str())
+    );
+}

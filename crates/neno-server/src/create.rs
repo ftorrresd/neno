@@ -39,12 +39,16 @@ const WORKER_ENV: [&str; 8] = [
 ];
 
 /// The new Session's size.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct CreateOptions {
     /// Width in cells.
     pub cols: u16,
     /// Height in cells.
     pub rows: u16,
+    /// Bytes of recent output the worker keeps for replay.
+    pub replay_buffer: usize,
+    /// The Session's name, if it has one.
+    pub name: Option<String>,
 }
 
 /// Starts a worker for a new Session and returns the Session's ID once the
@@ -64,7 +68,7 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
         }
     };
     let session_dir = layout.session_dir(&session);
-    let result = start_worker(&session, &session_dir.join(LOG_FILE), options);
+    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options);
     if result.is_err() {
         let _ = fs::remove_dir_all(&session_dir);
     }
@@ -74,7 +78,7 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
 fn start_worker(
     session: &SessionId,
     log: &std::path::Path,
-    options: CreateOptions,
+    options: &CreateOptions,
 ) -> io::Result<()> {
     let log = OpenOptions::new()
         .create_new(true)
@@ -87,6 +91,12 @@ fn start_worker(
         .args(["--session", session.as_str()])
         .args(["--cols", &options.cols.to_string()])
         .args(["--rows", &options.rows.to_string()])
+        .args(["--replay-buffer", &options.replay_buffer.to_string()]);
+    if let Some(name) = &options.name {
+        // One argument, so a name starting with `-` isn't taken for an option.
+        command.arg(format!("--name={name}"));
+    }
+    command
         .env_clear()
         .envs(worker_env())
         .current_dir("/")

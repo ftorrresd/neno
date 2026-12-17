@@ -145,6 +145,32 @@ impl Sandbox {
         command.args(["session", "attach", session]);
         Attacher::spawn(command)
     }
+
+    /// Runs `neno-server session list --json` and returns its entries.
+    pub fn list(&self) -> Vec<serde_json::Value> {
+        let output = self
+            .server()
+            .args(["session", "list", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "session list failed: {output:?}");
+        match serde_json::from_slice(&output.stdout) {
+            Ok(serde_json::Value::Array(entries)) => entries,
+            other => panic!("session list printed {other:?}: {output:?}"),
+        }
+    }
+
+    /// The `session list --json` entry of one Session, if it is listed.
+    pub fn listed(&self, session: &str) -> Option<serde_json::Value> {
+        self.list()
+            .into_iter()
+            .find(|entry| entry["session_id"] == session)
+    }
+
+    /// Runs `neno-server <args>` to completion.
+    pub fn run(&self, args: &[&str]) -> std::process::Output {
+        self.server().args(args).output().unwrap()
+    }
 }
 
 impl Drop for Sandbox {
@@ -327,13 +353,17 @@ impl Attacher {
     }
 
     /// Runs `echo` of a marker followed by `$$`, and returns the shell's PID.
+    /// The marker is new each time, so a line from an earlier call (which a
+    /// re-attach shows again) doesn't count.
     pub fn shell_pid(&mut self) -> u32 {
-        self.type_bytes(b"echo shell-pid=$$\n");
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let marker = format!("shell-pid-{}=", CALLS.fetch_add(1, Ordering::Relaxed));
+        self.type_bytes(format!("echo {marker}$$\n").as_bytes());
         let line = self.wait_for_line("the shell's PID", |line| {
-            line.strip_prefix("shell-pid=")
+            line.strip_prefix(&marker)
                 .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
         });
-        line["shell-pid=".len()..].parse().unwrap()
+        line[marker.len()..].parse().unwrap()
     }
 
     /// Waits for the command to exit.

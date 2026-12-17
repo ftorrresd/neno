@@ -34,14 +34,21 @@
 
 mod frame;
 mod messages;
+mod snapshot;
 
 pub use frame::{
     FrameError, LENGTH_PREFIX_LEN, MAX_FRAME_LEN, ProtocolError, decode_payload, encode_frame,
     frame_len, read_frame, write_frame,
 };
 pub use messages::{
-    Attach, Attached, Body, Detach, Detached, Envelope, Error, ErrorCode, Hello, Input, Output,
-    Resize, SessionEnded,
+    Appearance, Attach, Attached, Body, ClipboardContent, ClipboardLocation, ClipboardWrite,
+    Compression, DescribeSession, Detach, Detached, Digest, Envelope, Error, ErrorCode, GetDigest,
+    Hello, Input, MAX_SESSION_NAME_LEN, Output, PresentationFacts, RenameSession, Resize, Resized,
+    SessionChanged, SessionEnded, SessionInfo, SnapshotBegin, SnapshotChunk, SnapshotEnd,
+    SyncMethod, Terminate,
+};
+pub use snapshot::{
+    MAX_SNAPSHOT_LEN, SNAPSHOT_CHUNK_LEN, SnapshotError, SnapshotReceiver, encode_snapshot,
 };
 
 /// The revision of the bridge protocol this Release speaks. Within a Client's
