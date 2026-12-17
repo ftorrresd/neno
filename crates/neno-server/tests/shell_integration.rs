@@ -581,3 +581,31 @@ eval "$('{}' init bash)"
         "{screen}"
     );
 }
+
+#[test]
+fn the_prompt_hook_costs_little() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let (before, _) = next_prompt(&sandbox, &session, 0).0;
+
+    // The hook as PROMPT_COMMAND runs it, a thousand times; each run reports
+    // a prompt. `time` is bash's own, so nothing forks but the hook would.
+    attacher.type_bytes(
+        b"TIMEFORMAT=%R; time for ((i = 0; i < 1000; i++)); do ${__neno_hook-}; done\n",
+    );
+    let seconds: f64 = attacher
+        .wait_for_line("the time taken", |line| line.parse::<f64>().is_ok())
+        .parse()
+        .unwrap();
+    let per_prompt = Duration::from_secs_f64(seconds / 1000.0);
+    eprintln!("neno's prompt hook takes {per_prompt:?} per prompt");
+    // About 60 µs here with a debug worker; one fork alone costs bash
+    // about 450 µs.
+    assert!(
+        per_prompt < Duration::from_micros(250),
+        "{per_prompt:?} per prompt"
+    );
+    let (after, _) = next_prompt(&sandbox, &session, before + 1000).0;
+    assert!(after > before + 1000);
+}
