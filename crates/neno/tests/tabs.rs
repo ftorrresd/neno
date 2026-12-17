@@ -433,3 +433,171 @@ fn the_window_draws_its_own_title_bar_with_a_tab_for_its_session() {
     );
     assert_eq!(window.surface.damage_misses, 0);
 }
+
+/// Ctrl and a named key (Page Up, Page Down).
+fn ctrl_key(key: Key) -> KeyEvent {
+    let mut event = press(key, "", None);
+    event.mods = Mods::CTRL;
+    event
+}
+
+/// Opens a window and waits for its first Tab's prompt.
+fn window_with_a_session() -> Window {
+    let mut window = Window::open(640, 400);
+    window.wait_for_prompt();
+    window
+}
+
+/// Opens a new Tab with Ctrl+Shift+T and waits for its prompt.
+fn new_tab(window: &mut Window) {
+    let tabs = window.tabs().len();
+    window.key(ctrl_shift('t'));
+    window.wait_until("a new Tab", |w| w.tabs().len() == tabs + 1);
+    assert_eq!(window.active(), Some(tabs), "the new Tab is shown");
+    window.wait_for_prompt();
+}
+
+#[test]
+fn ctrl_shift_t_opens_a_tab_on_a_new_session_and_shows_it() {
+    let mut window = window_with_a_session();
+    window.run("echo first-$((1+1))", "first-2");
+
+    new_tab(&mut window);
+
+    assert!(!window.shown().contains("first-2"), "{}", window.shown());
+    window.run("echo second-$((2+1))", "second-3");
+    let sessions = window.sessions();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert!(
+        sessions
+            .iter()
+            .all(|(_, state, attachers)| state == "running" && *attachers == 1),
+        "{sessions:?}"
+    );
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn ctrl_page_up_and_page_down_switch_tabs_and_go_round() {
+    let mut window = window_with_a_session();
+    window.run("echo tab-$((0+1))", "tab-1");
+    new_tab(&mut window);
+    window.run("echo tab-$((1+1))", "tab-2");
+    new_tab(&mut window);
+    window.run("echo tab-$((2+1))", "tab-3");
+
+    window.key(ctrl_key(Key::PageUp));
+    assert_eq!(window.active(), Some(1));
+    assert!(window.shown().contains("tab-2"), "{}", window.shown());
+
+    window.key(ctrl_key(Key::PageUp));
+    window.key(ctrl_key(Key::PageUp));
+    assert_eq!(window.active(), Some(2), "from the first to the last");
+    assert!(window.shown().contains("tab-3"), "{}", window.shown());
+
+    window.key(ctrl_key(Key::PageDown));
+    assert_eq!(window.active(), Some(0), "from the last to the first");
+    assert!(window.shown().contains("tab-1"), "{}", window.shown());
+    // Typing goes to the Tab shown.
+    window.run("echo again-$((4+1))", "again-5");
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn ctrl_shift_w_detaches_a_tab_and_its_session_keeps_running() {
+    let mut window = window_with_a_session();
+    window.run("echo kept-$((3+4))", "kept-7");
+    new_tab(&mut window);
+
+    window.key(ctrl_key(Key::PageUp));
+    window.key(ctrl_shift('w'));
+
+    assert_eq!(window.tabs().len(), 1);
+    assert_eq!(window.active(), Some(0));
+    window.wait_for_prompt();
+    assert!(!window.shown().contains("kept-7"), "{}", window.shown());
+    window.wait_until("the Session to detach", |w| {
+        let mut attachers: Vec<i64> = w.sessions().iter().map(|s| s.2).collect();
+        attachers.sort();
+        attachers == [0, 1]
+    });
+
+    // Closing the last Tab closes the window; its Session keeps running.
+    window.key(ctrl_shift('w'));
+    assert_eq!(window.next, Next::Close);
+    window.close();
+    let sessions = window.sessions();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert!(sessions.iter().all(|s| s.1 == "running" && s.2 == 0));
+}
+
+/// `neno-server session ARGS` on the window's Host, as another Client
+/// (another computer) would do it.
+fn on_host(window: &Window, args: &[&str]) -> String {
+    let output = std::process::Command::new(common::local::server_bin())
+        .arg("session")
+        .args(args)
+        .env_clear()
+        .envs(window.host.env())
+        .output()
+        .expect("run neno-server");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The ID of the Host's only Session.
+fn only_session_id(window: &Window) -> String {
+    let sessions = window.host.sessions();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    sessions[0]["session_id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_tab_shows_its_sessions_name_or_else_the_terminal_title() {
+    let mut window = window_with_a_session();
+    let session = only_session_id(&window);
+
+    window.type_text("printf '\\033]2;%s\\007' build-$((40+2))\r");
+    window.wait_until("the terminal title", |w| w.tabs() == ["build-42"]);
+
+    on_host(&window, &["rename", &session, "deploy"]);
+    window.wait_until("the Session's name", |w| w.tabs() == ["deploy"]);
+    // A program's title doesn't hide the name.
+    window.type_text("printf '\\033]2;%s\\007' later-$((1+1))\r");
+    window.run("echo done-$((1+1))", "done-2");
+    assert_eq!(window.tabs(), ["deploy"]);
+
+    on_host(&window, &["rename", &session, ""]);
+    window.wait_until("the terminal title again", |w| w.tabs() == ["later-2"]);
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn double_clicking_a_tab_renames_its_session_on_the_host() {
+    let mut window = window_with_a_session();
+    let tab = window.tab_id(0);
+
+    window.double_click(TitleBarHit::Tab(tab));
+    let dialog = window.connection().ui().dialog().expect("a rename dialog");
+    assert_eq!(dialog.field_text(0), Some(""));
+    window.type_text("release notes");
+    // Typing goes into the dialog, not the Session.
+    assert!(!window.shown().contains("release"), "{}", window.shown());
+    window.key(press(Key::Enter, "", None));
+
+    assert!(window.connection().ui().dialog().is_none(), "the dialog closed");
+    window.wait_until("the new name", |w| w.tabs() == ["release notes"]);
+    assert_eq!(window.sessions()[0].0, "release notes");
+
+    // The dialog starts from the name, and Escape leaves it as it was.
+    window.double_click(TitleBarHit::Tab(tab));
+    let dialog = window.connection().ui().dialog().expect("a rename dialog");
+    assert_eq!(dialog.field_text(0), Some("release notes"));
+    window.type_text("x");
+    window.key(press(Key::Escape, "", None));
+    assert!(window.connection().ui().dialog().is_none());
+    window.pump(Duration::from_millis(200));
+    assert_eq!(window.sessions()[0].0, "release notes");
+    // The Session still gets typing.
+    window.run("echo typed-$((2+3))", "typed-5");
+}
