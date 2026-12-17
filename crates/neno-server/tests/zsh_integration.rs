@@ -406,9 +406,10 @@ fn the_session_s_own_history_is_deleted_when_the_session_ends() {
     assert!(!history.exists());
 }
 
-/// Starts a new worker for a Session whose worker and shell are gone, as
-/// Recovery does: a fresh login shell in the Session's directory.
-fn restart_worker(sandbox: &Sandbox, session: &str) {
+/// Recovers a Session whose worker and shell are gone, as the bridge does
+/// when a Client attaches: a fresh worker with `--recover` in the Session's
+/// directory, which starts a fresh login shell where the last one was.
+fn recover_worker(sandbox: &Sandbox, session: &str) {
     let log = fs::OpenOptions::new()
         .append(true)
         .open(sandbox.session_dir(session).join("worker.log"))
@@ -423,6 +424,7 @@ fn restart_worker(sandbox: &Sandbox, session: &str) {
             "80",
             "--rows",
             "24",
+            "--recover",
         ])
         .current_dir("/")
         .stdin(Stdio::null())
@@ -441,7 +443,7 @@ fn restart_worker(sandbox: &Sandbox, session: &str) {
 }
 
 #[test]
-fn a_fresh_shell_in_the_session_gets_the_session_s_history_back() {
+fn a_recovered_session_s_zsh_gets_the_session_s_history_and_directory_back() {
     let Some(zsh) = zsh() else { return };
     let sandbox = zsh_sandbox(&zsh);
     write(
@@ -452,7 +454,11 @@ fn a_fresh_shell_in_the_session_gets_the_session_s_history_back() {
     let session = sandbox.create_session();
     let mut attacher = sandbox.attach(&session);
     let shell = attacher.shell_pid();
-    sandbox.run_commands(&session, &mut attacher, &["echo one", "echo two"]);
+    sandbox.run_commands(
+        &session,
+        &mut attacher,
+        &["mkdir ~/work && cd ~/work", "echo one", "echo two"],
+    );
     drop(attacher);
 
     // A reboot: the worker and its shell are gone, the Session's files stay.
@@ -462,13 +468,16 @@ fn a_fresh_shell_in_the_session_gets_the_session_s_history_back() {
         (!common::is_running(shell) && !common::is_running(worker)).then_some(())
     });
     let before = read(&session_history(&sandbox, &session));
-    restart_worker(&sandbox, &session);
+    recover_worker(&sandbox, &session);
 
     let mut attacher = sandbox.attach(&session);
     attacher.shell_pid();
     // The two commands before the one that just ran.
     attacher.type_bytes(b"fc -ln -3 -2 | tr '\\n' ,; echo\n");
     attacher.wait_for_line("the restored history", |line| line == "echo one,echo two,");
+    let pwd = format!("pwd={}/work", sandbox.home.display());
+    attacher.type_bytes(b"print -r -- pwd=$PWD\n");
+    attacher.wait_for_line("the directory", |line| line == pwd);
     // Nothing went to either file twice.
     sandbox.run_commands(&session, &mut attacher, &["echo three"]);
     let after = read(&session_history(&sandbox, &session));
