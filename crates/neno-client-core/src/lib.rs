@@ -11,6 +11,9 @@
 //!   (ADR 0008) and the user's ssh_config.
 //! - [`config`]: the config file with the Client's Hosts and settings
 //!   (ADR 0013).
+//! - [`diagnostics`]: why something doesn't work on a Host, from
+//!   `neno-server doctor`: Sessions that didn't survive a logout, and the
+//!   host policies that explain it.
 //! - [`install`]: installing the Client's own `neno-server` Release on a
 //!   Host over SSH, without SFTP (ADR 0004).
 //! - [`releases`]: a Host's `neno-server` Releases side by side (ADR 0009):
@@ -26,6 +29,7 @@ mod atomic_file;
 pub mod bridge;
 pub mod config;
 pub mod connection;
+pub mod diagnostics;
 pub mod install;
 pub mod releases;
 pub mod replica;
@@ -35,3 +39,7 @@ pub mod transfer;
 pub mod workspace;
 
 pub use secret::Secret;
+
+/// This Client's Release ID: `NENO_RELEASE_ID` at build time, or
+/// `<version>-dev`. Its built-in `neno-server`, if any, has the same.
+pub const RELEASE_ID: &str = env!("NENO_CLIENT_RELEASE_ID");

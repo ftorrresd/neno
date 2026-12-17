@@ -53,6 +53,8 @@
 //!     Pong pong = 101;
 //!     RemoveUnusedReleases remove_unused_releases = 110;
 //!     ReleasesRemoved releases_removed = 111;
+//!     Diagnose diagnose = 130;
+//!     Diagnosis diagnosis = 131;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -128,8 +130,12 @@
 //!   string session_id = 1; string name = 2; SessionState state = 3;
 //!   string release_id = 4; bytes cwd = 5; optional uint32 attachers = 6;
 //!   uint64 created_at = 7;
+//!   Interruption interruption = 130; optional uint64 stopped_at = 131;
 //! }
 //! enum SessionState { SESSION_STATE_UNSPECIFIED = 0; RUNNING = 1; INTERRUPTED = 2; }
+//! enum Interruption {
+//!   INTERRUPTION_UNSPECIFIED = 0; REBOOT = 1; STOPPED = 2; KILLED = 3;
+//! }
 //! message CreateSession { uint32 cols = 1; uint32 rows = 2; string name = 3; }
 //! message SessionCreated { SessionSummary session = 1; }
 //! message GetStorage {}
@@ -156,6 +162,15 @@
 //! message Pong {}
 //! message RemoveUnusedReleases {}
 //! message ReleasesRemoved { repeated string release_ids = 1; }
+//! message Diagnose {}
+//! message Diagnosis { repeated Finding findings = 1; }
+//! message Finding {
+//!   string check = 1; FindingSeverity severity = 2; string summary = 3;
+//!   string explanation = 4;
+//! }
+//! enum FindingSeverity {
+//!   FINDING_SEVERITY_UNSPECIFIED = 0; OK = 1; WARNING = 2; ERROR = 3;
+//! }
 //! ```
 //!
 //! # Events and sync
@@ -211,8 +226,9 @@
 //!
 //! - **A control channel** asks about the Host's Sessions: [`ListSessions`],
 //!   [`CreateSession`], [`GetStorage`], and [`RenameSession`] or
-//!   [`Terminate`] with a `session_id`; and about its Releases:
-//!   [`RemoveUnusedReleases`]. Requests are answered in any order, each by
+//!   [`Terminate`] with a `session_id`; about its Releases:
+//!   [`RemoveUnusedReleases`]; and what may keep neno from working there:
+//!   [`Diagnose`]. Requests are answered in any order, each by
 //!   its `request_id`.
 //! - **A terminal channel** starts with [`Attach`]. The bridge finds the
 //!   Session's worker, Recovering the Session first if it is Interrupted,
@@ -271,7 +287,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 130, 131"
     )]
     pub body: Option<Body>,
 }
@@ -438,6 +454,14 @@ pub enum Body {
     /// Bridge to Client: the reply to [`RemoveUnusedReleases`].
     #[prost(message, tag = "111")]
     ReleasesRemoved(ReleasesRemoved),
+
+    /// Client to bridge: what may keep neno from working on this machine?
+    /// The reply is a [`Diagnosis`].
+    #[prost(message, tag = "130")]
+    Diagnose(Diagnose),
+    /// Bridge to Client: the reply to [`Diagnose`].
+    #[prost(message, tag = "131")]
+    Diagnosis(Diagnosis),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -1030,6 +1054,30 @@ pub struct SessionSummary {
     /// When the Session was created, in seconds since the Unix epoch.
     #[prost(uint64, tag = "7")]
     pub created_at: u64,
+    /// What Interrupted it: an [`Interruption`]. Unspecified while it runs,
+    /// and from Releases before the `doctor` capability.
+    #[prost(enumeration = "Interruption", tag = "130")]
+    pub interruption: i32,
+    /// When SIGTERM stopped its worker, in seconds since the Unix epoch,
+    /// if it was [`Interruption::Stopped`].
+    #[prost(uint64, optional, tag = "131")]
+    pub stopped_at: Option<u64>,
+}
+
+/// What Interrupted a Session: how its worker stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Interruption {
+    /// It isn't Interrupted, or the bridge didn't say.
+    Unspecified = 0,
+    /// The Host rebooted since its worker started.
+    Reboot = 1,
+    /// SIGTERM stopped its worker while the Host kept running: someone did,
+    /// or a host policy that ends processes at logout.
+    Stopped = 2,
+    /// Its worker died without a word while the Host kept running: SIGKILL,
+    /// running out of memory, or a crash.
+    Killed = 3,
 }
 
 /// A Session's lifecycle state, as a bridge sees it.
@@ -1275,4 +1323,49 @@ pub struct ReleasesRemoved {
     /// The Releases that were deleted, oldest first.
     #[prost(string, repeated, tag = "1")]
     pub release_ids: Vec<String>,
+}
+
+/// Asks a bridge what may keep neno from working on its machine: what
+/// `neno-server doctor` finds there (capability `doctor`). Used to explain
+/// Sessions that didn't survive a logout.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Diagnose {}
+
+/// The reply to [`Diagnose`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Diagnosis {
+    /// Everything checked, in the doctor's order.
+    #[prost(message, repeated, tag = "1")]
+    pub findings: Vec<Finding>,
+}
+
+/// One thing `neno-server doctor` found. Never holds terminal contents.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Finding {
+    /// Which check found it, such as `logout` (see `neno-server doctor`).
+    #[prost(string, tag = "1")]
+    pub check: String,
+    /// How bad it is: a [`FindingSeverity`].
+    #[prost(enumeration = "FindingSeverity", tag = "2")]
+    pub severity: i32,
+    /// One line saying what was found.
+    #[prost(string, tag = "3")]
+    pub summary: String,
+    /// What it means for neno, and what to do about it.
+    #[prost(string, tag = "4")]
+    pub explanation: String,
+}
+
+/// How bad a [`Finding`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum FindingSeverity {
+    /// Not given, or a severity this Release doesn't know.
+    Unspecified = 0,
+    /// Checked, and fine.
+    Ok = 1,
+    /// Something neno works around, or that may cause trouble.
+    Warning = 2,
+    /// Something that stops neno from working as it should.
+    Error = 3,
 }

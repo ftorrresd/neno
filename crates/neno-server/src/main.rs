@@ -4,6 +4,7 @@ mod attach;
 mod bridge;
 mod connect;
 mod create;
+mod doctor;
 mod export;
 mod identity;
 mod in_session;
@@ -51,6 +52,15 @@ enum Command {
         /// with the digest they expect before activating a Release.
         #[arg(long)]
         sha256: bool,
+    },
+    /// Check this machine for what keeps neno from working: a noexec or
+    /// full home, a missing XDG_RUNTIME_DIR, host policies that end your
+    /// processes at logout, and Sessions that didn't survive one. Exits
+    /// with status 1 if anything is an error.
+    Doctor {
+        /// Print the findings as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Create, list, name, attach and terminate Sessions.
     Session {
@@ -196,6 +206,7 @@ fn default_snapshot_interval_ms() -> u64 {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Version { sha256 } => version(sha256),
+        Command::Doctor { json } => doctor::run(json),
         Command::Session { command } => match command {
             SessionCommand::Create {
                 cols,

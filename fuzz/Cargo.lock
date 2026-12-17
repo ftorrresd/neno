@@ -1105,6 +1105,7 @@ name = "neno-client-core"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "neno-commands",
  "neno-proto",
  "neno-vt",
  "prost",
@@ -1121,6 +1122,13 @@ dependencies = [
  "toml",
  "toml_edit",
  "zeroize",
+]
+
+[[package]]
+name = "neno-commands"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
