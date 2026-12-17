@@ -103,6 +103,12 @@ pub enum SessionEvent {
     /// one raised while nothing was attached comes after the next attach
     /// catches up.
     Alert(neno_proto::Alert),
+    /// The worker took the commands of [`AttachedSession::run_commands`]:
+    /// it types them at the shell's next prompt that is ready for input. A
+    /// refusal comes as [`SessionEvent::Refused`] instead
+    /// ([`ErrorCode::NotInControl`], [`ErrorCode::NoRecipe`],
+    /// [`ErrorCode::RunInProgress`]).
+    CommandsRunning,
     /// The worker's digest of its terminal, compared with the replica's
     /// ([`AttachedSession::request_digest`]).
     Digest {
@@ -430,6 +436,20 @@ impl AttachedSession {
                 ..RenameSession::default()
             }),
         ))
+    }
+
+    /// Asks the worker to run a Recipe Tab's commands again ("Run Recipe
+    /// commands again", ADR 0017), as it ran them when the Recipe created
+    /// the Session: one at a time, each at a prompt that is ready for
+    /// input, stopping with an Alert at the first that fails. A
+    /// [`SessionEvent::CommandsRunning`] or [`SessionEvent::Refused`]
+    /// answers. The worker takes it only from the Client in Control; it is
+    /// sent from a read-only Client too, so that the refusal says why.
+    pub fn run_commands(&mut self, commands: Vec<String>) -> Result<(), InputError> {
+        self.check_attached()?;
+        let request_id = self.request_id();
+        let run = self.control.run_commands(commands);
+        self.send(Envelope::request(request_id, Body::RunCommands(run)))
     }
 
     /// Asks the worker for a digest of its terminal; a
@@ -897,6 +917,7 @@ impl AttachedSession {
             }
             Body::ClipboardWrite(write) => Some(SessionEvent::Clipboard(write)),
             Body::Alert(alert) => Some(SessionEvent::Alert(alert)),
+            Body::CommandsRunning(_) => Some(SessionEvent::CommandsRunning),
             Body::Digest(digest) => Some(SessionEvent::Digest {
                 generation: digest.generation,
                 sequence: digest.sequence,

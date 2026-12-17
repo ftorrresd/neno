@@ -626,3 +626,184 @@ fn session_create_takes_a_directory_commands_and_a_recipe_too() {
         .unwrap();
     assert!(!output.status.success());
 }
+
+/// Asks an attached Session to run `commands` again and waits for the
+/// worker's answer: `Ok` once it took them, else the code it refused with.
+async fn run_again(session: &mut AttachedSession, commands: &[&str]) -> Result<(), ErrorCode> {
+    session
+        .run_commands(commands.iter().map(|c| c.to_string()).collect())
+        .expect("send the request");
+    let mut seen = Vec::new();
+    let answer = tokio::time::timeout(TIMEOUT, async {
+        while let Some(event) = session.next_event().await {
+            match event {
+                SessionEvent::CommandsRunning => return Some(Ok(())),
+                SessionEvent::Refused(error) => return Some(Err(error.code())),
+                other => seen.push(other),
+            }
+        }
+        None
+    })
+    .await;
+    match answer {
+        Ok(Some(answer)) => answer,
+        _ => panic!("no answer to the request; events {seen:?}"),
+    }
+}
+
+#[tokio::test]
+async fn after_a_reboot_recovery_types_nothing_and_running_again_types_the_commands() {
+    let sandbox = Sandbox::booted();
+    // A prompt command that reads the terminal, as in the first run: a
+    // command typed before the line editor reads would land here.
+    write(
+        &sandbox.home.join(".bash_profile"),
+        "PS1='$ '\n\
+         PROMPT_COMMAND='read -t 0.3 got && echo \"prompt command read [$got]\" >> ~/log'\n",
+    );
+    let commands = [
+        "read -t 1 x; echo \"ran [$x] in $PWD\" >> ~/log",
+        "echo second >> ~/log",
+        "sleep 600",
+    ];
+    let work = sandbox.home.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let bridge = start(&sandbox).await;
+    let created = create(&bridge, &sandbox, &recipe_tab(Some("~/work"), &commands)).await;
+    let id = created.session_id;
+    let first_run = [format!("ran [] in {}", work.display()), "second".to_owned()];
+    assert_eq!(wait_for_log(&sandbox, 2).await, first_run);
+    until("sleep to run", || {
+        !programs_named(&sandbox, &id, "sleep").is_empty()
+    })
+    .await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = start(&sandbox).await;
+    let mut session = attach(&bridge, &id).await;
+    wait_for_text(&mut session, "Nothing was run again.").await;
+    // Recovery types nothing: the new shell sits at its prompt.
+    let (prompts, _) = sandbox.next_prompt(&id, 0).0;
+    assert!(prompts >= 1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(log(&sandbox), first_run);
+    assert!(programs_named(&sandbox, &id, "sleep").is_empty());
+
+    // Running again types them, under the same rules, in the directory the
+    // Recovered shell is in.
+    assert_eq!(run_again(&mut session, &commands).await, Ok(()));
+    let lines = wait_for_log(&sandbox, 4).await;
+    assert_eq!(lines[2..], first_run);
+    until("sleep to run again", || {
+        programs_named(&sandbox, &id, "sleep").len() == 1
+    })
+    .await;
+    // The last command still runs: that run is in progress.
+    assert_eq!(
+        run_again(&mut session, &commands).await,
+        Err(ErrorCode::RunInProgress)
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(log(&sandbox).len(), 4, "{:?}", log(&sandbox));
+    // The Recipe link survived Recovery, and the commands are still not on
+    // disk.
+    let record = sandbox.record(&id).unwrap();
+    assert_eq!(record["recipe"]["name"], "api");
+    assert_eq!(record["recipe"]["tab"], "dev");
+    let metadata =
+        fs::read_to_string(sandbox.session_dir(&id).unwrap().join("session.json")).unwrap();
+    assert!(!metadata.contains("echo second"), "{metadata}");
+}
+
+#[tokio::test]
+async fn running_again_waits_for_the_next_prompt_while_a_program_runs() {
+    let sandbox = Sandbox::new();
+    write(&sandbox.home.join(".bash_profile"), "PS1='$ '\n");
+    let bridge = start(&sandbox).await;
+    let created = create(
+        &bridge,
+        &sandbox,
+        &recipe_tab(None, &["echo first >> ~/log"]),
+    )
+    .await;
+    let id = created.session_id;
+    wait_for_log(&sandbox, 1).await;
+    let mut session = attach(&bridge, &id).await;
+    // The user runs a program that reads the terminal for two seconds, out
+    // of canonical mode as a line editor would be: a command typed now
+    // would land in it.
+    session
+        .input(
+            b"x=$(stty raw -echo; timeout --foreground 2 head -c 5; stty sane); echo \"read [$x]\" >> ~/log\r"
+                .to_vec(),
+        )
+        .unwrap();
+    until("the program to run", || {
+        !programs_named(&sandbox, &id, "head").is_empty()
+    })
+    .await;
+    assert_eq!(
+        run_again(&mut session, &["echo again >> ~/log"]).await,
+        Ok(())
+    );
+    assert_eq!(
+        wait_for_log(&sandbox, 3).await,
+        ["first", "read []", "again"]
+    );
+}
+
+#[tokio::test]
+async fn running_again_needs_control_and_a_recipe_session() {
+    let sandbox = Sandbox::new();
+    let bridge = start(&sandbox).await;
+    let created = create(
+        &bridge,
+        &sandbox,
+        &recipe_tab(None, &["echo first >> ~/log"]),
+    )
+    .await;
+    let id = created.session_id;
+    wait_for_log(&sandbox, 1).await;
+    let mut desk = attach(&bridge, &id).await;
+    // Another computer attaches, and takes Control.
+    let laptop_bridge = Bridge::start(
+        launcher(&sandbox),
+        BridgeOptions {
+            client: ClientIdentity::new("laptop"),
+            request_timeout: TIMEOUT,
+            ..BridgeOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut laptop = attach(&laptop_bridge, &id).await;
+    assert_eq!(
+        run_again(&mut desk, &["echo desk >> ~/log"]).await,
+        Err(ErrorCode::NotInControl)
+    );
+    // Commands are checked as when a Session is created.
+    assert_eq!(
+        run_again(&mut laptop, &["echo a\necho b"]).await,
+        Err(ErrorCode::InvalidArgument)
+    );
+    assert_eq!(
+        run_again(&mut laptop, &[]).await,
+        Err(ErrorCode::InvalidArgument)
+    );
+    assert_eq!(
+        run_again(&mut laptop, &["echo laptop >> ~/log"]).await,
+        Ok(())
+    );
+    assert_eq!(wait_for_log(&sandbox, 2).await, ["first", "laptop"]);
+
+    // A Session no Recipe created has no commands to run again.
+    let plain = create(&bridge, &sandbox, &NewSession::default()).await;
+    let mut plain = attach(&bridge, &plain.session_id).await;
+    assert_eq!(
+        run_again(&mut plain, &["echo plain >> ~/log"]).await,
+        Err(ErrorCode::NoRecipe)
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(log(&sandbox), ["first", "laptop"]);
+}

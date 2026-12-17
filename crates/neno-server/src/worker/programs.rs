@@ -35,6 +35,16 @@ pub fn programs(shell: u32) -> Vec<u32> {
         .collect()
 }
 
+/// Whether a program other than `shell` runs in the process group
+/// `foreground` (the terminal's foreground group): a job the shell started,
+/// or a subshell of its own group (a command substitution, say).
+pub fn runs_in_foreground(shell: u32, foreground: u32) -> bool {
+    programs(shell)
+        .into_iter()
+        .filter(|&pid| pid != shell)
+        .any(|pid| read_stat(pid).is_ok_and(|stat| stat.pgrp == foreground))
+}
+
 /// Sends `signal` to every program in the session led by `shell`.
 pub fn signal_programs(shell: u32, signal: Signal) {
     for pid in programs(shell) {

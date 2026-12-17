@@ -291,7 +291,29 @@ fn recipe_commands(distro: Distro) {
                 exit_status: 1,
             })
         );
+
+        // That run is over, so the commands can be run again ("Run Recipe
+        // commands again"): typed at the prompt the shell sits at.
+        attached
+            .run_commands(vec!["echo \"again in $PWD\" >> ~/log".to_owned()])
+            .unwrap();
+        let answer = tokio::time::timeout(TIMEOUT, async {
+            while let Some(event) = attached.next_event().await {
+                match event {
+                    SessionEvent::CommandsRunning => return Some(Ok(())),
+                    SessionEvent::Refused(error) => return Some(Err(error)),
+                    _ => {}
+                }
+            }
+            None
+        })
+        .await;
+        assert!(matches!(answer, Ok(Some(Ok(())))), "{answer:?}");
     });
+    assert_eq!(
+        fixture.log(3)[2],
+        format!("again in /home/{TEST_USER}/zsh-dir")
+    );
 }
 
 #[test]
