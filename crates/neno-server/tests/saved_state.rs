@@ -415,3 +415,126 @@ fn a_quota_too_small_for_a_snapshot_stops_saving_but_not_the_session() {
     assert!(text.contains("\nline 1 of the flood\n"), "{text}");
     assert!(!text.contains("still-8"), "{text}");
 }
+
+/// A killed Session whose journal holds `first-1` and then `marker-2`, and
+/// the journal's path.
+fn killed_session_with_two_outputs(sandbox: &Sandbox) -> (String, PathBuf) {
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    attacher.type_bytes(b"echo first-$((0+1))\n");
+    attacher.wait_for_line("the first output", |line| line == "first-1");
+    attacher.type_bytes(b"echo marker-$((1+1))\n");
+    attacher.wait_for_line("the second output", |line| line == "marker-2");
+    attacher.detach();
+    kill_worker(sandbox, &session);
+    let journal = session_dir(sandbox, &session).join("journal.1.0");
+    (session, journal)
+}
+
+/// Where `needle` starts in `haystack`.
+fn find(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .expect("the journal holds the output")
+}
+
+#[test]
+fn a_journal_cut_short_is_read_up_to_its_last_whole_record() {
+    let sandbox = Sandbox::new();
+    let (session, journal) = killed_session_with_two_outputs(&sandbox);
+    let bytes = fs::read(&journal).unwrap();
+    // Cut inside the record that holds the second command's output.
+    let cut = find(&bytes, b"marker-2\r\n") + 3;
+    fs::write(&journal, &bytes[..cut]).unwrap();
+
+    let (info, output) = export_to_file(&sandbox, &session);
+
+    assert_eq!(info["journal"], "incomplete", "{info}");
+    let text = common::screen_of(&output);
+    assert!(text.contains("\nfirst-1\n"), "{text}");
+    assert!(!text.contains("marker-2"), "{text}");
+}
+
+#[test]
+fn a_partly_written_record_at_the_end_of_a_journal_is_ignored() {
+    let sandbox = Sandbox::new();
+    let (session, journal) = killed_session_with_two_outputs(&sandbox);
+    let whole = exported_text(&sandbox, &session);
+    // The start of a record that was never finished: a length and part of
+    // what it promised.
+    let mut bytes = fs::read(&journal).unwrap();
+    bytes.extend_from_slice(&[0, 0, 0, 40, 1, 2, 3, 4, 1, 0, 0]);
+    fs::write(&journal, &bytes).unwrap();
+
+    let (info, output) = export_to_file(&sandbox, &session);
+
+    assert_eq!(info["journal"], "incomplete", "{info}");
+    assert_eq!(common::screen_of(&output), whole);
+}
+
+#[test]
+fn a_damaged_record_ends_the_journal_and_the_export_says_so() {
+    let sandbox = Sandbox::new();
+    let (session, journal) = killed_session_with_two_outputs(&sandbox);
+    let mut bytes = fs::read(&journal).unwrap();
+    let at = find(&bytes, b"marker-2\r\n");
+    bytes[at] = b'X';
+    fs::write(&journal, &bytes).unwrap();
+
+    let output = export(&sandbox, &session);
+
+    assert!(output.status.success(), "{output:?}");
+    let text = common::screen_of(&output.stdout);
+    assert!(text.contains("\nfirst-1\n"), "{text}");
+    assert!(!text.contains("arker-2"), "{text}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("damaged"), "{stderr}");
+}
+
+/// Checks that `text` shows a run of consecutive numbers, the last one
+/// possibly cut short: what `seq` printed up to some point, and nothing
+/// out of order or missing. Returns the last whole number.
+fn assert_consecutive_numbers(text: &str) -> u64 {
+    let lines: Vec<&str> = text
+        .lines()
+        .skip_while(|line| line.parse::<u64>().is_err())
+        .collect();
+    let (last, whole) = lines.split_last().expect("some numbers");
+    let numbers: Vec<u64> = whole
+        .iter()
+        .map(|line| {
+            line.parse()
+                .unwrap_or_else(|_| panic!("{line:?} in:\n{text}"))
+        })
+        .collect();
+    for pair in numbers.windows(2) {
+        assert_eq!(pair[1], pair[0] + 1, "a gap or repeat in:\n{text}");
+    }
+    let next = numbers.last().map_or(1, |n| n + 1);
+    assert!(
+        next.to_string().starts_with(last) || last.parse::<u64>() == Ok(next),
+        "the last line {last:?} doesn't follow {next}"
+    );
+    numbers.last().copied().unwrap_or(0)
+}
+
+#[test]
+fn a_worker_killed_at_any_moment_leaves_a_consistent_saved_screen() {
+    let sandbox = Sandbox::new();
+    for (n, delay) in [150u64, 400, 700, 1000, 1300].into_iter().enumerate() {
+        let session = sandbox.create_session_with(|command| {
+            command.args(["--snapshot-interval-ms", "20"]);
+        });
+        let mut attacher = sandbox.attach(&session);
+        attacher.type_bytes(b"seq 1 5000000\n");
+        thread::sleep(Duration::from_millis(delay));
+
+        kill_worker(&sandbox, &session);
+        drop(attacher);
+
+        let text = exported_text(&sandbox, &session);
+        let last = assert_consecutive_numbers(&text);
+        eprintln!("run {n}: killed after {delay} ms at {last}");
+    }
+}

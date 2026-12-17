@@ -238,3 +238,149 @@ pub fn parse_journal(bytes: &[u8]) -> Result<ParsedJournal<'_>, HeaderError> {
         end,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(generation: u64, sequence: u64) -> JournalHeader {
+        JournalHeader {
+            format: JOURNAL_FORMAT,
+            session_id: "0123456789abcdef".to_owned(),
+            release_id: "test".to_owned(),
+            generation,
+            sequence,
+            cols: 80,
+            rows: 24,
+            created_at: 0,
+        }
+    }
+
+    /// A journal of generation 3 after event 10, with these events.
+    fn journal(events: &[JournalEvent<'_>]) -> (Vec<u8>, Vec<usize>) {
+        let json = serde_json::to_vec(&header(3, 10)).unwrap();
+        let mut bytes = FileHeader::encode(JOURNAL_MAGIC, &json);
+        let mut ends = vec![bytes.len()];
+        for (n, event) in events.iter().enumerate() {
+            bytes.extend(encode_record(3, 11 + n as u64, *event));
+            ends.push(bytes.len());
+        }
+        (bytes, ends)
+    }
+
+    const EVENTS: [JournalEvent<'static>; 4] = [
+        JournalEvent::Output(b"$ echo hi\r\n"),
+        JournalEvent::Resize {
+            cols: 100,
+            rows: 30,
+        },
+        JournalEvent::Output(b"hi\r\n\x1b[1m$ "),
+        JournalEvent::Output(b""),
+    ];
+
+    #[test]
+    fn every_record_reads_back_in_order() {
+        let (bytes, _) = journal(&EVENTS);
+
+        let parsed = parse_journal(&bytes).unwrap();
+
+        assert_eq!(parsed.header, header(3, 10));
+        assert_eq!(parsed.end, JournalEnd::Complete);
+        let read: Vec<_> = parsed
+            .records
+            .iter()
+            .map(|r| (r.sequence, r.event))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (11, EVENTS[0]),
+                (12, EVENTS[1]),
+                (13, EVENTS[2]),
+                (14, EVENTS[3])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_journal_cut_anywhere_reads_up_to_its_last_whole_record() {
+        let (bytes, ends) = journal(&EVENTS);
+        for cut in ends[0]..=bytes.len() {
+            let parsed = parse_journal(&bytes[..cut]).unwrap();
+
+            let whole = ends.iter().filter(|&&end| end <= cut).count() - 1;
+            assert_eq!(parsed.records.len(), whole, "cut at {cut}");
+            let expected = if ends.contains(&cut) {
+                JournalEnd::Complete
+            } else {
+                JournalEnd::Incomplete
+            };
+            assert_eq!(parsed.end, expected, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_journal_cut_inside_its_header_is_refused() {
+        let (bytes, ends) = journal(&EVENTS);
+        for cut in 0..ends[0] {
+            assert_eq!(
+                parse_journal(&bytes[..cut]).unwrap_err(),
+                HeaderError::Truncated,
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_byte_ends_the_journal_before_its_record() {
+        let (bytes, ends) = journal(&EVENTS);
+        for at in ends[0]..bytes.len() {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 0x20;
+
+            let parsed = parse_journal(&damaged).unwrap();
+
+            let record = ends.iter().filter(|&&end| end <= at).count() - 1;
+            assert_eq!(parsed.records.len(), record, "damage at {at}");
+            assert!(
+                matches!(parsed.end, JournalEnd::Damaged(_) | JournalEnd::Incomplete),
+                "damage at {at}: {:?}",
+                parsed.end
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_header_is_refused() {
+        let (bytes, ends) = journal(&EVENTS);
+        for at in 0..ends[0] {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 0x01;
+            assert!(parse_journal(&damaged).is_err(), "damage at {at}");
+        }
+    }
+
+    #[test]
+    fn records_out_of_order_end_the_journal() {
+        let (mut bytes, _) = journal(&EVENTS[..1]);
+        // Event 13 where 12 belongs, then one from another generation.
+        bytes.extend(encode_record(3, 13, EVENTS[2]));
+        let parsed = parse_journal(&bytes).unwrap();
+        assert_eq!(parsed.records.len(), 1);
+        assert!(
+            matches!(parsed.end, JournalEnd::Damaged(_)),
+            "{:?}",
+            parsed.end
+        );
+
+        let (mut bytes, _) = journal(&EVENTS[..1]);
+        bytes.extend(encode_record(4, 12, EVENTS[2]));
+        let parsed = parse_journal(&bytes).unwrap();
+        assert_eq!(parsed.records.len(), 1);
+        assert!(
+            matches!(parsed.end, JournalEnd::Damaged(_)),
+            "{:?}",
+            parsed.end
+        );
+    }
+}
