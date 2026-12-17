@@ -1,15 +1,18 @@
 //! The worker's connections: one reader and one writer task per connection,
 //! and what each message does.
 //!
-//! A connection starts by exchanging `Hello`, then `Attach`es. Only attached
-//! connections get `Output`. Each has a bounded outgoing queue; one that
-//! falls behind is disconnected, so the PTY never waits for it.
+//! A connection starts by exchanging `Hello`, then `Attach`es, and catches up
+//! with the Session (see [`super::sync`]). Only attached connections get
+//! events. Each has an [`Outbox`] whose events and replies are bounded by the
+//! catch-up limit; an attacher that goes past it is re-synced, or dropped
+//! with [`ErrorCode::FellBehind`], so the PTY never waits for it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use neno_proto::{
-    Attach, Attached, Body, Detached, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, ProtocolError,
+    Attached, Body, Detached, Digest, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, ProtocolError,
     decode_payload, encode_frame, frame_len,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,16 +21,18 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::outbox::{Frame, Full, Kind, Outbox};
 use super::{SessionState, Size, log};
 use crate::release::ReleaseIdentity;
 
 /// The largest width or height a Session accepts.
 const MAX_CELLS: u32 = 4096;
 
-/// Messages queued for one connection before it counts as fallen behind.
-const QUEUE_LEN: usize = 128;
+/// How long a closed connection's writer gets to deliver what is queued
+/// (an error, say) before the connection is dropped.
+const CLOSE_GRACE: Duration = Duration::from_secs(10);
 
-type ClientId = u64;
+pub(super) type ClientId = u64;
 
 /// What a connection's reader task reports to the event loop.
 pub(super) enum ClientEvent {
@@ -45,25 +50,49 @@ enum Stage {
     Greeting,
     /// `Hello` exchanged; may attach.
     Ready,
-    /// Gets output and may send input.
+    /// Gets events and may send input.
     Attached,
 }
 
 struct Client {
-    queue: mpsc::Sender<Envelope>,
+    outbox: Arc<Outbox>,
     reader: JoinHandle<()>,
     writer: JoinHandle<()>,
     stage: Stage,
+    /// The snapshot format the peer named in its `Hello`.
+    snapshot_format: String,
+    /// The peer asked for plain terminal output instead of snapshots.
+    plain_output: bool,
 }
 
 /// Every open connection.
-#[derive(Default)]
 pub(super) struct Clients {
     next_id: ClientId,
     clients: HashMap<ClientId, Client>,
+    /// The most bytes of events and replies queued for one connection.
+    limit: usize,
+}
+
+/// Encodes an envelope once, for every connection it goes to.
+pub(super) fn encode(envelope: &Envelope) -> Option<Frame> {
+    match encode_frame(envelope) {
+        Ok(frame) => Some(frame.into()),
+        Err(error) => {
+            log(format_args!("cannot encode a message: {error}"));
+            None
+        }
+    }
 }
 
 impl Clients {
+    pub(super) fn new(limit: usize) -> Clients {
+        Clients {
+            next_id: 0,
+            clients: HashMap::new(),
+            limit,
+        }
+    }
+
     /// Takes a new connection, if it comes from this user.
     pub(super) fn accept(&mut self, stream: UnixStream, events: &mpsc::Sender<ClientEvent>) {
         let uid = rustix::process::getuid().as_raw();
@@ -81,40 +110,86 @@ impl Clients {
         let id = self.next_id;
         self.next_id += 1;
         let (read_half, write_half) = stream.into_split();
-        let (queue, outgoing) = mpsc::channel(QUEUE_LEN);
+        let outbox = Outbox::new();
         self.clients.insert(
             id,
             Client {
-                queue,
                 reader: tokio::spawn(read_frames(id, read_half, events.clone())),
-                writer: tokio::spawn(write_frames(write_half, outgoing)),
+                writer: tokio::spawn(write_frames(write_half, outbox.clone())),
+                outbox,
                 stage: Stage::Greeting,
+                snapshot_format: String::new(),
+                plain_output: false,
             },
         );
     }
 
-    /// Sends to every attached connection.
-    pub(super) fn broadcast(&mut self, envelope: Envelope) {
-        let attached: Vec<ClientId> = self
-            .clients
+    /// Queues an event for every attached connection, and returns those that
+    /// fell too far behind to take it.
+    pub(super) fn broadcast(&mut self, frame: &Frame) -> Vec<ClientId> {
+        let limit = self.limit;
+        self.clients
             .iter()
             .filter(|(_, client)| client.stage == Stage::Attached)
-            .map(|(&id, _)| id)
-            .collect();
-        for id in attached {
-            self.send(id, envelope.clone());
+            .filter_map(|(&id, client)| {
+                client
+                    .outbox
+                    .push(Kind::Event, frame.clone(), limit)
+                    .err()
+                    .map(|Full| id)
+            })
+            .collect()
+    }
+
+    /// Queues a reply. A connection that doesn't read its replies is
+    /// dropped.
+    pub(super) fn reply(&mut self, id: ClientId, envelope: Envelope) {
+        let (Some(client), Some(frame)) = (self.clients.get(&id), encode(&envelope)) else {
+            return;
+        };
+        if client.outbox.push(Kind::Reply, frame, self.limit).is_err() {
+            self.fell_behind(id);
         }
     }
 
-    /// Queues a message for one connection; disconnects it if its queue is
-    /// full.
-    fn send(&mut self, id: ClientId, envelope: Envelope) {
-        let Some(client) = self.clients.get(&id) else {
-            return;
+    /// Queues a catch-up for a connection.
+    pub(super) fn sync(&mut self, id: ClientId, frames: Vec<Frame>) {
+        if let Some(client) = self.clients.get(&id) {
+            client.outbox.push_sync(frames);
+        }
+    }
+
+    /// Whether a connection's last catch-up is still being written.
+    pub(super) fn has_pending_sync(&self, id: ClientId) -> bool {
+        self.clients
+            .get(&id)
+            .is_some_and(|client| client.outbox.has_pending_sync())
+    }
+
+    /// Replaces a connection's queued events with a fresh catch-up.
+    pub(super) fn resync(&mut self, id: ClientId, frames: Vec<Frame>) {
+        if let Some(client) = self.clients.get(&id) {
+            client.outbox.resync(frames);
+        }
+    }
+
+    /// Drops a connection that can't keep up, telling it why.
+    pub(super) fn fell_behind(&mut self, id: ClientId) {
+        log(format_args!(
+            "dropped a connection that fell too far behind"
+        ));
+        let error = Envelope::error(
+            0,
+            ErrorCode::FellBehind,
+            "fell too far behind the Session's output; attach again to catch up",
+        );
+        let Some(frame) = encode(&error) else {
+            return self.close(id);
         };
-        if client.queue.try_send(envelope).is_err() {
-            log(format_args!("disconnected a connection that fell behind"));
-            self.close(id);
+        if let Some(client) = self.clients.remove(&id) {
+            client.reader.abort();
+            client.outbox.fail(frame);
+            watch_closing(client.writer);
         }
     }
 
@@ -128,10 +203,20 @@ impl Clients {
         }
     }
 
+    /// How a connection wants to catch up: plain terminal output, or
+    /// snapshots in the format it named.
+    pub(super) fn sync_preference(&self, id: ClientId) -> Option<(bool, &str)> {
+        self.clients
+            .get(&id)
+            .map(|client| (client.plain_output, client.snapshot_format.as_str()))
+    }
+
     /// Closes a connection once its queued messages are written.
-    fn close(&mut self, id: ClientId) {
+    pub(super) fn close(&mut self, id: ClientId) {
         if let Some(client) = self.clients.remove(&id) {
             client.reader.abort();
+            client.outbox.close();
+            watch_closing(client.writer);
         }
     }
 
@@ -142,6 +227,7 @@ impl Clients {
             .drain()
             .map(|(_, client)| {
                 client.reader.abort();
+                client.outbox.close();
                 client.writer
             })
             .collect();
@@ -152,6 +238,19 @@ impl Clients {
         })
         .await;
     }
+}
+
+/// Gives a closed connection's writer [`CLOSE_GRACE`] to finish, then drops
+/// the connection: a peer that never reads can't keep it open.
+fn watch_closing(mut writer: JoinHandle<()>) {
+    tokio::spawn(async move {
+        if tokio::time::timeout(CLOSE_GRACE, &mut writer)
+            .await
+            .is_err()
+        {
+            writer.abort();
+        }
+    });
 }
 
 async fn read_frames(id: ClientId, mut reader: OwnedReadHalf, events: mpsc::Sender<ClientEvent>) {
@@ -185,11 +284,8 @@ async fn read_frame(reader: &mut OwnedReadHalf) -> Result<Option<Envelope>, Prot
     decode_payload(&payload).map(Some)
 }
 
-async fn write_frames(mut writer: OwnedWriteHalf, mut outgoing: mpsc::Receiver<Envelope>) {
-    while let Some(envelope) = outgoing.recv().await {
-        let Ok(frame) = encode_frame(&envelope) else {
-            continue;
-        };
+async fn write_frames(mut writer: OwnedWriteHalf, outbox: Arc<Outbox>) {
+    while let Some(frame) = outbox.next().await {
         if writer.write_all(&frame).await.is_err() {
             return;
         }
@@ -206,7 +302,7 @@ impl SessionState {
         match event {
             ClientEvent::Frame(id, envelope) => self.handle_frame(id, envelope),
             ClientEvent::Refused(id, error) => {
-                self.clients.send(id, error.to_envelope());
+                self.clients.reply(id, error.to_envelope());
                 if error.is_fatal() {
                     self.clients.close(id);
                 }
@@ -221,10 +317,13 @@ impl SessionState {
             return;
         };
         let result = match (stage, body) {
-            (Stage::Greeting, Body::Hello(_)) => {
+            (Stage::Greeting, Body::Hello(peer)) => {
+                if let Some(client) = self.clients.clients.get_mut(&id) {
+                    client.snapshot_format = peer.snapshot_format;
+                }
                 self.clients.set_stage(id, Stage::Ready);
                 self.clients
-                    .send(id, Envelope::request(request_id, Body::Hello(hello())));
+                    .reply(id, Envelope::request(request_id, Body::Hello(hello())));
                 Ok(())
             }
             (Stage::Greeting, _) => Err(unexpected(request_id, "send hello first")),
@@ -245,7 +344,7 @@ impl SessionState {
                 })
             }
             (Stage::Attached, Body::Detach(_)) => {
-                self.clients.send(
+                self.clients.reply(
                     id,
                     Envelope::request(request_id, Body::Detached(Detached {})),
                 );
@@ -255,6 +354,19 @@ impl SessionState {
             (_, Body::Input(_) | Body::Resize(_) | Body::Detach(_)) => {
                 Err(unexpected(request_id, "attach first"))
             }
+            (_, Body::GetDigest(_)) => self
+                .terminal
+                .semantic_digest()
+                .map(|digest| {
+                    let reply = Digest {
+                        generation: self.generation,
+                        sequence: self.sequence,
+                        digest: digest.as_bytes().to_vec(),
+                    };
+                    self.clients
+                        .reply(id, Envelope::request(request_id, Body::Digest(reply)));
+                })
+                .map_err(|error| internal(request_id, &error)),
             (_, Body::Error(error)) => {
                 log(format_args!(
                     "a connection reported error {}: {}",
@@ -264,11 +376,19 @@ impl SessionState {
             }
             (
                 _,
-                Body::Output(_) | Body::Attached(_) | Body::Detached(_) | Body::SessionEnded(_),
+                Body::Output(_)
+                | Body::Attached(_)
+                | Body::Detached(_)
+                | Body::SessionEnded(_)
+                | Body::Resized(_)
+                | Body::SnapshotBegin(_)
+                | Body::SnapshotChunk(_)
+                | Body::SnapshotEnd(_)
+                | Body::Digest(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
         };
         if let Err(error) = result {
-            self.clients.send(id, error.to_envelope());
+            self.clients.reply(id, error.to_envelope());
         }
     }
 
@@ -276,7 +396,7 @@ impl SessionState {
         &mut self,
         id: ClientId,
         request_id: u64,
-        attach: Attach,
+        attach: neno_proto::Attach,
     ) -> Result<(), ProtocolError> {
         if attach.session_id != self.session.as_str() {
             return Err(ProtocolError::new(
@@ -288,23 +408,36 @@ impl SessionState {
                 ),
             ));
         }
-        if attach.cols != 0 || attach.rows != 0 {
-            let size = checked_size(request_id, attach.cols, attach.rows)?;
+        let size = if attach.cols != 0 || attach.rows != 0 {
+            Some(checked_size(request_id, attach.cols, attach.rows)?)
+        } else {
+            None
+        };
+        if let Some(size) = size {
             self.resize(size)
                 .map_err(|error| internal(request_id, &error))?;
         }
+        if let Some(client) = self.clients.clients.get_mut(&id) {
+            client.plain_output = attach.plain_output;
+        }
+        // The ordering boundary: the catch-up covers every event so far, and
+        // the connection gets every later one.
+        let catch_up = self
+            .catch_up(id, Some((attach.generation, attach.sequence)))
+            .map_err(|error| internal(request_id, &error))?;
+        let attached = Attached {
+            session_id: self.session.as_str().to_owned(),
+            cols: self.size.cols.into(),
+            rows: self.size.rows.into(),
+            generation: self.generation,
+            sequence: catch_up.sequence,
+            sync: catch_up.method as i32,
+        };
+        let reply = encode(&Envelope::request(request_id, Body::Attached(attached)))
+            .ok_or_else(|| ProtocolError::new(ErrorCode::Internal, request_id, "encoding"))?;
         self.clients.set_stage(id, Stage::Attached);
-        self.clients.send(
-            id,
-            Envelope::request(
-                request_id,
-                Body::Attached(Attached {
-                    session_id: self.session.as_str().to_owned(),
-                    cols: self.size.cols.into(),
-                    rows: self.size.rows.into(),
-                }),
-            ),
-        );
+        self.clients
+            .sync(id, std::iter::once(reply).chain(catch_up.frames).collect());
         Ok(())
     }
 }
@@ -323,7 +456,7 @@ fn checked_size(request_id: u64, cols: u32, rows: u32) -> Result<Size, ProtocolE
     })
 }
 
-fn internal(request_id: u64, error: &std::io::Error) -> ProtocolError {
+fn internal(request_id: u64, error: &dyn std::fmt::Display) -> ProtocolError {
     ProtocolError::new(ErrorCode::Internal, request_id, error.to_string())
 }
 

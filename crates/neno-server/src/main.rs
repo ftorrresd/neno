@@ -49,6 +49,8 @@ enum Command {
         cols: u16,
         #[arg(long, default_value_t = 24)]
         rows: u16,
+        #[arg(long, default_value_t = worker::DEFAULT_REPLAY_BUFFER)]
+        replay_buffer: usize,
     },
     /// Become a Session's login shell (started by its worker on the PTY).
     #[command(hide = true)]
@@ -65,6 +67,10 @@ enum SessionCommand {
         /// Height in cells until something attaches.
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=4096))]
         rows: u16,
+        /// Bytes of recent output kept so a re-attach can catch up by replay.
+        /// Also the most output queued for an attacher that falls behind.
+        #[arg(long, default_value_t = worker::DEFAULT_REPLAY_BUFFER)]
+        replay_buffer: usize,
     },
     /// Show a Session in this terminal (a debug tool). Ctrl+\ detaches and
     /// leaves the Session running.
@@ -81,17 +87,27 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Session { command } => match command {
-            SessionCommand::Create { cols, rows } => create(CreateOptions { cols, rows }),
+            SessionCommand::Create {
+                cols,
+                rows,
+                replay_buffer,
+            } => create(CreateOptions {
+                cols,
+                rows,
+                replay_buffer,
+            }),
             SessionCommand::Attach { session } => attach::run(&session),
         },
         Command::Worker {
             session,
             cols,
             rows,
+            replay_buffer,
         } => worker::run(WorkerArgs {
             session,
             cols,
             rows,
+            replay_buffer,
         }),
         Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
     }

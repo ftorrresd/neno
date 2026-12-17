@@ -45,6 +45,8 @@ pub struct CreateOptions {
     pub cols: u16,
     /// Height in cells.
     pub rows: u16,
+    /// Bytes of recent output the worker keeps for replay.
+    pub replay_buffer: usize,
 }
 
 /// Starts a worker for a new Session and returns the Session's ID once the
@@ -87,6 +89,7 @@ fn start_worker(
         .args(["--session", session.as_str()])
         .args(["--cols", &options.cols.to_string()])
         .args(["--rows", &options.rows.to_string()])
+        .args(["--replay-buffer", &options.replay_buffer.to_string()])
         .env_clear()
         .envs(worker_env())
         .current_dir("/")

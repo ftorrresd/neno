@@ -153,13 +153,18 @@ impl RemoteAttach {
             .to_owned()
     }
 
+    /// The shell's PID, echoed after a marker that is new each time (a
+    /// re-attach shows earlier markers again).
     fn shell_pid(&mut self) -> String {
-        self.type_bytes(b"echo shell-pid=$$\r");
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let marker = format!("shell-pid-{n}=");
+        self.type_bytes(format!("echo {marker}$$\r").as_bytes());
         let line = self.wait_for_line("the shell's PID", |line| {
-            line.strip_prefix("shell-pid=")
+            line.strip_prefix(&marker)
                 .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
         });
-        line["shell-pid=".len()..].to_owned()
+        line[marker.len()..].to_owned()
     }
 
     fn detach(mut self) {
@@ -205,8 +210,10 @@ fn check_session_over_ssh(distro: Distro) {
     let shell = attach.shell_pid();
     attach.detach();
 
-    // A third login finds the same shell still running.
+    // A third login shows the screen as it was, and finds the same shell
+    // still running.
     let mut again = ssh.attach(session);
+    again.wait_for_line("the earlier output", |line| line == "hi");
     assert_eq!(again.shell_pid(), shell);
     again.detach();
 

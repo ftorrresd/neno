@@ -18,9 +18,12 @@
 //!    `/dev/null`.
 
 mod clients;
+mod outbox;
 mod pty;
+mod replay;
 pub mod shell;
 mod socket;
+mod sync;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -31,7 +34,7 @@ use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use neno_proto::{Body, Envelope, Output, SessionEnded};
+use neno_proto::{Body, Envelope, Output, Resized, SessionEnded};
 use neno_vt::Terminal;
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{SignalKind, signal};
@@ -42,6 +45,8 @@ use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord, ShellRecord};
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, Clients};
+pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
+use replay::ReplayBuffer;
 use shell::LoginShell;
 use socket::Listener;
 
@@ -61,6 +66,9 @@ pub struct WorkerArgs {
     pub cols: u16,
     /// Initial height in cells.
     pub rows: u16,
+    /// Bytes of recent events kept for attachers to catch up by replay;
+    /// also the most bytes queued for any one attacher.
+    pub replay_buffer: usize,
 }
 
 /// Runs a Session until its shell exits.
@@ -163,6 +171,11 @@ struct SessionState {
     pty_master: OwnedFd,
     terminal: Terminal,
     size: Size,
+    /// The Session's generation: every event carries it.
+    generation: u64,
+    /// The sequence number of the last event.
+    sequence: u64,
+    replay: ReplayBuffer,
     pty_input: VecDeque<u8>,
     pty_open: bool,
     clients: Clients,
@@ -225,9 +238,12 @@ impl Worker {
                 pty_master: pty.master,
                 terminal,
                 size,
+                generation: sync::FIRST_GENERATION,
+                sequence: 0,
+                replay: ReplayBuffer::new(args.replay_buffer),
                 pty_input: VecDeque::new(),
                 pty_open: true,
-                clients: Clients::default(),
+                clients: Clients::new(args.replay_buffer),
             },
             session,
         })
@@ -329,12 +345,12 @@ impl Worker {
             "Session {} ended: exit code {exit_code:?}, signal {signal:?}",
             self.session
         ));
-        state
-            .clients
-            .broadcast(Envelope::event(Body::SessionEnded(SessionEnded {
-                exit_code,
-                signal,
-            })));
+        if let Some(frame) = clients::encode(&Envelope::event(Body::SessionEnded(SessionEnded {
+            exit_code,
+            signal,
+        }))) {
+            state.clients.broadcast(&frame);
+        }
         state.clients.close_all(Duration::from_secs(2)).await;
         self.listener.remove_file();
         if let Err(error) = fs::remove_dir_all(&self.dir) {
@@ -376,9 +392,13 @@ impl SessionState {
     /// Feeds the shell's output to the terminal and to every attacher.
     fn forward_output(&mut self, data: &[u8]) {
         self.terminal.write(data);
-        self.clients.broadcast(Envelope::event(Body::Output(Output {
-            data: data.to_vec(),
-        })));
+        self.publish(|generation, sequence| {
+            Body::Output(Output {
+                data: data.to_vec(),
+                generation,
+                sequence,
+            })
+        });
     }
 
     /// Queues input for the PTY, or drops it whole if the queue is full.
@@ -393,12 +413,25 @@ impl SessionState {
         self.pty_input.extend(data);
     }
 
+    /// Changes the Session's size: the PTY's, the terminal's, and every
+    /// attacher's, through a resize event.
     fn resize(&mut self, size: Size) -> io::Result<()> {
+        if size == self.size {
+            return Ok(());
+        }
         pty::resize(&self.pty_master, size.cols, size.rows)?;
         self.terminal
             .resize(size.cols, size.rows)
             .map_err(io::Error::other)?;
         self.size = size;
+        self.publish(|generation, sequence| {
+            Body::Resized(Resized {
+                cols: size.cols.into(),
+                rows: size.rows.into(),
+                generation,
+                sequence,
+            })
+        });
         Ok(())
     }
 }

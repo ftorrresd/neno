@@ -24,6 +24,28 @@ fn attach_shows_the_session_live_and_detach_leaves_it_running() {
 }
 
 #[test]
+fn reattaching_shows_the_screen_as_it_is_now_then_continues_live() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    attacher.type_bytes(b"echo before-detach\n");
+    attacher.wait_for_line("the output of echo", |line| line == "before-detach");
+    let done = sandbox.home.join("done");
+    attacher.type_bytes(
+        format!("sleep 0.5; echo while-detached; touch {}\n", done.display()).as_bytes(),
+    );
+    attacher.detach();
+    common::wait_for("the output while detached", || done.exists().then_some(()));
+
+    // Nothing typed yet: the screen comes from the worker.
+    let mut again = sandbox.attach(&session);
+    again.wait_for_line("the output from before", |line| line == "before-detach");
+    again.wait_for_line("the output while detached", |line| line == "while-detached");
+    again.type_bytes(b"echo after-reattach\n");
+    again.wait_for_line("live output", |line| line == "after-reattach");
+}
+
+#[test]
 fn the_session_survives_its_attacher_being_killed() {
     let sandbox = Sandbox::new();
     let session = sandbox.create_session();
