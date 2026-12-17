@@ -25,4 +25,5 @@
 - Only bundled Themes can be named: themes 04 must add the themes folder to `CheckContext` and to `Look::from_config`.
 - Presentation facts are already sent when the config file's Theme changes (themes 03 owns testing them at Seam 1, and the colour-scheme report).
 - Bold brightening off is the default, so its golden image is the Tokyo Night one (`theme_tokyo_night.png`, checked with `bold-is-bright = false`); `bold_is_bright_on.png` is the other.
+- The Theme's cursor-text and selection colours are in the model but not drawn yet: libghostty-vt has no default-colour option for them, so the renderer must apply them (selection with neno-mvp 24; today a block cursor's text takes the cell's background and selection swaps foreground and background).
 - Not exercised on a real display: the Theme tests and golden images draw into a headless surface.
