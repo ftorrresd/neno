@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::Sandbox;
-use common::bash::{DUMP_STATE, STARSHIP_LIKE, assert_same_state, prompts_drawn, shell_state};
+use common::bash::{STARSHIP_LIKE, assert_same_state, dump_state, prompts_drawn, shell_state};
 
 /// The directories of this sandbox's Sessions.
 fn session_dir(sandbox: &Sandbox, session: &str) -> PathBuf {
@@ -106,7 +106,7 @@ fn bash_starts_up_like_a_plain_login_shell() {
     for (session, name) in [(&neno, "neno"), (&plain, "plain")] {
         let mut attacher = sandbox.attach(session);
         attacher.shell_pid();
-        attacher.type_bytes(format!("{DUMP_STATE}{name}\n").as_bytes());
+        attacher.type_bytes(format!("{}\n", dump_state(name)).as_bytes());
         common::wait_for("the shell's state", || {
             sandbox
                 .home

@@ -1,11 +1,16 @@
 //! Comparing neno's bash with a plain login bash: the same binary under
 //! another name, which neno starts without its integration.
 
-/// Dumps a shell's state to `~/state-$1`, renamed into place when done:
-/// variables, functions, aliases, options, traps and umask.
-pub const DUMP_STATE: &str = "{ declare -p; declare -F; alias; \
-    shopt | sed 's/^/shopt /'; set -o | sed 's/^/shopt -o /'; trap -p; \
-    echo \"flags=$-\"; echo \"umask=$(umask)\"; } >~/.state 2>&1; mv ~/.state ~/state-";
+/// A command line that dumps a shell's state to `~/state-<name>`, renamed
+/// into place when done: variables, functions, aliases, options, traps and
+/// umask.
+pub fn dump_state(name: &str) -> String {
+    format!(
+        "{{ declare -p; declare -F; alias; shopt | sed 's/^/shopt /'; \
+         set -o | sed 's/^/shopt -o /'; trap -p; echo \"flags=$-\"; \
+         echo \"umask=$(umask)\"; }} >~/.state-{name} 2>&1; mv ~/.state-{name} ~/state-{name}"
+    )
+}
 
 /// Variables that differ between any two shells, or that only say which
 /// program runs.
@@ -36,7 +41,7 @@ const DYNAMIC: &[&str] = &[
     "SRANDOM",
 ];
 
-/// The entries of a dump that [`DUMP_STATE`] wrote, one per item.
+/// The entries of a dump that [`dump_state`] wrote, one per item.
 pub fn shell_state(dump: &str) -> Vec<String> {
     let mut entries: Vec<String> = Vec::new();
     for line in dump.lines() {
@@ -65,7 +70,8 @@ fn entry_name(entry: &str) -> Option<&str> {
 
 /// Checks that neno's bash ended up like the plain one, apart from neno's
 /// own functions and variables, its hook in PROMPT_COMMAND, and what
-/// differs between any two shells.
+/// differs between any two shells (the [`STARSHIP_LIKE`] prompt's timer
+/// too).
 pub fn assert_same_state(neno_dump: &str, plain_dump: &str) {
     let neno_state = shell_state(neno_dump);
     let plain_state = shell_state(plain_dump);
@@ -76,6 +82,7 @@ pub fn assert_same_state(neno_dump: &str, plain_dump: &str) {
                 Some(name) => {
                     !DYNAMIC.contains(&name)
                         && !name.starts_with("__neno")
+                        && name != "fx_started"
                         && name != "neno"
                         && name != "PROMPT_COMMAND"
                 }
