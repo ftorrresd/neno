@@ -415,7 +415,7 @@ impl Banner {
 
 /// Whether a shell can start in `dir`: an absolute path to a directory this
 /// user may enter.
-fn usable_directory(dir: &Path) -> bool {
+pub(super) fn usable_directory(dir: &Path) -> bool {
     dir.is_absolute()
         && fs::metadata(dir).is_ok_and(|meta| meta.is_dir())
         && rustix::fs::access(dir, rustix::fs::Access::EXEC_OK).is_ok()

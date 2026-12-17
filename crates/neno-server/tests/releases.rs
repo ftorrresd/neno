@@ -95,6 +95,7 @@ impl RawBridge {
             cols: 80,
             rows: 24,
             name: String::new(),
+            ..CreateSession::default()
         })) {
             Body::SessionCreated(SessionCreated {
                 session: Some(session),
