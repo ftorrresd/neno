@@ -141,6 +141,10 @@ impl Window {
         self.connection.as_ref().expect("open")
     }
 
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        self.connection.as_mut().expect("open")
+    }
+
     /// Hands `event` to the window, then answers clipboard reads and draws,
     /// as the event loop would.
     pub fn event(&mut self, event: Event) {

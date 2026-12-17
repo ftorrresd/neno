@@ -12,11 +12,16 @@
 //! - `title_bar.rs`: pointer events on the title bar and banners, what the
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
+//! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
+//!   paths typed into that Tab's Session (Drops).
 
 mod tabs;
 mod title_bar;
 
 mod clipboard;
+mod drops;
+
+pub(crate) use drops::DropDone;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,6 +118,8 @@ pub struct Connection {
     field_paste: Option<Clipboard>,
     /// Selection, copy and paste.
     clipboard: ClipboardState,
+    /// Drops: the Host's Transfer queue, the open Drop question.
+    drops: drops::DropState,
 }
 
 impl Connection {
@@ -160,6 +167,7 @@ impl Connection {
             ime_field: None,
             field_paste: None,
             clipboard: ClipboardState::default(),
+            drops: drops::DropState::default(),
             host,
         };
         connection.view.fit_notice(grid);
@@ -298,6 +306,12 @@ impl Connection {
                 }
                 Next::Open
             }
+            Event::FilesDropped { x, y, paths, .. } => {
+                // Shift+drop (a Transfer into the Session's directory) is
+                // ticket 35's; until then it Drops too.
+                self.files_dropped(x, y, paths, surface);
+                Next::Open
+            }
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
@@ -380,6 +394,7 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::Dropped(done) => self.dropped(done, surface),
             }
         }
         let next = self.read_sessions(surface);

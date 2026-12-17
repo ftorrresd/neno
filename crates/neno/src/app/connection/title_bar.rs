@@ -83,7 +83,10 @@ impl Connection {
             }
             // Banners and toasts with buttons come with later tickets
             // (reconnecting, Transfers).
-            UiAction::BannerAction { .. } | UiAction::ToastAction { .. } => {}
+            UiAction::BannerAction { id, action } => {
+                self.drop_banner_action(id, action, surface);
+            }
+            UiAction::ToastAction { .. } => {}
         }
         surface.request_redraw();
         Next::Open
@@ -145,7 +148,8 @@ impl Connection {
         self.resized(surface.size(), surface);
     }
 
-    fn remove_banner(&mut self, id: u64, surface: &mut dyn Surface) {
+    pub(super) fn remove_banner(&mut self, id: u64, surface: &mut dyn Surface) {
+        self.drop_banner_gone(id);
         if self
             .view
             .ui()
