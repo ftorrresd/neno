@@ -24,6 +24,7 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM PIPE
 
 if err=$(mkdir -p "$root/releases" "$root/staging" 2>&1); then :; else write_failed "$root/staging" "$err"; fi
+chmod 700 "$root" "$root/releases" "$root/staging" 2>/dev/null
 
 # The lock is a symbolic link whose target names its holder, so creating
 # it is atomic everywhere (NFS too) and reading it never sees half a name.

@@ -7,6 +7,8 @@ say "os $(one_line "$(uname -s 2>/dev/null)")"
 say "arch $(one_line "$(uname -m 2>/dev/null)")"
 
 if err=$(mkdir -p "$root/releases" 2>&1); then :; else write_failed "$root/releases" "$err"; fi
+# neno's own directories are private, whoever created them.
+chmod 700 "$root" "$root/releases" 2>/dev/null
 say "free-kib $(free_kib "$root")"
 
 # Can programs run from here? A noexec mount says no.

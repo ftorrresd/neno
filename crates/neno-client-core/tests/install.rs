@@ -693,3 +693,201 @@ fn a_directory_owned_by_someone_else_is_explained_on_almalinux_8() {
         "{error}"
     );
 }
+
+/// The install lock, as `install.sh` writes it (see notes/install.md).
+const LOCK: &str = "/home/neno-test/.local/share/neno/install.lock";
+
+impl Fixture {
+    /// This machine's key and boot ID, as the installer computes them.
+    fn machine_and_boot(&self) -> (String, String) {
+        let text = self.sh(
+            TEST_USER,
+            "m=$(cat /etc/machine-id 2>/dev/null); [ -n \"$m\" ] || m=host-$(uname -n); \
+             echo \"$m\"; cat /proc/sys/kernel/random/boot_id",
+        );
+        let mut lines = text.lines().map(str::to_owned);
+        (lines.next().unwrap(), lines.next().unwrap())
+    }
+
+    /// Leaves an install lock with these fields behind.
+    fn leave_lock(&self, fields: &str) {
+        self.sh(
+            TEST_USER,
+            &format!("mkdir -p {NENO}/staging && ln -s 'neno-install-lock {fields}' {LOCK}"),
+        );
+    }
+
+    /// Starts a long-lived process as the test user: its PID and start time.
+    fn live_process(&self) -> (u32, String) {
+        let pid: u32 = self
+            .sh(TEST_USER, "nohup sleep 600 >/dev/null 2>&1 & echo $!")
+            .parse()
+            .unwrap();
+        let start = self.sh(
+            TEST_USER,
+            &format!("sed 's/.*) //' /proc/{pid}/stat | cut -d ' ' -f 20"),
+        );
+        (pid, start)
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn locks_left_by_dead_installs_are_removed_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux9, HostOptions::default()) else {
+        return;
+    };
+    let (machine, boot) = fixture.machine_and_boot();
+    let host = machine.trim_start_matches("host-").to_owned();
+    let dead: u32 = fixture.sh(TEST_USER, "sh -c 'echo $$'").parse().unwrap();
+    let (live, live_start) = fixture.live_process();
+    let id = fixture.release.release_id().to_owned();
+    // A process that has exited, and a live process but a lock from before
+    // the last reboot.
+    let locks = [
+        (
+            dead,
+            format!(
+                "machine={machine} host={host} boot={boot} pid={dead} start=1 time={}",
+                now()
+            ),
+        ),
+        (
+            live,
+            format!(
+                "machine={machine} host={host} boot=0-old-boot pid={live} start={live_start} time={}",
+                now() - 600
+            ),
+        ),
+    ];
+    runtime().block_on(async {
+        for (pid, fields) in locks {
+            fixture.sh(TEST_USER, &format!("rm -rf {NENO}/releases/{id}"));
+            fixture.leave_lock(&fields);
+            // And the upload that died with it.
+            fixture.sh(
+                TEST_USER,
+                &format!("mkdir -p {NENO}/staging/{id}.dead && echo partial > {NENO}/staging/{id}.dead/neno-server"),
+            );
+
+            let connection = fixture.connect().await;
+            let installed =
+                ensure_installed(&connection, &fixture.release, &InstallOptions::default())
+                    .await
+                    .expect("install despite the stale lock");
+            assert_eq!(installed.outcome, InstallOutcome::Installed);
+            assert_eq!(installed.stale_locks_removed.len(), 1);
+            assert_eq!(installed.stale_locks_removed[0].pid, Some(pid));
+            assert_installed(&fixture, &installed);
+        }
+    });
+}
+
+#[test]
+fn a_lock_held_by_a_live_install_is_waited_for_on_centos_7() {
+    let Some(fixture) = Fixture::start(Distro::CentOS7, HostOptions::default()) else {
+        return;
+    };
+    let (machine, boot) = fixture.machine_and_boot();
+    let (pid, start) = fixture.live_process();
+    fixture.leave_lock(&format!(
+        "machine={machine} host=somewhere boot={boot} pid={pid} start={start} time={}",
+        now()
+    ));
+    let runtime = runtime();
+    let connection = runtime.block_on(fixture.connect());
+
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    let seen = waits.clone();
+    let options = InstallOptions {
+        lock_wait: std::time::Duration::from_secs(2),
+        on_event: Some(Arc::new(move |event: &InstallEvent| {
+            if let InstallEvent::WaitingForLock(owner) = event {
+                seen.lock().unwrap().push(owner.clone());
+            }
+        })),
+        ..InstallOptions::default()
+    };
+    let error = runtime
+        .block_on(ensure_installed(&connection, &fixture.release, &options))
+        .expect_err("the lock is held");
+    match &error {
+        InstallError::InstallBusy {
+            lock,
+            owner,
+            waited,
+        } => {
+            assert_eq!(lock, LOCK);
+            assert_eq!(owner.pid, Some(pid));
+            assert_eq!(waited.as_secs(), 2);
+        }
+        other => panic!("expected InstallBusy, got {other:?}"),
+    }
+    assert!(
+        error.to_string().contains(&format!("kill {pid}")),
+        "{error}"
+    );
+    assert_eq!(waits.lock().unwrap().len(), 1);
+
+    // The holder ends while a Client waits: the Client goes ahead.
+    let installed = std::thread::scope(|scope| {
+        scope.spawn(|| fixture.sh(TEST_USER, &format!("sleep 2; kill {pid}")));
+        runtime
+            .block_on(ensure_installed(
+                &connection,
+                &fixture.release,
+                &InstallOptions::default(),
+            ))
+            .expect("install once the holder is gone")
+    });
+    assert_eq!(installed.outcome, InstallOutcome::Installed);
+    assert_eq!(installed.stale_locks_removed.len(), 1);
+    assert_installed(&fixture, &installed);
+}
+
+#[test]
+fn a_lock_from_another_machine_is_explained_on_ubuntu_24_04() {
+    let Some(fixture) = Fixture::start(Distro::Ubuntu2404, HostOptions::default()) else {
+        return;
+    };
+    fixture.leave_lock(&format!(
+        "machine=4a6f1c0e8b2d host=login2 boot=b0b0 pid=4242 start=99 time={}",
+        now() - 3600
+    ));
+    runtime().block_on(async {
+        let connection = fixture.connect().await;
+        let options = InstallOptions {
+            lock_wait: std::time::Duration::from_secs(1),
+            ..InstallOptions::default()
+        };
+        let error = ensure_installed(&connection, &fixture.release, &options)
+            .await
+            .expect_err("a lock from login2");
+        match &error {
+            InstallError::StaleLock { lock, owner } => {
+                assert_eq!(lock, LOCK);
+                assert_eq!(owner.host, "login2");
+                assert_eq!(owner.pid, Some(4242));
+                assert!(owner.age.as_secs() >= 3600, "{owner:?}");
+            }
+            other => panic!("expected StaleLock, got {other:?}"),
+        }
+        assert!(
+            error.to_string().contains(&format!("delete {LOCK}")),
+            "{error}"
+        );
+
+        // Once the user deletes it, installing works.
+        fixture.sh(TEST_USER, &format!("rm {LOCK}"));
+        let installed = ensure_installed(&connection, &fixture.release, &options)
+            .await
+            .expect("install");
+        assert_installed(&fixture, &installed);
+    });
+}
