@@ -25,9 +25,9 @@
 //!    with the key's path (`["keys", "palette.open"]`), which finds the
 //!    line. Errors make the whole file invalid; warnings
 //!    ([`Severity::Warning`]) don't. Checks that need more than the text
-//!    (ssh_config aliases for Recipes, the themes folder) need a context
-//!    argument for `parse`, which `neno config check` and [`LiveConfig`]
-//!    pass alike.
+//!    (the ssh_config aliases Recipes can name, the themes folder) get it
+//!    from [`CheckContext`], which `neno config check`, [`LiveConfig`] and
+//!    [`ConfigEdit`] fill alike: add a field there.
 //! 4. Add valid and invalid samples to the schema-agreement test
 //!    (`tests/config_schema.rs`).
 //! 5. Teach it to coding agents: a section in the configuration skill
@@ -35,22 +35,26 @@
 //!    CI runs through `neno config check`. The module docs of
 //!    `crates/neno/tests/skill_examples.rs` say how to mark them.
 
+mod context;
 mod diagnostic;
 mod edit;
 mod file;
 mod host;
 mod live;
 mod parse;
+mod recipe;
 mod schema;
 mod watch;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub use context::CheckContext;
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use edit::{ConfigEdit, EditError, EditValue};
 pub use host::Host;
 pub use live::{ConfigError, LiveConfig, Reload, load};
+pub use recipe::{Recipe, RecipeTab};
 pub use schema::schema;
 pub use watch::ConfigWatcher;
 
@@ -63,6 +67,8 @@ use parse::{Problems, Source};
 pub struct Config {
     /// The Hosts with an entry in the file, in file order.
     pub hosts: Vec<Host>,
+    /// The Recipes, in file order.
+    pub recipes: Vec<Recipe>,
 }
 
 /// A config file that can be used.
@@ -84,9 +90,11 @@ pub struct Invalid {
 }
 
 impl Config {
-    /// Reads a config file's text, checking everything that can be checked
-    /// without looking anywhere else.
-    pub fn parse(text: &str) -> Result<Parsed, Invalid> {
+    /// Reads a config file's text and checks it. What the check needs from
+    /// outside the file, such as which Hosts ~/.ssh/config has, comes from
+    /// `context` ([`CheckContext::for_current_user`], or
+    /// [`CheckContext::default`] for none).
+    pub fn parse(text: &str, context: &CheckContext) -> Result<Parsed, Invalid> {
         let source = match Source::parse(text) {
             Ok(source) => source,
             Err(syntax) => {
@@ -97,8 +105,12 @@ impl Config {
         };
         let mut problems = Problems::new(&source);
         let file: ConfigFile = source.deserialize(&mut problems);
+        // Recipes can name a Host whose entry has errors: those are
+        // reported once, at the Host.
+        let host_names: Vec<String> = file.hosts.keys().cloned().collect();
         let config = Config {
             hosts: host::hosts(file.hosts, &source, &mut problems),
+            recipes: recipe::recipes(file.recipes, &host_names, context, &source, &mut problems),
         };
         let failed = problems.error_count() > 0;
         let diagnostics = problems.into_sorted();
@@ -115,6 +127,11 @@ impl Config {
     /// The Host with an entry named `name`.
     pub fn host(&self, name: &str) -> Option<&Host> {
         self.hosts.iter().find(|host| host.name == name)
+    }
+
+    /// The Recipe named `name`.
+    pub fn recipe(&self, name: &str) -> Option<&Recipe> {
+        self.recipes.iter().find(|recipe| recipe.name == name)
     }
 }
 

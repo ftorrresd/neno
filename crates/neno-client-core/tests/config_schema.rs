@@ -1,7 +1,7 @@
 //! The config file's JSON Schema (`neno config schema`) describes exactly
 //! what the parser accepts.
 
-use neno_client_core::config::{self, Config};
+use neno_client_core::config::{self, CheckContext, Config};
 use serde_json::{Value, json};
 
 /// Whether `toml` is valid according to the schema.
@@ -66,6 +66,44 @@ fn the_schema_is_draft_2020_12_and_describes_hosts() {
 }
 
 #[test]
+fn the_schema_describes_recipes_and_their_tabs() {
+    let schema = config::schema();
+
+    let recipes = &schema["properties"]["recipes"];
+    let description = recipes["description"].as_str().unwrap();
+    assert!(
+        description.contains("[[recipes.<name>.tabs]]"),
+        "{description}"
+    );
+    assert_eq!(recipes["propertyNames"]["pattern"], "^[A-Za-z0-9_-]+$");
+    let recipe = &schema["$defs"]["Recipe"];
+    assert_eq!(recipe["additionalProperties"], false);
+    assert_eq!(recipe["required"], json!(["tabs"]));
+    assert_eq!(recipe["properties"]["tabs"]["minItems"], 1);
+    let tab = &schema["$defs"]["RecipeTab"];
+    assert_eq!(tab["additionalProperties"], false);
+    assert_eq!(tab["required"], json!(["name"]));
+    let properties: Vec<&str> = tab["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        properties,
+        ["commands", "directory", "focus", "host", "name"]
+    );
+    for property in properties {
+        assert!(
+            tab["properties"][property]["description"].is_string(),
+            "{property}"
+        );
+    }
+    assert_eq!(tab["properties"]["focus"]["default"], false);
+    assert_eq!(tab["properties"]["commands"]["default"], json!([]));
+}
+
+#[test]
 fn the_schema_and_the_parser_agree() {
     let samples = [
         "",
@@ -86,11 +124,32 @@ fn the_schema_and_the_parser_agree() {
         "[hosts.web]\nuser = \"\"\n",
         "[hosts.web]\nidentity-file = \"\"\n",
         "theme = \"Dracula\"\n",
+        // Recipes, on a Host the file defines (the schema can't know which
+        // Hosts exist, so unknown Hosts are left to the parser's tests).
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\ndirectory = \"~/api\"\ncommands = [\"make run\"]\nfocus = true\n",
+        "[hosts.dev]\n[[recipes.api.tabs]]\nname = \"server\"\nhost = \"dev\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\ntabs = []\n",
+        "[hosts.dev]\n[recipes.\"my api\"]\nhost = \"dev\"\n[[recipes.\"my api\".tabs]]\nname = \"a\"\n",
+        "[hosts.dev]\n[recipes.\"\"]\nhost = \"dev\"\n[[recipes.\"\".tabs]]\nname = \"a\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a b\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\ndirectory = \"~\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\nenv = { A = \"1\" }\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\ndirectory = \"\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\ndirectory = \"a\\nb\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\ncommands = [\"make\\nrun\"]\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\ncommands = [\" \"]\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\ncommands = \"make run\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\nfocus = \"yes\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\nhost = \"\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"\"\n[[recipes.api.tabs]]\nname = \"a\"\nhost = \"dev\"\n",
+        "recipes = 5\n",
     ];
     for sample in samples {
         assert_eq!(
             schema_accepts(sample),
-            Config::parse(sample).is_ok(),
+            Config::parse(sample, &CheckContext::default()).is_ok(),
             "schema and parser disagree on {sample:?}"
         );
     }

@@ -1,0 +1,502 @@
+//! `neno-server bridge --stdio`: how a Client reaches this machine's
+//! Sessions, over an SSH exec channel without a PTY.
+//!
+//! There is no daemon (ADR 0001): a Client starts one bridge per channel,
+//! and each bridge finds workers through their Session records and sockets
+//! and connects to them directly. Frames come in on stdin and go out on
+//! stdout, and stdout carries nothing else: the bridge moves its own fd 1 to
+//! `/dev/null` before anything runs, so a stray print can't corrupt the
+//! stream. Diagnostics go to stderr.
+//!
+//! After `Hello`, the first request decides what the channel is (see "The
+//! bridge" in `neno_proto`'s messages):
+//!
+//! - **Control channel:** `ListSessions`, `CreateSession`, `GetStorage`, and
+//!   `RenameSession`/`Terminate` naming a Session. Each request runs on a
+//!   thread of its own and is answered by its request ID, so a slow
+//!   Terminate doesn't hold up a listing.
+//! - **Terminal channel:** `Attach`. The bridge connects to the Session's
+//!   worker, Recovering the Session first if it is Interrupted
+//!   ([`crate::recover`]), passes the Client's own `Hello` and `Attach` on,
+//!   and then copies bytes both ways until either side closes. Frames go
+//!   through untouched, so the worker sees the Client's snapshot format and
+//!   fields this Release may not know.
+//!
+//! The total storage quota is checked when a Client asks (`GetStorage`,
+//! which the Client sends when it connects) and before every new Session:
+//! while neno's saved state is over the quota, `CreateSession` is refused
+//! with `StorageFull`.
+
+use std::fs::File;
+use std::io::{self, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use neno_proto::{
+    Attach, Body, Envelope, ErrorCode, Hello, LENGTH_PREFIX_LEN, PROTOCOL_REVISION, ProtocolError,
+    SessionCreated, SessionEnded, SessionList, SessionState, Storage, decode_payload, frame_len,
+};
+
+use crate::connect::{ConnectError, connect};
+use crate::create::{self, CreateOptions};
+use crate::layout::Layout;
+use crate::record::{SessionId, session_name};
+use crate::release::ReleaseIdentity;
+use crate::sessions::{self, RequestError, SessionSummary, State};
+use crate::{recover, storage, worker};
+
+/// How long a worker may take to answer the bridge's `Hello`.
+const WORKER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most bytes copied in one go between the channel and a worker.
+const COPY_CHUNK: usize = 64 * 1024;
+
+/// The largest width or height a new Session may have.
+const MAX_CELLS: u32 = 4096;
+
+/// Arguments of `neno-server bridge`.
+#[derive(Clone, Debug)]
+pub struct BridgeArgs {
+    /// The most bytes neno's saved state on this machine may take before
+    /// new Sessions are refused.
+    pub storage_quota: u64,
+}
+
+/// What every request needs.
+struct Shared {
+    layout: Result<Layout, String>,
+    storage_quota: u64,
+    output: Output,
+}
+
+/// The channel's stdout. Each frame is written whole under the lock.
+struct Output(Mutex<File>);
+
+impl Output {
+    fn send(&self, envelope: &Envelope) {
+        match neno_proto::encode_frame(envelope) {
+            Ok(frame) => {
+                let mut out = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(error) = out.write_all(&frame) {
+                    eprintln!("neno-server bridge: cannot write to the channel: {error}");
+                }
+            }
+            Err(error) => eprintln!("neno-server bridge: cannot encode a reply: {error}"),
+        }
+    }
+}
+
+/// Runs a bridge on stdin and stdout until the Client closes the channel,
+/// or the worker of an attached Session closes its connection.
+pub fn run(args: BridgeArgs) -> ExitCode {
+    let (input, output) = match take_stdio() {
+        Ok(stdio) => stdio,
+        Err(error) => {
+            eprintln!("neno-server bridge: cannot use its standard streams: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let shared = Arc::new(Shared {
+        layout: Layout::from_env().map_err(|error| error.to_string()),
+        storage_quota: args.storage_quota,
+        output: Output(Mutex::new(output)),
+    });
+    serve(&shared, BufReader::with_capacity(COPY_CHUNK, input))
+}
+
+/// The channel's two ends as files of our own, with fd 1 pointed at
+/// `/dev/null` so only frames reach the channel.
+fn take_stdio() -> io::Result<(File, File)> {
+    let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    rustix::stdio::dup2_stdout(File::open("/dev/null")?)?;
+    Ok((input, output))
+}
+
+fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
+    let mut peer: Option<(Hello, Vec<u8>)> = None;
+    // Set by the first request that makes this a control channel.
+    let mut control = false;
+    let mut running: Vec<JoinHandle<()>> = Vec::new();
+    loop {
+        let (frame, envelope) = match read_raw_frame(&mut input) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(Received::Refused(error)) => {
+                shared.output.send(&error.to_envelope());
+                if error.is_fatal() {
+                    return ExitCode::FAILURE;
+                }
+                continue;
+            }
+            Err(Received::Io(error)) => {
+                eprintln!("neno-server bridge: reading the channel failed: {error}");
+                break;
+            }
+        };
+        let request_id = envelope.request_id;
+        let Some(body) = envelope.body else { continue };
+        let refusal = match (&peer, body) {
+            (None, Body::Hello(hello)) => {
+                shared
+                    .output
+                    .send(&Envelope::request(request_id, Body::Hello(own_hello())));
+                peer = Some((hello, frame));
+                None
+            }
+            (None, _) => Some(unexpected(request_id, "send hello first")),
+            (Some(_), Body::Hello(_)) => {
+                Some(unexpected(request_id, "hello was already exchanged"))
+            }
+            (Some(_), Body::Attach(_)) if control => Some(unexpected(
+                request_id,
+                "attach on a channel of its own: this one has made other requests",
+            )),
+            (Some((_, hello_frame)), Body::Attach(attach)) => {
+                match open_session(shared, hello_frame, &frame, request_id, &attach) {
+                    Ok(worker) => return pipe(input, &shared.output, worker),
+                    Err(error) => Some(error),
+                }
+            }
+            (
+                Some(_),
+                body @ (Body::ListSessions(_)
+                | Body::CreateSession(_)
+                | Body::GetStorage(_)
+                | Body::RenameSession(_)
+                | Body::Terminate(_)),
+            ) => {
+                control = true;
+                running.retain(|handle| !handle.is_finished());
+                let shared = shared.clone();
+                running.push(thread::spawn(move || {
+                    let reply = match handle(&shared, request_id, body) {
+                        Ok(body) => Envelope::request(request_id, body),
+                        Err(error) => error.to_envelope(),
+                    };
+                    shared.output.send(&reply);
+                }));
+                None
+            }
+            (Some(_), Body::Error(error)) => {
+                eprintln!(
+                    "neno-server bridge: the Client reported error {}: {}",
+                    error.code, error.message
+                );
+                None
+            }
+            (Some(_), _) => Some(unexpected(
+                request_id,
+                "a bridge doesn't take this message here",
+            )),
+        };
+        if let Some(error) = refusal {
+            shared.output.send(&error.to_envelope());
+        }
+    }
+    // The Client is gone. Let requests in flight finish, so a Session being
+    // created is complete before the bridge exits.
+    for handle in running {
+        let _ = handle.join();
+    }
+    ExitCode::SUCCESS
+}
+
+/// Why a frame couldn't be read.
+enum Received {
+    Refused(ProtocolError),
+    Io(io::Error),
+}
+
+/// Reads one frame and returns its bytes along with the envelope.
+/// `Ok(None)` at a clean end of stream.
+fn read_raw_frame(input: &mut impl Read) -> Result<Option<(Vec<u8>, Envelope)>, Received> {
+    let mut prefix = [0u8; LENGTH_PREFIX_LEN];
+    let mut filled = 0;
+    while filled < prefix.len() {
+        match input.read(&mut prefix[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => return Err(Received::Io(io::ErrorKind::UnexpectedEof.into())),
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Received::Io(error)),
+        }
+    }
+    let len = frame_len(prefix).map_err(Received::Refused)?;
+    let mut frame = vec![0u8; LENGTH_PREFIX_LEN + len];
+    frame[..LENGTH_PREFIX_LEN].copy_from_slice(&prefix);
+    input
+        .read_exact(&mut frame[LENGTH_PREFIX_LEN..])
+        .map_err(Received::Io)?;
+    let envelope = decode_payload(&frame[LENGTH_PREFIX_LEN..]).map_err(Received::Refused)?;
+    Ok(Some((frame, envelope)))
+}
+
+/// What this bridge says about itself.
+fn own_hello() -> Hello {
+    let release = ReleaseIdentity::current();
+    Hello {
+        release_id: release.release_id.to_owned(),
+        protocol_revision: PROTOCOL_REVISION,
+        capabilities: neno_proto::capability::BRIDGE
+            .iter()
+            .map(|&capability| capability.to_owned())
+            .collect(),
+        snapshot_format: release.snapshot_format.to_owned(),
+    }
+}
+
+fn unexpected(request_id: u64, message: &str) -> ProtocolError {
+    ProtocolError::new(ErrorCode::UnexpectedMessage, request_id, message)
+}
+
+fn internal(request_id: u64, error: &dyn std::fmt::Display) -> ProtocolError {
+    ProtocolError::new(ErrorCode::Internal, request_id, error.to_string())
+}
+
+fn layout(shared: &Shared, request_id: u64) -> Result<&Layout, ProtocolError> {
+    shared
+        .layout
+        .as_ref()
+        .map_err(|error| internal(request_id, error))
+}
+
+fn session_id(request_id: u64, id: &str) -> Result<SessionId, ProtocolError> {
+    SessionId::parse(id).map_err(|error| {
+        ProtocolError::new(ErrorCode::InvalidArgument, request_id, error.to_string())
+    })
+}
+
+/// Answers one control request.
+fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, ProtocolError> {
+    let layout = layout(shared, request_id)?;
+    match body {
+        Body::ListSessions(_) => {
+            let sessions = sessions::list_sessions(layout).map_err(|e| internal(request_id, &e))?;
+            Ok(Body::SessionList(SessionList {
+                sessions: sessions.iter().map(summary_message).collect(),
+            }))
+        }
+        Body::CreateSession(request) => create_session(shared, layout, request_id, &request),
+        Body::GetStorage(_) => Ok(Body::Storage(Storage {
+            used: storage::used(layout),
+            quota: shared.storage_quota,
+        })),
+        Body::RenameSession(rename) => {
+            let session = session_id(request_id, &rename.session_id)?;
+            sessions::rename(layout, &session, &rename.name)
+                .map(Body::SessionInfo)
+                .map_err(|error| refused(request_id, &session, error))
+        }
+        Body::Terminate(terminate) => {
+            let session = session_id(request_id, &terminate.session_id)?;
+            sessions::terminate(layout, &session)
+                .map_err(|error| refused(request_id, &session, error))?;
+            Ok(Body::SessionEnded(SessionEnded {
+                terminated: true,
+                ..SessionEnded::default()
+            }))
+        }
+        _ => Err(unexpected(request_id, "not a control request")),
+    }
+}
+
+/// A failed request to a worker, as the Client hears it.
+fn refused(request_id: u64, session: &SessionId, error: RequestError) -> ProtocolError {
+    match error {
+        RequestError::Connect(ConnectError::NoSuchSession(_)) => ProtocolError::new(
+            ErrorCode::NoSuchSession,
+            request_id,
+            format!("there is no Session {session} on this machine"),
+        ),
+        RequestError::Connect(ConnectError::NotRunning(_)) => ProtocolError::new(
+            ErrorCode::SessionNotRunning,
+            request_id,
+            format!("Session {session} is Interrupted: its shell is not running"),
+        ),
+        RequestError::Refused(error) => ProtocolError::new(error.code(), request_id, error.message),
+        error => internal(request_id, &error),
+    }
+}
+
+fn create_session(
+    shared: &Shared,
+    layout: &Layout,
+    request_id: u64,
+    request: &neno_proto::CreateSession,
+) -> Result<Body, ProtocolError> {
+    let size_ok = |n: u32| (1..=MAX_CELLS).contains(&n);
+    if !size_ok(request.cols) || !size_ok(request.rows) {
+        return Err(ProtocolError::new(
+            ErrorCode::InvalidArgument,
+            request_id,
+            format!(
+                "a size of {}x{} is outside 1x1 to {MAX_CELLS}x{MAX_CELLS}",
+                request.cols, request.rows
+            ),
+        ));
+    }
+    let name = session_name(&request.name).map_err(|error| {
+        ProtocolError::new(ErrorCode::InvalidArgument, request_id, error.to_string())
+    })?;
+    let used = storage::used(layout);
+    if used > shared.storage_quota {
+        return Err(ProtocolError::new(
+            ErrorCode::StorageFull,
+            request_id,
+            format!(
+                "neno's saved state on this machine takes {} MiB, more than its quota of {} MiB; \
+                 terminate Sessions you no longer need",
+                used.div_ceil(1024 * 1024),
+                shared.storage_quota / (1024 * 1024)
+            ),
+        ));
+    }
+    let options = CreateOptions {
+        cols: request.cols as u16,
+        rows: request.rows as u16,
+        name,
+        replay_buffer: worker::DEFAULT_REPLAY_BUFFER,
+        saving: worker::SavingOptions::default(),
+    };
+    let session = create::create_session(layout, options).map_err(|e| internal(request_id, &e))?;
+    let summary = sessions::summary(layout, &session)
+        .map_err(|e| internal(request_id, &e))?
+        .ok_or_else(|| internal(request_id, &"the new Session ended at once"))?;
+    Ok(Body::SessionCreated(SessionCreated {
+        session: Some(summary_message(&summary)),
+    }))
+}
+
+fn summary_message(summary: &SessionSummary) -> neno_proto::SessionSummary {
+    use std::os::unix::ffi::OsStrExt;
+    neno_proto::SessionSummary {
+        session_id: summary.session_id.as_str().to_owned(),
+        name: summary.name.clone().unwrap_or_default(),
+        state: match summary.state {
+            State::Running => SessionState::Running,
+            State::Interrupted => SessionState::Interrupted,
+        } as i32,
+        release_id: summary.release_id.clone(),
+        cwd: summary
+            .cwd
+            .as_ref()
+            .map(|cwd| cwd.as_os_str().as_bytes().to_vec())
+            .unwrap_or_default(),
+        attachers: summary.attachers,
+        created_at: summary.created_at,
+    }
+}
+
+/// Connects to the worker of the Session `attach` names, Recovering the
+/// Session first if it is Interrupted, and passes the Client's `Hello`
+/// and `Attach` frames on.
+fn open_session(
+    shared: &Shared,
+    hello_frame: &[u8],
+    attach_frame: &[u8],
+    request_id: u64,
+    attach: &Attach,
+) -> Result<UnixStream, ProtocolError> {
+    let layout = layout(shared, request_id)?;
+    let session = session_id(request_id, &attach.session_id)?;
+    let mut stream = match connect(layout, &session) {
+        Ok(stream) => stream,
+        Err(ConnectError::NotRunning(_)) => {
+            let size = (attach.cols != 0 || attach.rows != 0).then(|| {
+                let clamp = |n: u32| n.clamp(1, MAX_CELLS) as u16;
+                (clamp(attach.cols), clamp(attach.rows))
+            });
+            recover::recover_session(layout, &session, size).map_err(|error| {
+                ProtocolError::new(
+                    ErrorCode::SessionNotRunning,
+                    request_id,
+                    format!("cannot Recover Session {session}: {error}"),
+                )
+            })?;
+            connect(layout, &session)
+                .map_err(|error| refused(request_id, &session, RequestError::Connect(error)))?
+        }
+        Err(error) => return Err(refused(request_id, &session, RequestError::Connect(error))),
+    };
+    let greet = |stream: &mut UnixStream| -> io::Result<Envelope> {
+        stream.set_read_timeout(Some(WORKER_HELLO_TIMEOUT))?;
+        stream.set_write_timeout(Some(WORKER_HELLO_TIMEOUT))?;
+        stream.write_all(hello_frame)?;
+        let reply = read_raw_frame(stream).map_err(|error| match error {
+            Received::Io(error) => error,
+            Received::Refused(error) => io::Error::other(error),
+        })?;
+        stream.set_read_timeout(None)?;
+        stream.set_write_timeout(None)?;
+        reply
+            .map(|(_, envelope)| envelope)
+            .ok_or_else(|| io::Error::other("the worker closed the connection"))
+    };
+    match greet(&mut stream).map(|reply| reply.body) {
+        Ok(Some(Body::Hello(_))) => {}
+        Ok(Some(Body::Error(error))) => {
+            return Err(ProtocolError::new(error.code(), request_id, error.message));
+        }
+        Ok(_) => return Err(internal(request_id, &"the worker did not say hello")),
+        Err(error) => {
+            return Err(internal(
+                request_id,
+                &format!("cannot greet the worker of Session {session}: {error}"),
+            ));
+        }
+    }
+    stream
+        .write_all(attach_frame)
+        .map_err(|error| internal(request_id, &error))?;
+    Ok(stream)
+}
+
+/// Copies the channel to the worker and the worker to the channel until
+/// the worker closes its connection.
+fn pipe(input: BufReader<File>, output: &Output, worker: UnixStream) -> ExitCode {
+    let pending = input.buffer().to_vec();
+    let mut input = input.into_inner();
+    let mut to_worker = match worker.try_clone() {
+        Ok(stream) => stream,
+        Err(error) => {
+            eprintln!("neno-server bridge: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    thread::spawn(move || {
+        let _ = to_worker
+            .write_all(&pending)
+            .and_then(|()| copy(&mut input, &mut to_worker));
+        // The Client closed the channel: the worker sees the connection
+        // end, as if the Client had connected directly.
+        let _ = to_worker.shutdown(Shutdown::Write);
+    });
+    let mut from_worker = worker;
+    let mut out = output.0.lock().unwrap_or_else(|e| e.into_inner());
+    match copy(&mut from_worker, &mut *out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("neno-server bridge: copying the Session's stream failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Copies until the reader ends, writing each chunk as soon as it arrives.
+fn copy(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<()> {
+    let mut buf = vec![0u8; COPY_CHUNK];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => writer.write_all(&buf[..n])?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}

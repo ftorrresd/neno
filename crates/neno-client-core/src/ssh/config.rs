@@ -258,6 +258,27 @@ impl SshConfig {
         })
     }
 
+    /// The aliases the file defines, read afresh: every name on a `Host`
+    /// line, in the file and the files it `Include`s, in file order and
+    /// each once. Patterns (with `*` or `?`) and negated names (`!name`)
+    /// aren't aliases, nor is anything in a `Match` block. Like `Host`
+    /// patterns, aliases are case-sensitive. A missing file has none.
+    pub fn aliases(&self) -> Result<Vec<String>, SshConfigError> {
+        let config = self.read()?;
+        let mut aliases: Vec<String> = Vec::new();
+        let blocks = config
+            .get_hosts()
+            .iter()
+            .filter(|block| block.criteria.is_none());
+        for clause in blocks.flat_map(|block| &block.pattern) {
+            let concrete = !clause.negated && !clause.pattern.contains(['*', '?']);
+            if concrete && !aliases.contains(&clause.pattern) {
+                aliases.push(clause.pattern.clone());
+            }
+        }
+        Ok(aliases)
+    }
+
     /// `UserKnownHostsFile` (with `~`, tokens and variables) and
     /// `GlobalKnownHostsFile` (with `~`), or their defaults. `none` means no
     /// files.

@@ -148,6 +148,12 @@ impl Replica {
         self.terminal.as_ref()
     }
 
+    /// The replica's terminal, for rendering: a render state's update takes
+    /// it mutably. Writing to it makes it disagree with the Session.
+    pub fn terminal_mut(&mut self) -> Option<&mut Terminal> {
+        self.terminal.as_mut()
+    }
+
     /// The semantic digest of the replica's terminal.
     pub fn digest(&self) -> Option<SemanticDigest> {
         self.terminal.as_ref()?.semantic_digest().ok()

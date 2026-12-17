@@ -1,11 +1,11 @@
 ---
 name: neno-config
-description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts and settings. Use when the user asks to change neno's configuration (such as "add host dev"), or when neno reports a problem in its config file.
+description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for a Recipe that opens a set of Tabs and runs commands in them, or when neno reports a problem in its config file.
 ---
 
 # Editing neno's configuration
 
-neno keeps its Hosts and settings in one hand-editable TOML file, the config file, and reloads it whenever it is saved. neno has no settings screen: editing this file is how its configuration changes.
+neno keeps its Hosts, Recipes and settings in one hand-editable TOML file, the config file, and reloads it whenever it is saved. neno has no settings screen: editing this file is how its configuration changes.
 
 The file belongs to the neno Client, the desktop app, so this skill is for an agent on the user's desktop computer. An agent inside a remote Session (a shell that neno shows from a Host) can't change the Client's configuration: the file and the `neno` command are on the desktop, not on the Host.
 
@@ -49,3 +49,7 @@ address = "10.0.0.7"
 - `identity-file` is a private key that neno tries first, like `ssh -i`. `~` and relative paths start in the home directory.
 - There is no key for passwords: neno asks for one when it connects, and keeps it only in memory.
 - To remove a Host, delete its whole table.
+
+## Recipes
+
+A Recipe is a named set of Tabs that neno opens in one step, typing commands into each new Session. Before writing or changing one, read [recipes.md](recipes.md): it says how the commands run and how to write them.

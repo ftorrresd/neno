@@ -9,7 +9,11 @@ publish.workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-mimalloc = { version = "0.1", default-features = false }
+crc32fast = "1.5"
+# no_thp: with transparent huge pages an idle worker's heap grows in 2 MiB
+# steps (10-14 MB RSS instead of 4.5 MB; the budget is 10 MiB).
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+miniz_oxide = "0.9"
 neno-proto = { path = "../neno-proto" }
 neno-vt = { path = "../neno-vt" }
 nix = { version = "0.32", default-features = false }

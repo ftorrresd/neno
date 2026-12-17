@@ -1,0 +1,78 @@
+//! Recovering an Interrupted Session: its shell is gone but its saved state
+//! is there, and something attaches to it.
+//!
+//! Recovery only ever happens when a Client attaches, so the bridge does it
+//! (ADR 0001), under a per-Session lock: of several bridges attaching at
+//! once, one starts a fresh worker and the others find it running when
+//! they get the lock. The fresh worker keeps the Session's ID, name,
+//! creation time and directory, starts the next generation, and starts the
+//! login shell in the last working directory the Session recorded (the home
+//! directory if that is gone). See [`crate::worker`]'s `--recover`.
+//!
+//! The fresh worker starts with an empty screen. Bringing back the screen,
+//! scrollback and history from the saved state ([`crate::saved`]), and the
+//! banner, is ticket 09's.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::fs::{FlockOperation, flock};
+
+use crate::create;
+use crate::layout::Layout;
+use crate::record::{SessionId, SessionRecord};
+
+/// The lock file inside the Session's directory.
+pub const LOCK_FILE: &str = "recovery.lock";
+
+/// How long to wait for another Recovery of the same Session: longer than a
+/// worker may take to start.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// Recovers `session` unless its worker runs (someone else may just have
+/// Recovered it). `size` is the attacher's, if it gave one.
+pub fn recover_session(
+    layout: &Layout,
+    session: &SessionId,
+    size: Option<(u16, u16)>,
+) -> io::Result<()> {
+    let dir = layout.session_dir(session);
+    let _lock = lock(&dir)?;
+    let record = SessionRecord::read(&dir)?;
+    if record.worker.is_running() {
+        return Ok(());
+    }
+    create::recover_worker(layout, session, size)
+}
+
+/// Takes the Session's recovery lock, waiting up to [`LOCK_WAIT`]. Dropping
+/// the file releases it; the lock goes away with the Session's directory.
+fn lock(dir: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(dir.join(LOCK_FILE))?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(file),
+            Err(rustix::io::Errno::WOULDBLOCK) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another Recovery of this Session did not finish",
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}

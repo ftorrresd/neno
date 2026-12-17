@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use neno_client_core::config::{Config, Host, Location};
+use neno_client_core::config::{CheckContext, Config, Host, Location};
 use neno_client_core::ssh::{AgentSocket, AuthMethod, Destination, LocalAccount, SshConfig};
 
 fn parse(text: &str) -> Config {
-    match Config::parse(text) {
+    match Config::parse(text, &CheckContext::default()) {
         Ok(parsed) => parsed.config,
         Err(invalid) => panic!("invalid config: {invalid:?}"),
     }
@@ -71,7 +71,8 @@ fn an_empty_file_is_the_default_config() {
 
 /// Every problem in `text` as `(line, message)`; panics if it is valid.
 fn problems(text: &str) -> Vec<(usize, String)> {
-    let invalid = Config::parse(text).expect_err("the config should be invalid");
+    let invalid =
+        Config::parse(text, &CheckContext::default()).expect_err("the config should be invalid");
     assert!(invalid.errors().next().is_some());
     invalid
         .diagnostics
@@ -87,7 +88,11 @@ fn problems(text: &str) -> Vec<(usize, String)> {
 
 #[test]
 fn a_syntax_error_has_its_line_and_column() {
-    let invalid = Config::parse("[hosts.web]\naddress = web.example.com\n").unwrap_err();
+    let invalid = Config::parse(
+        "[hosts.web]\naddress = web.example.com\n",
+        &CheckContext::default(),
+    )
+    .unwrap_err();
 
     assert_eq!(invalid.diagnostics.len(), 1);
     let problem = &invalid.diagnostics[0];

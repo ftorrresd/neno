@@ -1,27 +1,33 @@
 //! `neno-server`: the program neno installs on each Host.
 
 mod attach;
+mod bridge;
 mod connect;
 mod create;
+mod export;
 mod identity;
 mod in_session;
 mod layout;
 mod query_filter;
 mod record;
+mod recover;
 mod release;
+mod saved;
 mod sessions;
+mod storage;
 mod worker;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
 use create::CreateOptions;
 use layout::Layout;
 use release::ReleaseIdentity;
-use worker::WorkerArgs;
+use worker::{SavingOptions, WorkerArgs};
 
 // musl's own allocator is slow, and neno-server is a static musl binary.
 // libghostty-vt allocates through this too (see neno-vt).
@@ -62,6 +68,25 @@ enum Command {
         replay_buffer: usize,
         #[arg(long)]
         name: Option<String>,
+        #[arg(long, default_value_t = worker::DEFAULT_STORAGE_QUOTA)]
+        storage_quota: u64,
+        #[arg(long, default_value_t = default_snapshot_interval_ms())]
+        snapshot_interval_ms: u64,
+        /// Recover the Interrupted Session whose directory this is.
+        #[arg(long)]
+        recover: bool,
+    },
+    /// Serve a Client on stdin and stdout: list, create and attach this
+    /// machine's Sessions. Clients start it over SSH.
+    Bridge {
+        /// Speak the bridge protocol on stdin and stdout (the only way
+        /// today).
+        #[arg(long, required = true)]
+        stdio: bool,
+        /// The most bytes neno's saved state on this machine may take
+        /// before new Sessions are refused.
+        #[arg(long, default_value_t = storage::DEFAULT_TOTAL_QUOTA)]
+        storage_quota: u64,
     },
     /// The `neno` command inside Sessions (run by the shell integration's
     /// `neno` function).
@@ -97,6 +122,14 @@ enum SessionCommand {
         /// The Session's name.
         #[arg(long)]
         name: Option<String>,
+        /// The most bytes the Session's saved state (its screen, scrollback
+        /// and history) may take on disk.
+        #[arg(long, default_value_t = worker::DEFAULT_STORAGE_QUOTA)]
+        storage_quota: u64,
+        /// How often, at most, a snapshot of a changing screen is saved
+        /// (for tests).
+        #[arg(long, default_value_t = default_snapshot_interval_ms(), hide = true)]
+        snapshot_interval_ms: u64,
     },
     /// Show a Session in this terminal (a debug tool). Ctrl+\ detaches and
     /// leaves the Session running.
@@ -119,12 +152,30 @@ enum SessionCommand {
         /// The new name.
         name: String,
     },
+    /// Print a Session's saved screen and scrollback as plain terminal
+    /// output, read from its state directory. Works while its worker runs
+    /// and after it is gone. A full-screen program's screen is left out:
+    /// the export shows the main screen, as the shell left it.
+    Export {
+        /// The Session's ID.
+        session: String,
+        /// Write the output to this file instead, and print what it is as
+        /// JSON: the size of terminal it is meant for, and the generation
+        /// and sequence number of the last event it includes.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// End a Session: hang up its shell and every program in it, kill what
     /// is left after a grace period, and delete its saved state.
     Terminate {
         /// The Session's ID.
         session: String,
     },
+}
+
+/// [`worker::DEFAULT_SNAPSHOT_INTERVAL`] for the command line.
+fn default_snapshot_interval_ms() -> u64 {
+    worker::DEFAULT_SNAPSHOT_INTERVAL.as_millis() as u64
 }
 
 fn main() -> ExitCode {
@@ -136,11 +187,23 @@ fn main() -> ExitCode {
                 rows,
                 name,
                 replay_buffer,
-            } => create(cols, rows, name, replay_buffer),
+                storage_quota,
+                snapshot_interval_ms,
+            } => create(CreateOptions {
+                cols,
+                rows,
+                name,
+                replay_buffer,
+                saving: SavingOptions {
+                    storage_quota,
+                    snapshot_interval: Duration::from_millis(snapshot_interval_ms),
+                },
+            }),
             SessionCommand::Attach { session } => attach::run(&session),
             SessionCommand::List { json } => sessions::run_list(json),
             SessionCommand::Rename { session, name } => sessions::run_rename(&session, &name),
             SessionCommand::Terminate { session } => sessions::run_terminate(&session),
+            SessionCommand::Export { session, output } => export::run(&session, output.as_deref()),
         },
         Command::Worker {
             session,
@@ -148,13 +211,25 @@ fn main() -> ExitCode {
             rows,
             replay_buffer,
             name,
+            storage_quota,
+            snapshot_interval_ms,
+            recover,
         } => worker::run(WorkerArgs {
             session,
             cols,
             rows,
             replay_buffer,
             name,
+            saving: SavingOptions {
+                storage_quota,
+                snapshot_interval: Duration::from_millis(snapshot_interval_ms),
+            },
+            recover,
         }),
+        Command::Bridge {
+            stdio: _,
+            storage_quota,
+        } => bridge::run(bridge::BridgeArgs { storage_quota }),
         Command::Neno { args } => in_session::run(args),
         Command::ExecShell { shell, args } => worker::shell::exec_login_shell(&shell, &args),
     }
@@ -174,19 +249,18 @@ fn version(sha256: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn create(cols: u16, rows: u16, name: Option<String>, replay_buffer: usize) -> ExitCode {
-    let name = match name.as_deref().map(record::session_name).transpose() {
+fn create(mut options: CreateOptions) -> ExitCode {
+    options.name = match options
+        .name
+        .as_deref()
+        .map(record::session_name)
+        .transpose()
+    {
         Ok(name) => name.flatten(),
         Err(error) => {
             eprintln!("neno-server: cannot create a Session: {error}");
             return ExitCode::FAILURE;
         }
-    };
-    let options = CreateOptions {
-        cols,
-        rows,
-        name,
-        replay_buffer,
     };
     let result = Layout::from_env().and_then(|layout| create::create_session(&layout, options));
     match result {

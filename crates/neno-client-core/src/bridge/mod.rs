@@ -1,0 +1,570 @@
+//! Sessions on a Host, through `neno-server bridge`: the API the GUI, and
+//! everything else above the client core, drives.
+//!
+//! ```text
+//! connect(host) ──► Bridge ──► list_sessions / create_session / rename / terminate
+//!   ssh_config,       │
+//!   SSH login,        └──► attach(session) ──► AttachedSession
+//!   install                                    replica terminal, Control,
+//!                                              input, resize, presentation
+//!                                              facts, events, detach
+//! ```
+//!
+//! - [`connect`] resolves a [`Host`] through ssh_config, logs in over SSH,
+//!   makes sure the Client's own `neno-server` Release is installed, and
+//!   starts a [`Bridge`] on it.
+//! - A [`Bridge`] holds the Host's one SSH connection and a **control
+//!   channel**: an exec channel running `neno-server bridge --stdio`, which
+//!   lists, creates, renames and terminates Sessions and reports storage.
+//!   Requests may run concurrently. When it starts, it exchanges `Hello`
+//!   (Release identity and capabilities, see [`ServerInfo`]) and asks how
+//!   much storage neno uses on the Host ([`Bridge::storage`]).
+//! - [`Bridge::attach`] opens a **terminal channel** for one Session: a
+//!   channel of its own on the same SSH connection, with its own bridge
+//!   process, so a busy Session never delays the control channel or other
+//!   Sessions. An Interrupted Session is Recovered on the way. The
+//!   [`AttachedSession`] keeps a libghostty-vt replica of the Session's
+//!   terminal, fed the same bytes as the worker's, and the Client's side of
+//!   Control.
+//!
+//! Every call needs a tokio runtime with the time and I/O drivers: the
+//! channels run in tasks of their own. Nothing here reconnects; a dropped
+//! link closes the Bridge and every terminal channel, and attaching again
+//! over a new Bridge catches up ([`Bridge::reattach`]).
+//!
+//! The protocol is described in `neno_proto` ("The bridge"); the server
+//! side is `neno-server`'s `bridge` module.
+
+mod client;
+mod error;
+mod link;
+mod session;
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use neno_proto::{
+    Body, CreateSession, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION,
+    RenameSession, Terminate, capability,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub use client::ClientIdentity;
+pub use error::{BridgeError, ConnectError};
+pub use link::{ActivityHandler, Launcher};
+pub use session::{AttachOptions, AttachedSession, InputError, SessionEvent};
+
+use crate::config::Host;
+use crate::install::{InstallOptions, InstalledRelease, ServerRelease, ensure_installed};
+use crate::ssh::{ConfigWarning, Prompter, SshConfig};
+use link::{Incoming, Link};
+
+/// The total storage quota a bridge enforces unless told otherwise: 2 GiB.
+pub const DEFAULT_STORAGE_QUOTA: u64 = 2 * 1024 * 1024 * 1024;
+
+/// How to run bridges.
+#[derive(Clone, Debug)]
+pub struct BridgeOptions {
+    /// Who this Client is. Default: [`ClientIdentity::process`].
+    pub client: ClientIdentity,
+    /// The total storage quota on the Host: the bridge refuses new Sessions
+    /// while neno's saved state there takes more. Default:
+    /// [`DEFAULT_STORAGE_QUOTA`].
+    pub storage_quota: u64,
+    /// How long any request may wait for its answer. Recovering a Session
+    /// and terminating one take a few seconds. Default: 60 s.
+    pub request_timeout: Duration,
+}
+
+impl Default for BridgeOptions {
+    fn default() -> BridgeOptions {
+        BridgeOptions {
+            client: ClientIdentity::process(),
+            storage_quota: DEFAULT_STORAGE_QUOTA,
+            request_timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The `neno-server` Release a bridge belongs to, from its `Hello`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerInfo {
+    /// Its Release ID.
+    pub release_id: String,
+    /// The bridge protocol revision it speaks.
+    pub protocol_revision: u32,
+    /// What it offers (`neno_proto::capability`).
+    pub capabilities: Vec<String>,
+    /// The libghostty-vt snapshot format its workers write.
+    pub snapshot_format: String,
+}
+
+impl ServerInfo {
+    /// Whether it offers `capability`.
+    pub fn has(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
+    }
+}
+
+/// How much storage neno's saved state takes on the Host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageReport {
+    /// Bytes used by every Session's saved state and by Drops.
+    pub used: u64,
+    /// The total quota in bytes.
+    pub quota: u64,
+}
+
+impl StorageReport {
+    /// Whether the Host is over its quota, so new Sessions are refused.
+    pub fn is_full(&self) -> bool {
+        self.used > self.quota
+    }
+}
+
+/// A Session's lifecycle state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SessionState {
+    /// Its shell runs. With nothing attached it is detached, not Ended.
+    Running,
+    /// Its shell is gone but its saved state is there; attaching Recovers
+    /// it.
+    Interrupted,
+    /// A state this Client doesn't know (from a newer `neno-server`).
+    Unknown,
+}
+
+/// One Session on the Host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSummary {
+    /// Its ID.
+    pub session_id: String,
+    /// Its name, if it has one.
+    pub name: Option<String>,
+    /// Its lifecycle state.
+    pub state: SessionState,
+    /// The Release that runs (or ran) it.
+    pub release_id: String,
+    /// The shell's working directory on the Host, as last known.
+    pub cwd: Option<PathBuf>,
+    /// How many connections are attached, when its worker said.
+    pub attachers: Option<u32>,
+    /// When it was created, in seconds since the Unix epoch.
+    pub created_at: u64,
+}
+
+impl From<neno_proto::SessionSummary> for SessionSummary {
+    fn from(summary: neno_proto::SessionSummary) -> SessionSummary {
+        let state = match summary.state() {
+            neno_proto::SessionState::Running => SessionState::Running,
+            neno_proto::SessionState::Interrupted => SessionState::Interrupted,
+            neno_proto::SessionState::Unspecified => SessionState::Unknown,
+        };
+        SessionSummary {
+            session_id: summary.session_id,
+            name: Some(summary.name).filter(|name| !name.is_empty()),
+            state,
+            release_id: summary.release_id,
+            cwd: Some(PathBuf::from(OsStr::from_bytes(&summary.cwd)))
+                .filter(|cwd| !cwd.as_os_str().is_empty()),
+            attachers: summary.attachers,
+            created_at: summary.created_at,
+        }
+    }
+}
+
+/// A new Session's settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSession {
+    /// Width in cells until something attaches.
+    pub cols: u16,
+    /// Height in cells until something attaches.
+    pub rows: u16,
+    /// Its name, if it has one.
+    pub name: Option<String>,
+}
+
+impl Default for NewSession {
+    fn default() -> NewSession {
+        NewSession {
+            cols: 80,
+            rows: 24,
+            name: None,
+        }
+    }
+}
+
+/// A request for the control channel's task, and where its reply goes.
+struct Request {
+    body: Body,
+    reply: oneshot::Sender<Result<Body, BridgeError>>,
+}
+
+/// The Host's bridge: its control channel, and the means to open terminal
+/// channels. See the [module docs](self).
+pub struct Bridge {
+    launcher: Launcher,
+    options: BridgeOptions,
+    server: ServerInfo,
+    storage: Option<StorageReport>,
+    requests: mpsc::Sender<Request>,
+    /// Set once the control channel has ended.
+    ended: watch::Receiver<Option<String>>,
+}
+
+impl std::fmt::Debug for Bridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bridge")
+            .field("launcher", &self.launcher)
+            .field("server", &self.server)
+            .field("storage", &self.storage)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`connect`] set up.
+#[derive(Debug)]
+pub struct Connected {
+    /// The running bridge.
+    pub bridge: Bridge,
+    /// The Release it runs, and what installing it did.
+    pub installed: InstalledRelease,
+    /// ssh_config directives that apply to the Host but that neno doesn't
+    /// honour; show them to the user.
+    pub warnings: Vec<ConfigWarning>,
+}
+
+/// How to connect to a Host.
+#[derive(Clone, Debug)]
+pub struct ConnectOptions {
+    /// The user's ssh_config, read afresh on every connect.
+    pub ssh_config: SshConfig,
+    /// The Release to install and run: the Client's own.
+    pub release: ServerRelease,
+    /// How to install it.
+    pub install: InstallOptions,
+    /// How to run the bridge.
+    pub bridge: BridgeOptions,
+}
+
+impl ConnectOptions {
+    /// The current user's ssh_config and the `neno-server` embedded in this
+    /// Client, if it was built with one.
+    pub fn for_current_user() -> Option<ConnectOptions> {
+        Some(ConnectOptions {
+            ssh_config: SshConfig::for_current_user()?,
+            release: ServerRelease::embedded()?,
+            install: InstallOptions::default(),
+            bridge: BridgeOptions::default(),
+        })
+    }
+}
+
+/// Connects to `host`: resolves it through ssh_config, logs in (asking
+/// `prompter` whatever needs asking), installs the Client's `neno-server`
+/// Release if needed, and starts its bridge.
+pub async fn connect(
+    host: &Host,
+    prompter: Arc<dyn Prompter>,
+    options: &ConnectOptions,
+) -> Result<Connected, ConnectError> {
+    let resolved = host.resolve(&options.ssh_config)?;
+    let connection = crate::ssh::connect(&resolved.target, prompter).await?;
+    let installed = ensure_installed(&connection, &options.release, &options.install).await?;
+    let launcher = Launcher::Ssh {
+        connection: Arc::new(connection),
+        server_path: installed.server_path.clone(),
+    };
+    let bridge = Bridge::start(launcher, options.bridge.clone()).await?;
+    Ok(Connected {
+        bridge,
+        installed,
+        warnings: resolved.warnings,
+    })
+}
+
+impl Bridge {
+    /// Starts a bridge through `launcher` and opens its control channel:
+    /// `Hello`, then a storage check.
+    pub async fn start(launcher: Launcher, options: BridgeOptions) -> Result<Bridge, BridgeError> {
+        let link = launcher.launch(options.storage_quota, None).await?;
+        let (requests, requests_rx) = mpsc::channel(64);
+        let (ended_tx, ended) = watch::channel(None);
+        tokio::spawn(serve_control(link, requests_rx, ended_tx));
+        let mut bridge = Bridge {
+            launcher,
+            server: ServerInfo {
+                release_id: String::new(),
+                protocol_revision: 0,
+                capabilities: Vec::new(),
+                snapshot_format: String::new(),
+            },
+            options,
+            storage: None,
+            requests,
+            ended,
+        };
+        let hello = match bridge.request("hello", Body::Hello(client_hello())).await? {
+            Body::Hello(hello) => hello,
+            other => return Err(unexpected("Hello", &other)),
+        };
+        bridge.server = ServerInfo {
+            release_id: hello.release_id,
+            protocol_revision: hello.protocol_revision,
+            capabilities: hello.capabilities,
+            snapshot_format: hello.snapshot_format,
+        };
+        let missing: Vec<String> = [capability::SESSIONS, capability::ATTACH]
+            .into_iter()
+            .filter(|capability| !bridge.server.has(capability))
+            .map(str::to_owned)
+            .collect();
+        if !missing.is_empty() {
+            return Err(BridgeError::Unsupported {
+                release_id: bridge.server.release_id.clone(),
+                missing,
+            });
+        }
+        if bridge.server.has(capability::STORAGE) {
+            bridge.storage = Some(bridge.check_storage().await?);
+        }
+        Ok(bridge)
+    }
+
+    /// The Release this bridge belongs to.
+    pub fn server(&self) -> &ServerInfo {
+        &self.server
+    }
+
+    /// How much storage neno used on the Host when the bridge started.
+    /// `None` if the server doesn't report it.
+    pub fn storage(&self) -> Option<StorageReport> {
+        self.storage
+    }
+
+    /// The options this bridge runs with.
+    pub fn options(&self) -> &BridgeOptions {
+        &self.options
+    }
+
+    /// Whether the control channel has closed: the link dropped or the
+    /// bridge failed. Nothing more can be asked; start a new Bridge.
+    pub fn is_closed(&self) -> bool {
+        self.ended.borrow().is_some()
+    }
+
+    /// Waits until the control channel closes, and says why.
+    pub async fn closed(&self) -> String {
+        let mut ended = self.ended.clone();
+        match ended.wait_for(Option::is_some).await {
+            Ok(reason) => reason.clone().unwrap_or_default(),
+            Err(_) => "the bridge is gone".to_owned(),
+        }
+    }
+
+    /// Asks again how much storage neno uses on the Host.
+    pub async fn check_storage(&self) -> Result<StorageReport, BridgeError> {
+        match self
+            .request("a storage check", Body::GetStorage(GetStorage {}))
+            .await?
+        {
+            Body::Storage(storage) => Ok(StorageReport {
+                used: storage.used,
+                quota: storage.quota,
+            }),
+            other => Err(unexpected("Storage", &other)),
+        }
+    }
+
+    /// Every Session on the Host (on the machine the Host's SSH login
+    /// reaches), oldest first.
+    pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, BridgeError> {
+        match self
+            .request("the Session list", Body::ListSessions(ListSessions {}))
+            .await?
+        {
+            Body::SessionList(list) => Ok(list.sessions.into_iter().map(Into::into).collect()),
+            other => Err(unexpected("SessionList", &other)),
+        }
+    }
+
+    /// Starts a new Session running the user's login shell. It runs
+    /// detached until something attaches. Refused with `StorageFull` while
+    /// the Host is over its storage quota.
+    pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, BridgeError> {
+        let body = Body::CreateSession(CreateSession {
+            cols: new.cols.into(),
+            rows: new.rows.into(),
+            name: new.name.clone().unwrap_or_default(),
+        });
+        match self.request("a new Session", body).await? {
+            Body::SessionCreated(created) => created
+                .session
+                .map(Into::into)
+                .ok_or_else(|| BridgeError::Protocol("SessionCreated without a Session".into())),
+            other => Err(unexpected("SessionCreated", &other)),
+        }
+    }
+
+    /// Names a Session, or removes its name (`""`). Every Client attached
+    /// to it hears of the new name. Only a running Session can be renamed.
+    pub async fn rename_session(&self, session_id: &str, name: &str) -> Result<(), BridgeError> {
+        let body = Body::RenameSession(RenameSession {
+            name: name.to_owned(),
+            session_id: session_id.to_owned(),
+        });
+        match self.request("a rename", body).await? {
+            Body::SessionInfo(_) => Ok(()),
+            other => Err(unexpected("SessionInfo", &other)),
+        }
+    }
+
+    /// Terminates a Session: its shell and every program in it are ended,
+    /// and its saved state is deleted. Returns once it has Ended.
+    pub async fn terminate_session(&self, session_id: &str) -> Result<(), BridgeError> {
+        let body = Body::Terminate(Terminate {
+            session_id: session_id.to_owned(),
+        });
+        match self.request("Terminate", body).await? {
+            Body::SessionEnded(_) => Ok(()),
+            other => Err(unexpected("SessionEnded", &other)),
+        }
+    }
+
+    /// Attaches a Session on a terminal channel of its own, Recovering it
+    /// first if it is Interrupted. The latest attach takes Control. Returns
+    /// once the replica shows the Session.
+    pub async fn attach(
+        &self,
+        session_id: &str,
+        options: AttachOptions,
+    ) -> Result<AttachedSession, BridgeError> {
+        let mut session = AttachedSession::new(session_id, options, &self.options);
+        self.reattach(&mut session).await?;
+        Ok(session)
+    }
+
+    /// Attaches `session` again, on a new terminal channel of this bridge,
+    /// after it was detached or its channel closed (also over a new Bridge
+    /// after the link dropped). Its replica presents what it has, so the
+    /// worker sends only what it missed when it can.
+    pub async fn reattach(&self, session: &mut AttachedSession) -> Result<(), BridgeError> {
+        let link = self
+            .launcher
+            .launch(self.options.storage_quota, session.on_activity())
+            .await?;
+        session
+            .attach_over(link, self.options.request_timeout)
+            .await
+    }
+
+    /// Closes the control channel. Attached Sessions keep their channels;
+    /// the SSH connection closes when the last user lets go of it.
+    pub async fn close(self) {
+        drop(self.requests);
+        let mut ended = self.ended;
+        let _ = tokio::time::timeout(Duration::from_secs(2), ended.wait_for(Option::is_some)).await;
+    }
+
+    async fn request(&self, what: &'static str, body: Body) -> Result<Body, BridgeError> {
+        let (reply, answer) = oneshot::channel();
+        let closed = || BridgeError::Closed {
+            reason: self
+                .ended
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| "the bridge is gone".to_owned()),
+        };
+        self.requests
+            .send(Request { body, reply })
+            .await
+            .map_err(|_| closed())?;
+        match tokio::time::timeout(self.options.request_timeout, answer).await {
+            Err(_) => Err(BridgeError::Timeout {
+                what,
+                after: self.options.request_timeout,
+            }),
+            Ok(Err(_)) => Err(closed()),
+            Ok(Ok(result)) => result,
+        }
+    }
+}
+
+/// What this Client says about itself in `Hello`.
+pub(crate) fn client_hello() -> Hello {
+    Hello {
+        release_id: env!("NENO_CLIENT_RELEASE_ID").to_owned(),
+        protocol_revision: PROTOCOL_REVISION,
+        capabilities: Vec::new(),
+        snapshot_format: neno_vt::snapshot_format().to_owned(),
+    }
+}
+
+fn unexpected(expected: &str, got: &Body) -> BridgeError {
+    BridgeError::Protocol(format!("expected {expected}, got {}", body_name(got)))
+}
+
+/// A message's kind, for error messages (never its contents).
+pub(crate) fn body_name(body: &Body) -> String {
+    let debug = format!("{body:?}");
+    debug
+        .split(['(', ' ', '{'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The control channel's task: sends requests with fresh IDs and routes
+/// replies back to them.
+async fn serve_control(
+    link: Link,
+    mut requests: mpsc::Receiver<Request>,
+    ended: watch::Sender<Option<String>>,
+) {
+    let Link {
+        mut sender,
+        mut receiver,
+    } = link;
+    let mut pending: HashMap<u64, oneshot::Sender<Result<Body, BridgeError>>> = HashMap::new();
+    let mut next_id: u64 = 1;
+    let reason = loop {
+        tokio::select! {
+            request = requests.recv() => {
+                let Some(Request { body, reply }) = request else {
+                    sender.close().await;
+                    break "the Client closed the bridge".to_owned();
+                };
+                let request_id = next_id;
+                next_id += 1;
+                match sender.send(&Envelope::request(request_id, body)).await {
+                    Ok(()) => { pending.insert(request_id, reply); }
+                    Err(error) => { let _ = reply.send(Err(error)); }
+                }
+            }
+            incoming = receiver.recv() => match incoming {
+                Incoming::Frame(envelope) => {
+                    // Events on the control channel: none yet.
+                    let Some(reply) = pending.remove(&envelope.request_id) else { continue };
+                    let result = match envelope.body {
+                        Some(Body::Error(error)) => Err(BridgeError::Refused(error)),
+                        Some(body) => Ok(body),
+                        None => Err(BridgeError::Protocol("an empty reply".into())),
+                    };
+                    let _ = reply.send(result);
+                }
+                Incoming::Ended(ending) => {
+                    for (_, reply) in pending.drain() {
+                        let _ = reply.send(Err(ending.error()));
+                    }
+                    break ending.error().to_string();
+                }
+            },
+        }
+    };
+    let _ = ended.send(Some(reason));
+}
