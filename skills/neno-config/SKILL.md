@@ -48,6 +48,13 @@ address = "10.0.0.7"
 - A Host's own settings win over `~/.ssh/config`.
 - `identity-file` is a private key that neno tries first, like `ssh -i`. `~` and relative paths start in the home directory.
 - There is no key for passwords: neno asks for one when it connects, and keeps it only in memory.
+- Programs on a Host can put text on the local clipboard (OSC 52, as when vim yanks). To lock down a Host the user doesn't trust, turn that off; programs can never read the clipboard either way:
+
+```toml config.toml
+[hosts.shared]
+address = "shared.example.com"
+clipboard-write = false
+```
 - To remove a Host, delete its whole table.
 
 ## Recipes
