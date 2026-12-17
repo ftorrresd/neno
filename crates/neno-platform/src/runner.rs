@@ -288,6 +288,15 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        // Sizes taken at once on request (`Window::request_size`).
+        let resized: Vec<_> = self
+            .windows
+            .iter_mut()
+            .filter_map(|(id, window)| Some((*id, window.resized.take()?)))
+            .collect();
+        for (id, (width, height)) in resized {
+            self.send(event_loop, id, Event::Resized { width, height });
+        }
         // Fire frames that were held back to the refresh rate, then sleep
         // until the next one; with none pending, sleep until an event.
         let now = Instant::now();

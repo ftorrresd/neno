@@ -232,10 +232,48 @@ pub(crate) struct Link {
     pub(crate) receiver: Receiver,
 }
 
+/// Which `neno-server` subcommand a channel runs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Program {
+    /// `bridge --stdio`: a control or terminal channel.
+    Bridge,
+    /// `transfer --stdio`: a transfer channel.
+    Transfer,
+}
+
+impl Program {
+    fn subcommand(self) -> &'static str {
+        match self {
+            Program::Bridge => "bridge",
+            Program::Transfer => "transfer",
+        }
+    }
+}
+
 impl Launcher {
+    /// Ends the link at once, and with it every channel on it: for a link
+    /// that stopped answering. Local bridges have no link to end.
+    pub(crate) fn shut_down(&self) {
+        if let Launcher::Ssh { connection, .. } = self {
+            connection.shut_down();
+        }
+    }
+
     /// Starts one bridge. `on_activity` is called after each frame arrives.
     pub(crate) async fn launch(
         &self,
+        storage_quota: u64,
+        on_activity: Option<ActivityHandler>,
+    ) -> Result<Link, BridgeError> {
+        self.launch_program(Program::Bridge, storage_quota, on_activity)
+            .await
+    }
+
+    /// Starts `program` on a channel of its own. `on_activity` is called
+    /// after each frame arrives.
+    pub(crate) async fn launch_program(
+        &self,
+        subcommand: Program,
         storage_quota: u64,
         on_activity: Option<ActivityHandler>,
     ) -> Result<Link, BridgeError> {
@@ -252,8 +290,9 @@ impl Launcher {
                 server_path,
             } => {
                 let command = format!(
-                    "{} bridge --stdio --storage-quota {storage_quota}",
-                    quote(server_path)?
+                    "{} {} --stdio --storage-quota {storage_quota}",
+                    quote(server_path)?,
+                    subcommand.subcommand()
                 );
                 let channel = connection
                     .open_session_channel()
@@ -275,7 +314,7 @@ impl Launcher {
             }
             Launcher::Local { program, env } => {
                 let mut child = tokio::process::Command::new(program)
-                    .args(["bridge", "--stdio", "--storage-quota"])
+                    .args([subcommand.subcommand(), "--stdio", "--storage-quota"])
                     .arg(storage_quota.to_string())
                     .env_clear()
                     .envs(env.iter().map(|(k, v)| (k, v)))

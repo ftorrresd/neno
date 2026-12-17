@@ -1,0 +1,150 @@
+//! A Host on this computer: `neno-server bridge` processes started
+//! directly (no SSH) in a sandbox with its own home, XDG directories and
+//! runtime directory, so tests never touch the real user's Sessions.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::Command;
+
+use neno_client_core::bridge::Launcher;
+
+/// The `neno-server` to run: `NENO_SERVER_BIN`, else the one cargo built
+/// next to this test (`cargo test --workspace` builds it; on its own,
+/// `cargo build -p neno-server` first).
+pub fn server_bin() -> PathBuf {
+    if let Some(path) = std::env::var_os("NENO_SERVER_BIN").filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    // The test runs from somewhere under target/<profile>, where cargo
+    // puts the binaries.
+    let exe = std::env::current_exe().expect("the test's own path");
+    let found = exe
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("neno-server"))
+        .find(|path| path.is_file());
+    found.unwrap_or_else(|| {
+        panic!(
+            "no neno-server near {}: run `cargo build -p neno-server` (or set NENO_SERVER_BIN)",
+            exe.display()
+        )
+    })
+}
+
+/// A sandboxed Host on this computer. Dropping it kills its Sessions'
+/// workers and deletes its files.
+pub struct LocalHost {
+    _dir: tempfile::TempDir,
+    pub home: PathBuf,
+    runtime_dir: PathBuf,
+    state_home: PathBuf,
+    cache_home: PathBuf,
+    server: PathBuf,
+}
+
+impl LocalHost {
+    pub fn new() -> LocalHost {
+        // Under /tmp with a short name: Session sockets live in here.
+        let dir = tempfile::Builder::new()
+            .prefix("neno-w")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = dir.path();
+        let host = LocalHost {
+            home: root.join("home"),
+            runtime_dir: root.join("run"),
+            state_home: root.join("state"),
+            cache_home: root.join("cache"),
+            server: server_bin(),
+            _dir: dir,
+        };
+        std::fs::create_dir_all(&host.home).unwrap();
+        std::fs::create_dir_all(&host.runtime_dir).unwrap();
+        // A predictable prompt, after the system profile.
+        std::fs::write(
+            host.home.join(".bash_profile"),
+            "PS1='$ '\nunset PROMPT_COMMAND\n",
+        )
+        .unwrap();
+        host
+    }
+
+    /// The environment of a fresh SSH login to the sandbox.
+    pub fn env(&self) -> Vec<(OsString, OsString)> {
+        let user = std::env::var("USER").unwrap_or_else(|_| "neno".to_owned());
+        [
+            ("HOME", self.home.clone().into_os_string()),
+            ("USER", user.clone().into()),
+            ("LOGNAME", user.into()),
+            ("SHELL", "/bin/bash".into()),
+            ("PATH", "/usr/bin:/bin".into()),
+            ("XDG_RUNTIME_DIR", self.runtime_dir.clone().into()),
+            ("XDG_STATE_HOME", self.state_home.clone().into()),
+            ("XDG_CACHE_HOME", self.cache_home.clone().into()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.into(), value))
+        .collect()
+    }
+
+    /// Starts this Host's bridges.
+    pub fn launcher(&self) -> Launcher {
+        Launcher::Local {
+            program: self.server.clone(),
+            env: self.env(),
+        }
+    }
+
+    /// `neno-server session list --json` on this Host.
+    pub fn sessions(&self) -> Vec<serde_json::Value> {
+        let output = Command::new(&self.server)
+            .args(["session", "list", "--json"])
+            .env_clear()
+            .envs(self.env())
+            .output()
+            .expect("run neno-server session list");
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).expect("JSON")
+    }
+}
+
+impl Drop for LocalHost {
+    fn drop(&mut self) {
+        let ids: Vec<String> = Command::new(&self.server)
+            .args(["session", "list", "--json"])
+            .env_clear()
+            .envs(self.env())
+            .output()
+            .ok()
+            .and_then(|output| {
+                serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).ok()
+            })
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|session| Some(session["session_id"].as_str()?.to_owned()))
+            .collect();
+        for id in ids {
+            if let Some(pid) = worker_pid(&id) {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+        }
+    }
+}
+
+/// The `neno-server worker --session <id>` process.
+fn worker_pid(session: &str) -> Option<u32> {
+    let wanted = ["worker", "--session", session];
+    std::fs::read_dir("/proc").ok()?.find_map(|entry| {
+        let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+        let matches = args.len() >= 4
+            && args[1..4]
+                .iter()
+                .zip(wanted)
+                .all(|(arg, want)| *arg == want.as_bytes());
+        matches.then_some(pid)
+    })
+}

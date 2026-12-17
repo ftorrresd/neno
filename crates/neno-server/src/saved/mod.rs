@@ -132,7 +132,7 @@ pub fn journal_name(generation: u64, sequence: u64) -> String {
 /// A point in a Session's events: after event `sequence` of generation
 /// `generation`. Saved files are named after one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Position {
+pub struct Position {
     pub generation: u64,
     pub sequence: u64,
 }
@@ -154,7 +154,7 @@ fn parse_name(name: &str, kind: &str) -> Option<Position> {
 
 /// The saved files in a Session directory.
 #[derive(Debug, Default)]
-pub(crate) struct SavedFiles {
+pub struct SavedFiles {
     /// Snapshots, oldest first.
     pub snapshots: Vec<Position>,
     /// Journals, oldest first.

@@ -18,13 +18,28 @@ pub const RECOVER: &str = "recover";
 /// is used up.
 pub const STORAGE: &str = "storage";
 
+/// `Ping` is answered with `Pong` on a channel that isn't a terminal
+/// channel: the Client's heartbeat.
+pub const PING: &str = "ping";
+
 /// `RemoveUnusedReleases`, and attaching refused with `OtherRelease` for a
 /// running Session of another Release (ADR 0009).
 pub const RELEASES: &str = "releases";
+
+/// `neno-server transfer --stdio` moves files between the Client and the
+/// Host (uploads, downloads and Drops; see "Transfers" in the messages'
+/// docs). A bridge announces it so a Client knows the command exists; the
+/// transfer channel announces it in its own `Hello`.
+pub const TRANSFER: &str = "transfer";
 
 /// `MoveSession`: a Session of an older Release is Moved onto the
 /// bridge's (ADR 0009).
 pub const MOVE: &str = "move";
 
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, RELEASES, MOVE];
+pub const BRIDGE: &[&str] = &[
+    SESSIONS, ATTACH, RECOVER, STORAGE, PING, RELEASES, TRANSFER, MOVE,
+];
+
+/// Everything a transfer channel of this Release offers.
+pub const TRANSFER_CHANNEL: &[&str] = &[TRANSFER];

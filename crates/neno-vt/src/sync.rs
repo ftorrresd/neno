@@ -74,8 +74,9 @@ impl Terminal {
     /// sequence in the snapshot continues with the next byte written.
     ///
     /// Snapshots are checked as they are read: truncated or damaged ones,
-    /// and ones whose unfinished sequence is longer than
-    /// `options.continuation_max_bytes`, fail with an error.
+    /// ones of a terminal larger than [`crate::MAX_CELLS`], and ones whose
+    /// unfinished sequence is longer than `options.continuation_max_bytes`,
+    /// fail with an error.
     pub fn from_snapshot(snapshot: &[u8], options: &TerminalOptions) -> Result<Terminal, Error> {
         let mut decoder: ffi::GhosttySnapshotDecoder = std::ptr::null_mut();
         // SAFETY: the allocator is static, `snapshot` outlives the decoder
@@ -120,6 +121,8 @@ impl Terminal {
         // is freed once. A decoded terminal stays ours.
         unsafe { ffi::ghostty_snapshot_decoder_free(decoder) };
         let terminal = result?;
+        let (cols, rows) = terminal.size();
+        crate::check_size(cols, rows)?;
         // The scrollback limits are not part of a snapshot.
         terminal.set_size_option(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, usize::MAX)?;
         terminal.set_size_option(

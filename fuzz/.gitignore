@@ -1,0 +1,6 @@
+# Written by cargo-fuzz and libFuzzer. Crashes worth keeping go to
+# regressions/ (see crates/neno-fuzz).
+target/
+corpus/
+artifacts/
+coverage/

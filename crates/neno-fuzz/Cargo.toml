@@ -1,0 +1,21 @@
+[package]
+name = "neno-fuzz"
+description = "neno's fuzz targets: the code that reads untrusted or corruptible input"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+crc32fast = "1.5"
+miniz_oxide = "0.9"
+neno-client-core = { path = "../neno-client-core" }
+neno-proto = { path = "../neno-proto" }
+neno-server = { path = "../neno-server" }
+neno-theme = { path = "../neno-theme" }
+neno-vt = { path = "../neno-vt" }
+serde_json = "1"
+
+[lints]
+workspace = true
