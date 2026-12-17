@@ -1,7 +1,7 @@
 //! A Connection: the one window open to a Host, and its Tabs.
 //!
-//! The window draws its own title bar (ADR 0015) with the Tabs in it, and
-//! banners below it ([`neno_render::ui::WindowUi`], owned by the
+//! The window draws its own title bar (ADRs 0014, 0015) with the Tabs in
+//! it, and banners below it ([`neno_render::ui::WindowUi`], owned by the
 //! [`View`]). The Tabs are `tabs`, left to right, each showing one
 //! Session; `active` is the one shown. The title bar's Tab strip is
 //! rebuilt from them whenever a Tab opens, closes, switches or changes its

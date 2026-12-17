@@ -41,3 +41,9 @@ harness = false
 [[test]]
 name = "clipboard"
 harness = false
+
+# A window without the desktop's decorations, maximised and restored the
+# way neno's own title bar asks. Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "title_bar"
+harness = false

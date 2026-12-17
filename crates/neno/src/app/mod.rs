@@ -7,7 +7,8 @@
 //!   Client ── one Connection per window ──┐     connect: ssh_config, SSH login,
 //!     │                                   │       install, bridge   (Connector)
 //!     │  Connection (one Host)            │     create + attach Sessions
-//!     │   ├─ View: renderer, notice       │     detach on close
+//!     │   ├─ View: renderer, WindowUi     │     list Sessions (new-tab menu)
+//!     │   │   (title bar, Tabs, banners)  │     detach on close
 //!     │   └─ Tabs ── AttachedSession ◄────┼──── terminal channel tasks
 //!     │        (replica terminal, input,  │       └─ on_activity ─► Wake
 //!     │         resize: all sync calls)   │
@@ -27,13 +28,18 @@
 //!   resizing are non-blocking calls on them; reading their events (which
 //!   applies output to the replicas) happens in [`Connection::woken`],
 //!   within a time budget so a flood of output never starves the frames.
-//! - A Connection draws through a [`Surface`]: the platform's window in
-//!   the app, a headless surface in tests (no display needed).
+//! - A Connection draws its own title bar with its Tabs in it, banners
+//!   below it and any dialog or menu over the terminal
+//!   ([`neno_render::ui::WindowUi`]), and puts the terminal in the space
+//!   left ([`Connection`]'s module docs say more). It draws through a
+//!   [`Surface`]: the platform's window in the app (without the desktop's
+//!   decorations; the title bar asks it to move, resize, maximise), a
+//!   headless surface in tests (no display needed).
 //! - [`Connector`] says how Hosts are reached: over SSH, or (tests) a
 //!   bridge on this computer.
 //! - [`AppConfig`] is the config file, reloaded when it is saved (a bad
-//!   file keeps the last good configuration, and each window's title says
-//!   so). It gives every Connection its [`Commands`]: a key bound to a
+//!   file keeps the last good configuration, and each window says so in a
+//!   banner and its title). It gives every Connection its [`Commands`]: a key bound to a
 //!   command is the window's, and every other key goes to the terminal
 //!   (ADR 0016). [`Connection`] runs commands in `run_command`, where each
 //!   command's ticket adds its own.
