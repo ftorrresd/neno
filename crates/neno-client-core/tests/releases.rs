@@ -24,13 +24,14 @@ use neno_client_core::bridge::{
     SessionEvent, SessionState, SessionSummary,
 };
 use neno_client_core::config::Host as ConfigHost;
+use neno_client_core::connection::{Connection, ConnectionOptions, ReconnectPolicy};
 use neno_client_core::install::{InstallOptions, InstallOutcome, ServerRelease};
 use neno_client_core::releases::{
     Availability, ClientRelease, HostSessions, HostSessionsOptions, MoveOffer,
     OLDEST_SUPPORTED_SERVER, ReleaseError, UpdateDecision,
 };
 use neno_client_core::ssh::{
-    BoxFuture, HostKeyDecision, LocalAccount, NewHostKey, Prompter, SshConfig,
+    BoxFuture, HostKeyDecision, LocalAccount, NewHostKey, Passwords, Prompter, SshConfig,
 };
 use neno_proto::{ErrorCode, SyncMethod};
 use neno_test_hosts::{Distro, Host, TEST_USER};
@@ -135,7 +136,36 @@ impl Fixture {
     /// Connects to `lab` over a new SSH connection and opens its Sessions
     /// as `client` would.
     async fn open(&self, client: ClientRelease) -> HostSessions {
-        let ssh_config = SshConfig {
+        let resolved = ConfigHost::alias("lab")
+            .resolve(&self.ssh_config())
+            .unwrap();
+        let connection = neno_client_core::ssh::connect(&resolved.target, Arc::new(Trusting))
+            .await
+            .expect("log in");
+        HostSessions::open(Arc::new(connection), "lab", self.sessions_options(client))
+            .await
+            .expect("open the Host's Sessions")
+    }
+
+    /// Connects to `lab` as `client` would, through a Connection (which
+    /// reattaches Sessions by itself), and waits until it is connected.
+    async fn connect(&self, client: ClientRelease) -> Connection {
+        let options = ConnectionOptions {
+            ssh_config: self.ssh_config(),
+            releases: self.sessions_options(client),
+            reconnect: ReconnectPolicy::default(),
+            passwords: Passwords::new(),
+        };
+        let connection = Connection::open(ConfigHost::alias("lab"), Arc::new(Trusting), options);
+        tokio::time::timeout(TIMEOUT, connection.connected())
+            .await
+            .expect("connected in time")
+            .expect("connected");
+        connection
+    }
+
+    fn ssh_config(&self) -> SshConfig {
+        SshConfig {
             path: self.home.path().join(".ssh/config"),
             local: LocalAccount {
                 user: "alice".to_owned(),
@@ -144,12 +174,11 @@ impl Fixture {
                 host_name: "desk.example.org".to_owned(),
             },
             neno_known_hosts: self.home.path().join("neno/known_hosts"),
-        };
-        let resolved = ConfigHost::alias("lab").resolve(&ssh_config).unwrap();
-        let connection = neno_client_core::ssh::connect(&resolved.target, Arc::new(Trusting))
-            .await
-            .expect("log in");
-        let options = HostSessionsOptions {
+        }
+    }
+
+    fn sessions_options(&self, client: ClientRelease) -> HostSessionsOptions {
+        HostSessionsOptions {
             client,
             install: InstallOptions::default(),
             bridge: BridgeOptions {
@@ -158,10 +187,7 @@ impl Fixture {
                 ..BridgeOptions::default()
             },
             answers: Some(self.answers()),
-        };
-        HostSessions::open(Arc::new(connection), "lab", options)
-            .await
-            .expect("open the Host's Sessions")
+        }
     }
 
     /// Runs a shell script on the Host as `user` and returns its stdout.
@@ -765,6 +791,58 @@ fn moves_a_session_onto_the_newer_release_on_debian_11() {
 #[test]
 fn moves_a_session_onto_the_newer_release_on_centos_7() {
     moves_a_session_onto_the_newer_release(Distro::CentOS7);
+}
+
+/// A Session attached through a Connection while its Client Moves it comes
+/// back by itself on the newer Release: its channel drops with the old
+/// worker, and it attaches again through the newer Release's bridge.
+#[test]
+fn a_session_attached_through_a_connection_follows_its_move_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux9) else {
+        return;
+    };
+    let new = fixture.newer.release_id().to_owned();
+    runtime().block_on(async {
+        let older = fixture.open(fixture.older_client()).await;
+        let created = older.create_session(&NewSession::default()).await.unwrap();
+        let id = created.session_id;
+        let mut session = older.attach(&id, sized()).await.unwrap();
+        run(&mut session, "echo before-$((6*7))", "before-42").await;
+        session.detach(TIMEOUT).await.unwrap();
+        older.close().await;
+
+        let connection = fixture.connect(fixture.newer_client()).await;
+        let sessions = connection.sessions().expect("the Host's Sessions");
+        sessions.update().await.unwrap();
+        let mut session = connection.attach(&id, sized()).await.unwrap();
+        run(&mut session, "echo attached-$((5*5))", "attached-25").await;
+        let listed = connection.list_sessions().await.unwrap();
+        let offer = sessions.move_offer(find(&listed, &id)).expect("a Move");
+        sessions.move_session(offer.confirm()).await.expect("Move");
+
+        wait_for_event(&mut session, "Reconnecting", |e| {
+            matches!(e, SessionEvent::Reconnecting { .. })
+        })
+        .await;
+        wait_for_event(&mut session, "the catch-up on the new worker", |e| {
+            matches!(e, SessionEvent::CaughtUp { .. })
+        })
+        .await;
+        run(&mut session, "echo after-$((4*11))", "after-44").await;
+        let text = screen(&session);
+        for expected in [
+            "before-42",
+            "attached-25",
+            &format!("This Session was moved to neno-server {new}; its programs stopped."),
+        ] {
+            assert!(text.contains(expected), "no {expected:?} in:\n{text}");
+        }
+        let shell = release_and_shell(&mut session, "moved").await;
+        assert!(shell.starts_with(&format!("{new}/")), "{shell}");
+        session.detach(TIMEOUT).await.unwrap();
+        connection.terminate_session(&id).await.unwrap();
+        connection.disconnect().await;
+    });
 }
 
 /// An Interrupted Session of the older Release is Recovered onto the newer
