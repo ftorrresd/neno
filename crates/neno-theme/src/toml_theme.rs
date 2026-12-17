@@ -9,6 +9,12 @@ use crate::diagnostic::{Diagnostic, LoadedTheme, ThemeFileError};
 use crate::rgb::Rgb;
 use crate::theme::{Appearance, Theme};
 
+/// The JSON Schema (draft 2020-12) of neno's TOML Theme format, for
+/// `neno config schema`.
+pub fn toml_theme_schema() -> &'static str {
+    include_str!("theme.schema.json")
+}
+
 /// Reads a neno TOML Theme. `name` is the Theme's name: for a file in the
 /// themes folder, the file name without `.toml`.
 pub fn read_toml_theme(name: &str, contents: &str) -> Result<LoadedTheme, ThemeFileError> {

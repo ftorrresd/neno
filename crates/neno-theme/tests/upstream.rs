@@ -18,7 +18,13 @@ fn enabled() -> bool {
 
 fn download(url: &str, to: &Path) {
     let status = Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location", "--output"])
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--output",
+        ])
         .arg(to)
         .arg(url)
         .status()
@@ -60,7 +66,10 @@ fn vendored_files_match_their_upstream_sources() {
                         .arg(path)
                         .output()
                         .expect("unzip runs");
-                    assert!(output.status.success(), "{id}: {path} is not in the package");
+                    assert!(
+                        output.status.success(),
+                        "{id}: {path} is not in the package"
+                    );
                     output.stdout
                 }
                 None => {
