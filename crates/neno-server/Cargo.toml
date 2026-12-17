@@ -23,5 +23,6 @@ tokio = { version = "1", features = ["rt", "net", "io-util", "io-std", "process"
 workspace = true
 
 [dev-dependencies]
+neno-test-hosts = { path = "../neno-test-hosts" }
 neno-vt = { path = "../neno-vt" }
 rustix = { version = "1", features = ["net", "process", "pty", "termios", "fs"] }

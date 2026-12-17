@@ -151,8 +151,14 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
-/// Runs the container Host tests (`crates/neno-test-hosts/tests/hosts.rs`)
-/// against a static `neno-server`.
+/// The container Host tests: `(package, test target)`. Each has one test
+/// per distribution, named after it.
+const HOST_TESTS: [(&str, &str); 2] = [
+    ("neno-test-hosts", "hosts"),
+    ("neno-server", "hosts_session"),
+];
+
+/// Runs the container Host tests against a static `neno-server`.
 fn ci_hosts(args: &[&str]) -> Result<(), String> {
     let server = match option_value(args, "--server-bin").first() {
         Some(path) => PathBuf::from(path),
@@ -161,21 +167,17 @@ fn ci_hosts(args: &[&str]) -> Result<(), String> {
     let server = server
         .canonicalize()
         .map_err(|e| format!("{}: {e}", server.display()))?;
-    let mut command = cargo();
-    command
-        .args([
-            "test",
-            "--package",
-            "neno-test-hosts",
-            "--test",
-            "hosts",
-            "--",
-        ])
-        .env("NENO_CONTAINER_TESTS", "1")
-        .env("NENO_SERVER_BIN", &server);
-    // Test names are the distro names with `_` for `-` and `.`.
-    for distro in option_value(args, "--distro") {
-        command.arg(distro.replace(['-', '.'], "_"));
+    for (package, test) in HOST_TESTS {
+        let mut command = cargo();
+        command
+            .args(["test", "--package", package, "--test", test, "--"])
+            .env("NENO_CONTAINER_TESTS", "1")
+            .env("NENO_SERVER_BIN", &server);
+        // Test names are the distro names with `_` for `-` and `.`.
+        for distro in option_value(args, "--distro") {
+            command.arg(distro.replace(['-', '.'], "_"));
+        }
+        run(&mut command)?;
     }
-    run(&mut command)
+    Ok(())
 }

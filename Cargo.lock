@@ -301,6 +301,7 @@ dependencies = [
  "clap",
  "mimalloc",
  "neno-proto",
+ "neno-test-hosts",
  "neno-vt",
  "nix",
  "rustix",
