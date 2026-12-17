@@ -17,6 +17,7 @@
 mod palette;
 mod tabs;
 mod title_bar;
+mod value_step;
 
 mod clipboard;
 
@@ -472,6 +473,11 @@ impl Connection {
         if command.availability(&self.command_context()) != Availability::Enabled {
             return Next::Open;
         }
+        // A command that needs a value asks for it in the palette's box.
+        if command.value_step().is_some() && palette::serves_step(id) {
+            self.open_step(id.clone(), None, surface);
+            return Next::Open;
+        }
         // Each command's ticket runs it here: the host picker (26), the palette and its value steps (command-palette 02
         // and 04), Control (29), Update and Move (30), Terminate and the
         // config file's location (31), Transfers (35), Themes (themes 06)
@@ -488,11 +494,6 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
-            ids::SESSION_RENAME => {
-                if let Some(active) = self.active {
-                    self.start_rename(active, surface);
-                }
-            }
             _ => {}
         }
         Next::Open
@@ -506,7 +507,10 @@ impl Connection {
             host_connected: matches!(self.link, Link::Connected(_)),
             // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
             // in the rest.
-            tab: self.active_tab().map(|_| TabContext::default()),
+            tab: self.active_tab().map(|tab| TabContext {
+                session_name: tab.name().map(str::to_owned),
+                ..TabContext::default()
+            }),
         }
     }
 
