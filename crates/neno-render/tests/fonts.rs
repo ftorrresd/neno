@@ -70,6 +70,41 @@ fn bad_font_settings_are_refused() {
 }
 
 #[test]
+fn settings_the_fonts_cannot_draw_fall_back_to_the_embedded_font() {
+    let fonts = Fonts::embedded();
+    let missing = FontSettings {
+        family: Some("No Such Font".to_owned()),
+        size: 18.0,
+    };
+
+    // The embedded family, at the size asked for.
+    assert_eq!(
+        fonts.usable(&missing),
+        (
+            FontSettings {
+                family: None,
+                size: 18.0
+            },
+            Some(FontError::UnknownFamily("No Such Font".to_owned()))
+        )
+    );
+    for size in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let bad = FontSettings { family: None, size };
+        assert_eq!(
+            fonts.usable(&bad),
+            (FontSettings::default(), Some(FontError::InvalidSize))
+        );
+    }
+    // Settings that work are kept as they are.
+    let fine = FontSettings {
+        family: Some(EMBEDDED_FAMILY.to_uppercase()),
+        size: 9.5,
+    };
+    assert_eq!(fonts.usable(&fine), (fine.clone(), None));
+    assert!(TerminalRenderer::new(fonts, &fine, 1.0).is_ok());
+}
+
+#[test]
 fn fonts_in_a_user_directory_are_found_and_used() {
     // A user's font directory holding one font file.
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-fonts");
