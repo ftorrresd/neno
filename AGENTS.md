@@ -22,6 +22,7 @@ Cargo workspace. Rust is pinned in `rust-toolchain.toml`, Zig in `.zig-version`.
 - `crates/neno-proto`: the bridge protocol (`PROTOCOL_REVISION` so far).
 - `crates/neno-server`: the `neno-server` binary. Shipped fully static for `x86_64-unknown-linux-musl` with mimalloc; `neno-server version` prints the Release identity.
 - `crates/neno-client-core`: the headless Client, the main test seam (Seam 1). `ssh`: russh on its statically linked aws-lc-rs backend, key files and ssh-agents, neno's own known_hosts checking (ADR 0008).
+- `crates/neno-commands`: the command registry (stable IDs, ADR 0016), the `[keys]` table and key routing, and the command palette's fuzzy search and recent list. No display code; the GUI drives it with its own key events.
 - `crates/neno-test-hosts`: container Hosts for tests (sshd, the unprivileged `neno-test` account, no outbound internet). Image definitions live in `tests/hosts/<distro>/`.
 - `xtask`: `cargo xtask build-server`, `cargo xtask ci test|static-server|hosts`. Each job in `.github/workflows/ci.yml` is one `cargo xtask ci <job>`, so run that command to check a CI job locally.
 - `licenses/`: licences of statically linked native code, for the release notices. Add an entry whenever you link a new native library.
