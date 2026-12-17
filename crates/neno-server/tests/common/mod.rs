@@ -145,6 +145,32 @@ impl Sandbox {
         command.args(["session", "attach", session]);
         Attacher::spawn(command)
     }
+
+    /// Runs `neno-server session list --json` and returns its entries.
+    pub fn list(&self) -> Vec<serde_json::Value> {
+        let output = self
+            .server()
+            .args(["session", "list", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "session list failed: {output:?}");
+        match serde_json::from_slice(&output.stdout) {
+            Ok(serde_json::Value::Array(entries)) => entries,
+            other => panic!("session list printed {other:?}: {output:?}"),
+        }
+    }
+
+    /// The `session list --json` entry of one Session, if it is listed.
+    pub fn listed(&self, session: &str) -> Option<serde_json::Value> {
+        self.list()
+            .into_iter()
+            .find(|entry| entry["session_id"] == session)
+    }
+
+    /// Runs `neno-server <args>` to completion.
+    pub fn run(&self, args: &[&str]) -> std::process::Output {
+        self.server().args(args).output().unwrap()
+    }
 }
 
 impl Drop for Sandbox {

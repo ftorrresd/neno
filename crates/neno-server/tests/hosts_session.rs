@@ -1,6 +1,7 @@
 //! On every container Host, over real SSH: create a Session from one SSH
 //! login, attach from another, run `echo hi` and see it, detach, and find
-//! the same shell still running from a third login.
+//! the same shell still running from a third login. Then name it, list it,
+//! and terminate it while it is attached and running a background job.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
 //! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
@@ -173,6 +174,23 @@ impl RemoteAttach {
         assert!(status.success(), "{status:?}: {}", self.output.text());
         assert!(self.output.text().contains("[detached"));
     }
+
+    /// Waits for the attach command to end by itself, and returns what it
+    /// printed.
+    fn wait_for_end(mut self) -> String {
+        let status = wait_with_timeout(&mut self.child, "the attach command to end");
+        assert!(status.success(), "{status:?}: {}", self.output.text());
+        self.output.text()
+    }
+}
+
+/// `session list --json`, run over SSH.
+fn list(ssh: &Ssh) -> Vec<serde_json::Value> {
+    let output = ssh.run(&format!("{SERVER} session list --json"));
+    match serde_json::from_str(&output) {
+        Ok(serde_json::Value::Array(entries)) => entries,
+        other => panic!("session list printed {other:?}: {output}"),
+    }
 }
 
 fn wait_with_timeout(child: &mut Child, what: &str) -> std::process::ExitStatus {
@@ -229,6 +247,42 @@ fn check_session_over_ssh(distro: Distro) {
     assert_eq!(lines[0], lines[1], "state keyed by the hostname: {found}");
     assert_eq!(lines[2], format!("{session}.sock"), "{found}");
     assert_eq!(&lines[3..], ["700", "700"], "{found}");
+
+    // Name it from one login; another lists it.
+    ssh.run(&format!("{SERVER} session rename {session} 'over ssh'"));
+    let listed = list(&ssh);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["session_id"], session);
+    assert_eq!(listed[0]["name"], "over ssh");
+    assert_eq!(listed[0]["state"], "running");
+    assert_eq!(listed[0]["attachers"], 0);
+    assert_eq!(listed[0]["cwd"], format!("/home/{TEST_USER}"));
+
+    // Terminate it while it is attached and runs a background job.
+    let mut attach = ssh.attach(session);
+    attach.type_bytes(b"sleep 1000 & echo job=$!\r");
+    let job = attach.wait_for_line("the job's PID", |line| {
+        line.strip_prefix("job=")
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let job = &job["job=".len()..];
+    assert_eq!(list(&ssh)[0]["attachers"], 1);
+    ssh.run(&format!("{SERVER} session terminate {session}"));
+    let printed = attach.wait_for_end();
+    assert!(
+        printed.contains(&format!("[Session {session} was terminated]")),
+        "{printed}"
+    );
+    assert!(list(&ssh).is_empty());
+    let gone = ssh.run(&format!(
+        "kill -0 {shell} {job} 2>/dev/null || echo gone; \
+         ls ~/.local/state/neno/machines/*/sessions"
+    ));
+    assert_eq!(
+        gone.trim(),
+        "gone",
+        "the shell, its job or its state is left"
+    );
 }
 
 #[test]

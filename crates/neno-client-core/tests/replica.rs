@@ -30,6 +30,7 @@ fn fresh_attach(bytes: &[u8], method: SyncMethod) -> Vec<Body> {
         generation: 1,
         sequence: 10,
         sync: method as i32,
+        ..Attached::default()
     })];
     bodies.extend(encode_snapshot(begin, &data));
     bodies

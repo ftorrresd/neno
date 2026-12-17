@@ -12,6 +12,18 @@ mod alloc;
 mod ffi;
 mod sync;
 
+// Drawing and input for the Client (renderer and keyboard), kept in their
+// own files.
+mod ffi_key;
+mod ffi_render;
+mod key;
+mod render_state;
+mod terminal_setup;
+
+pub use key::*;
+pub use render_state::*;
+pub use terminal_setup::*;
+
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr::NonNull;

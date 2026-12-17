@@ -41,9 +41,10 @@ pub use frame::{
     frame_len, read_frame, write_frame,
 };
 pub use messages::{
-    Attach, Attached, Body, Compression, Detach, Detached, Digest, Envelope, Error, ErrorCode,
-    GetDigest, Hello, Input, Output, Resize, Resized, SessionEnded, SnapshotBegin, SnapshotChunk,
-    SnapshotEnd, SyncMethod,
+    Attach, Attached, Body, Compression, DescribeSession, Detach, Detached, Digest, Envelope,
+    Error, ErrorCode, GetDigest, Hello, Input, MAX_SESSION_NAME_LEN, Output, RenameSession, Resize,
+    Resized, SessionChanged, SessionEnded, SessionInfo, SnapshotBegin, SnapshotChunk, SnapshotEnd,
+    SyncMethod, Terminate,
 };
 pub use snapshot::{
     MAX_SNAPSHOT_LEN, SNAPSHOT_CHUNK_LEN, SnapshotError, SnapshotReceiver, encode_snapshot,
