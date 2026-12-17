@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::net::Shutdown;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use russh::client::{self, ChannelOpenHandle, Handle, Msg, Session};
@@ -343,12 +343,14 @@ pub async fn connect(
         ..Default::default()
     });
     let (asking, asking_watch) = watch::channel(false);
+    let server_id = Arc::new(OnceLock::new());
     let handler = ClientHandler {
         host: target.host_key_name().to_owned(),
         port: target.port,
         known_hosts,
         prompter: prompter.clone(),
         asking,
+        server_id: server_id.clone(),
     };
     let mut handle = tokio::select! {
         handle = client::connect_stream(config, stream, handler) => handle?,
@@ -359,6 +361,7 @@ pub async fn connect(
         target,
         prompter: &*prompter,
         timed_out: &timed_out,
+        server_id: server_id.get().map_or("", String::as_str),
     }
     .authenticate()
     .await?;
@@ -430,6 +433,9 @@ pub(super) struct ClientHandler {
     prompter: Arc<dyn Prompter>,
     /// True while the user is being asked something.
     asking: watch::Sender<bool>,
+    /// The Host's identification string (`SSH-2.0-OpenSSH_9.6p1 …`), once
+    /// the handshake is done.
+    server_id: Arc<OnceLock<String>>,
 }
 
 impl client::Handler for ClientHandler {
@@ -457,6 +463,17 @@ impl client::Handler for ClientHandler {
                 Ok(true)
             }
         }
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        _names: &russh::Names,
+        session: &mut Session,
+    ) -> Result<(), SshError> {
+        let id = String::from_utf8_lossy(session.remote_sshid()).into_owned();
+        let _ = self.server_id.set(id);
+        Ok(())
     }
 
     // The Host may not open channels towards the Client: no agent

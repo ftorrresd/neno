@@ -19,7 +19,7 @@ mod prompter;
 
 pub use auth::{AgentSocket, AuthAttempt, AuthMethod, AuthOutcome, PASSWORD_ATTEMPTS};
 pub use client::{ExecOutput, SshConnection, SshError, SshTarget, connect};
-pub use key_file::{KeyFileError, PASSPHRASE_ATTEMPTS, load_private_key};
+pub use key_file::{CertificateError, KeyFileError, PASSPHRASE_ATTEMPTS, load_private_key};
 pub use known_hosts::{
     ChangedHostKey, HostKeyCheck, KnownHostLine, KnownHosts, KnownHostsFiles, NewHostKey,
     RevokedHostKey, known_hosts_name,

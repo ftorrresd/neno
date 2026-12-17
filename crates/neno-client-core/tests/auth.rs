@@ -8,12 +8,15 @@
 //! `ssh-agent` and `ssh-add`.
 
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use neno_client_core::Secret;
 use neno_client_core::ssh::{
-    AuthMethod, BoxFuture, HostKeyDecision, KeyboardInteractiveRequest, KnownHostsFiles,
-    NewHostKey, PasswordRequest, Passwords, Prompter, SshConnection, SshTarget, connect,
+    AgentSocket, AuthMethod, BoxFuture, HostKeyDecision, KeyboardInteractiveRequest,
+    KnownHostsFiles, NewHostKey, PasswordRequest, Passwords, Prompter, SshConnection, SshTarget,
+    connect,
 };
 use neno_test_hosts::{Distro, Host, TEST_USER};
 
@@ -179,6 +182,66 @@ impl Scratch {
         let mut target = SshTarget::new("127.0.0.1", host.ssh_addr().port(), TEST_USER, files);
         target.auth = auth;
         target
+    }
+
+    /// Runs `ssh-keygen` with `args` in the scratch directory.
+    fn ssh_keygen(&self, args: &[&str]) {
+        let output = Command::new("ssh-keygen")
+            .arg("-q")
+            .args(args)
+            .current_dir(self.dir.path())
+            .output()
+            .expect("run ssh-keygen");
+        assert!(output.status.success(), "ssh-keygen {args:?}: {output:?}");
+    }
+
+    /// Makes an unencrypted key pair `name` and `name.pub`.
+    fn key(&self, name: &str, kind: &str) -> PathBuf {
+        self.ssh_keygen(&["-t", kind, "-N", "", "-C", name, "-f", name]);
+        self.path(name)
+    }
+}
+
+/// An `ssh-agent` of our own, holding the given keys (and, as `ssh-add`
+/// does, the certificates next to them).
+struct Agent {
+    child: Child,
+    socket: PathBuf,
+}
+
+impl Agent {
+    fn start(scratch: &Scratch, keys: &[&Path]) -> Agent {
+        let socket = scratch.path("agent.sock");
+        let child = Command::new("ssh-agent")
+            .arg("-D")
+            .arg("-a")
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("run ssh-agent");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(Instant::now() < deadline, "ssh-agent did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for key in keys {
+            let status = Command::new("ssh-add")
+                .arg("-q")
+                .arg(key)
+                .env("SSH_AUTH_SOCK", &socket)
+                .stderr(Stdio::null())
+                .status()
+                .expect("run ssh-add");
+            assert!(status.success(), "ssh-add {}", key.display());
+        }
+        Agent { child, socket }
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -513,4 +576,170 @@ fn keyboard_interactive_asks_every_round_on_debian_11() {
 #[test]
 fn keyboard_interactive_asks_every_round_on_centos_7() {
     keyboard_interactive_asks_every_round(Distro::CentOS7);
+}
+
+/// Where the Hosts in the certificate tests read the user CA's public key.
+const USER_CA: &str = "/etc/ssh/neno_user_ca.pub";
+
+/// Makes a user CA, and has `host` trust it for user certificates.
+fn trust_user_ca(scratch: &Scratch, host: &Host) -> PathBuf {
+    let ca = scratch.key("user_ca", "ed25519");
+    host.copy_in(&ca.with_extension("pub"), USER_CA, "root")
+        .expect("copy the CA key in");
+    ca
+}
+
+/// Signs `key.pub` with `ca` for the test account, which writes
+/// `key-cert.pub`.
+fn certify(scratch: &Scratch, ca: &Path, key: &Path) -> PathBuf {
+    let ca = ca.to_str().unwrap();
+    let public = format!("{}.pub", key.display());
+    scratch.ssh_keygen(&[
+        "-s",
+        ca,
+        "-I",
+        "neno-test",
+        "-n",
+        TEST_USER,
+        "-V",
+        "-5m:+1h",
+        &public,
+    ]);
+    PathBuf::from(format!("{}-cert.pub", key.display()))
+}
+
+/// A key the Host doesn't authorize logs in with its OpenSSH certificate:
+/// from `<key>-cert.pub` next to the key file, from a certificate file
+/// named on its own, and from an ssh-agent holding the key and its
+/// certificate.
+fn certificates_log_in(distro: Distro) {
+    let Some(host) = start(distro, &["-o", &format!("TrustedUserCAKeys={USER_CA}")]) else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let ca = trust_user_ca(&scratch, &host);
+    let key = scratch.key("id_ed25519", "ed25519");
+    let certificate = certify(&scratch, &ca, &key);
+    let elsewhere = scratch.path("certificates/mine.pub");
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    std::fs::copy(&certificate, &elsewhere).unwrap();
+    let agent_key = scratch.key("id_agent", "ed25519");
+    let agent_certificate = certify(&scratch, &ca, &agent_key);
+    let agent = Agent::start(&scratch, &[&agent_key]);
+    std::fs::remove_file(&agent_key).unwrap();
+    std::fs::remove_file(&agent_certificate).unwrap();
+
+    runtime().block_on(async {
+        let targets = [
+            vec![AuthMethod::KeyFile(key.clone())],
+            vec![AuthMethod::Certificate {
+                certificate: elsewhere.clone(),
+                key: key.clone(),
+            }],
+            vec![AuthMethod::Agent(AgentSocket::Path(agent.socket.clone()))],
+        ];
+        for auth in targets {
+            let target = scratch.target(&host, auth.clone());
+            let connection = connect(&target, Answers::with_passwords(&[]))
+                .await
+                .unwrap_or_else(|e| panic!("{auth:?}: {e}"));
+            assert_eq!(run(&connection, "id -un").await, TEST_USER);
+        }
+
+        // Without the certificate, the same key is refused.
+        std::fs::remove_file(&certificate).unwrap();
+        let target = scratch.target(&host, vec![AuthMethod::KeyFile(key.clone())]);
+        assert!(
+            connect(&target, Answers::with_passwords(&[]))
+                .await
+                .is_err()
+        );
+    });
+}
+
+#[test]
+fn certificates_log_in_on_almalinux_8() {
+    certificates_log_in(Distro::AlmaLinux8);
+}
+
+#[test]
+fn certificates_log_in_on_almalinux_9() {
+    certificates_log_in(Distro::AlmaLinux9);
+}
+
+#[test]
+fn certificates_log_in_on_ubuntu_20_04() {
+    certificates_log_in(Distro::Ubuntu2004);
+}
+
+#[test]
+fn certificates_log_in_on_ubuntu_24_04() {
+    certificates_log_in(Distro::Ubuntu2404);
+}
+
+#[test]
+fn certificates_log_in_on_debian_11() {
+    certificates_log_in(Distro::Debian11);
+}
+
+#[test]
+fn certificates_log_in_on_centos_7() {
+    certificates_log_in(Distro::CentOS7);
+}
+
+/// RSA certificates log in from a file and from the agent (signed with
+/// rsa-sha2-*, or SHA-1 for OpenSSH before 7.8), and a certificate paired
+/// with the wrong key says so.
+fn rsa_certificates_log_in(distro: Distro, through_agent: bool) {
+    let Some(host) = start(distro, &["-o", &format!("TrustedUserCAKeys={USER_CA}")]) else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let ca = trust_user_ca(&scratch, &host);
+    let key = scratch.key("id_rsa", "rsa");
+    let certificate = certify(&scratch, &ca, &key);
+    let other = scratch.key("id_other", "ed25519");
+    let agent = Agent::start(&scratch, &[&key]);
+
+    runtime().block_on(async {
+        let mut methods = vec![AuthMethod::KeyFile(key.clone())];
+        if through_agent {
+            methods.push(AuthMethod::Agent(AgentSocket::Path(agent.socket.clone())));
+        }
+        for auth in methods {
+            let target = scratch.target(&host, vec![auth.clone()]);
+            let connection = connect(&target, Answers::with_passwords(&[]))
+                .await
+                .unwrap_or_else(|e| panic!("{auth:?}: {e}"));
+            assert_eq!(run(&connection, "id -un").await, TEST_USER);
+        }
+
+        let mismatched = AuthMethod::Certificate {
+            certificate: certificate.clone(),
+            key: other.clone(),
+        };
+        let target = scratch.target(&host, vec![mismatched]);
+        let error = connect(&target, Answers::with_passwords(&[]))
+            .await
+            .expect_err("the certificate is for another key");
+        let message = error.to_string();
+        assert!(
+            message.contains("id_rsa-cert.pub certifies a different key than"),
+            "{message}"
+        );
+    });
+}
+
+#[test]
+fn rsa_certificates_log_in_on_almalinux_9() {
+    rsa_certificates_log_in(Distro::AlmaLinux9, true);
+}
+
+/// OpenSSH 7.4 takes RSA certificates only with SHA-1 signatures. A key
+/// file works; the agent is left out because an ssh-agent on a machine
+/// whose crypto policy forbids SHA-1 signatures (RHEL 9's default) refuses
+/// to make one, for `ssh` as much as for neno.
+#[test]
+fn rsa_certificates_log_in_on_centos_7() {
+    rsa_certificates_log_in(Distro::CentOS7, false);
 }

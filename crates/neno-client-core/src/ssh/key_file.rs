@@ -1,10 +1,10 @@
 //! Private key files: OpenSSH, PKCS#8, PEM (PKCS#1) and PuTTY (PPK v2 and
-//! v3), encrypted or not.
+//! v3), encrypted or not; and OpenSSH certificate files.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use russh::keys::{self, PrivateKey};
+use russh::keys::{self, Certificate, PrivateKey};
 use zeroize::Zeroizing;
 
 use super::prompter::{PassphraseRequest, Prompter};
@@ -124,4 +124,53 @@ fn looks_encrypted(text: &str) -> bool {
         return PrivateKey::from_openssh(text).is_ok_and(|key| key.is_encrypted());
     }
     false
+}
+
+/// Why an OpenSSH certificate file couldn't be used.
+#[derive(Debug, thiserror::Error)]
+pub enum CertificateError {
+    /// The file couldn't be read.
+    #[error("cannot read the certificate {}: {source}", path.display())]
+    Read {
+        /// The certificate file.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: io::Error,
+    },
+    /// The file isn't an OpenSSH certificate.
+    #[error("{} is not an OpenSSH certificate: {reason}", path.display())]
+    Invalid {
+        /// The certificate file.
+        path: PathBuf,
+        /// What the parser said.
+        reason: String,
+    },
+    /// The certificate is for another key than the one it was paired with.
+    #[error("{} certifies a different key than {}", path.display(), key.display())]
+    OtherKey {
+        /// The certificate file.
+        path: PathBuf,
+        /// The private key file.
+        key: PathBuf,
+    },
+}
+
+/// Reads an OpenSSH certificate (`id_ed25519-cert.pub`).
+pub(super) fn load_certificate(path: &Path) -> Result<Certificate, CertificateError> {
+    let text = std::fs::read_to_string(path).map_err(|source| CertificateError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    Certificate::from_openssh(text.trim()).map_err(|error| CertificateError::Invalid {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    })
+}
+
+/// Where OpenSSH looks for the certificate of a key file: `<key>-cert.pub`.
+pub(super) fn certificate_next_to(key: &Path) -> PathBuf {
+    let mut name = key.as_os_str().to_owned();
+    name.push("-cert.pub");
+    PathBuf::from(name)
 }

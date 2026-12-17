@@ -8,13 +8,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse, Prompt};
-use russh::keys::PrivateKeyWithHashAlg;
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
+use russh::keys::{Certificate, PrivateKey, PrivateKeyWithHashAlg};
 use russh::{MethodKind, MethodSet};
 
 use super::client::{ClientHandler, SshError, SshTarget};
-use super::key_file::{KeyFileError, load_private_key};
+use super::key_file::{
+    CertificateError, KeyFileError, certificate_next_to, load_certificate, load_private_key,
+};
 use super::prompter::{
     KeyboardInteractivePrompt, KeyboardInteractiveRequest, PasswordRequest, Prompter,
 };
@@ -30,11 +32,22 @@ const MAX_ROUNDS: usize = 64;
 /// One way to authenticate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthMethod {
-    /// Every key an ssh-agent holds. The agent is never forwarded.
+    /// Every key and certificate an ssh-agent holds, in the agent's order.
+    /// The agent is never forwarded.
     Agent(AgentSocket),
     /// A private key file. Its passphrase, if any, comes from the
-    /// [`Prompter`].
+    /// [`Prompter`]. If `<file>-cert.pub` holds an OpenSSH certificate for
+    /// the key, the certificate is offered first, as `ssh` does.
     KeyFile(PathBuf),
+    /// An OpenSSH user certificate and the private key file it certifies
+    /// (`CertificateFile` with an `IdentityFile`).
+    Certificate {
+        /// The certificate (`…-cert.pub`).
+        certificate: PathBuf,
+        /// The private key file. Its passphrase, if any, comes from the
+        /// [`Prompter`].
+        key: PathBuf,
+    },
     /// The account's password: the one [`SshTarget::passwords`] remembers,
     /// or else one from [`Prompter::password`].
     Password,
@@ -60,7 +73,9 @@ impl AuthMethod {
     /// The SSH method it uses.
     fn kind(&self) -> MethodKind {
         match self {
-            AuthMethod::Agent(_) | AuthMethod::KeyFile(_) => MethodKind::PublicKey,
+            AuthMethod::Agent(_) | AuthMethod::KeyFile(_) | AuthMethod::Certificate { .. } => {
+                MethodKind::PublicKey
+            }
             AuthMethod::Password => MethodKind::Password,
             AuthMethod::KeyboardInteractive => MethodKind::KeyboardInteractive,
         }
@@ -75,6 +90,12 @@ impl fmt::Display for AuthMethod {
                 write!(f, "ssh-agent at {}", path.display())
             }
             AuthMethod::KeyFile(path) => write!(f, "key {}", path.display()),
+            AuthMethod::Certificate { certificate, key } => write!(
+                f,
+                "certificate {} with key {}",
+                certificate.display(),
+                key.display()
+            ),
             AuthMethod::Password => f.write_str("password"),
             AuthMethod::KeyboardInteractive => f.write_str("keyboard-interactive"),
         }
@@ -105,6 +126,8 @@ pub enum AuthOutcome {
     Cancelled,
     /// The key file couldn't be used.
     KeyFile(KeyFileError),
+    /// The certificate file couldn't be used.
+    Certificate(CertificateError),
     /// No ssh-agent could be reached.
     AgentUnavailable(String),
     /// The ssh-agent holds no keys.
@@ -127,6 +150,7 @@ impl fmt::Display for AuthAttempt {
             ),
             AuthOutcome::Cancelled => write!(f, "{method}: no answer was given"),
             AuthOutcome::KeyFile(error) => write!(f, "{method}: {error}"),
+            AuthOutcome::Certificate(error) => write!(f, "{method}: {error}"),
             AuthOutcome::AgentUnavailable(why) => write!(f, "{method}: {why}"),
             AuthOutcome::AgentEmpty => write!(f, "{method}: holds no keys"),
         }
@@ -189,6 +213,8 @@ pub(super) struct Login<'a> {
     pub(super) target: &'a SshTarget,
     pub(super) prompter: &'a dyn Prompter,
     pub(super) timed_out: &'a dyn Fn() -> SshError,
+    /// The Host's identification string, for working around old servers.
+    pub(super) server_id: &'a str,
 }
 
 impl Login<'_> {
@@ -271,24 +297,76 @@ impl Login<'_> {
     async fn try_method(&mut self, method: &AuthMethod) -> Result<Step, SshError> {
         match method {
             AuthMethod::Agent(socket) => self.agent(socket).await,
-            AuthMethod::KeyFile(path) => match load_private_key(path, self.prompter).await {
-                Err(error) => Ok(Step::Failed(AuthOutcome::KeyFile(error), None)),
-                Ok(key) => {
-                    let hash = self.rsa_hash().await?;
-                    let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                    let user = &self.target.user;
-                    let result = within(
-                        self.target,
-                        self.timed_out,
-                        self.handle.authenticate_publickey(user, key),
-                    )
-                    .await??;
-                    Ok(Step::from_result(result))
+            AuthMethod::KeyFile(path) => {
+                let key = match load_private_key(path, self.prompter).await {
+                    Ok(key) => Arc::new(key),
+                    Err(error) => return Ok(Step::Failed(AuthOutcome::KeyFile(error), None)),
+                };
+                // Like `ssh`, skip a certificate next to the key that can't
+                // be read or is for another key.
+                let certificate = load_certificate(&certificate_next_to(path))
+                    .ok()
+                    .filter(|certificate| certifies(certificate, &key));
+                if let Some(certificate) = certificate {
+                    match self.certificate(key.clone(), certificate).await? {
+                        Step::Failed(..) => {}
+                        step => return Ok(step),
+                    }
                 }
-            },
+                let hash = self.rsa_hash().await?;
+                let key = PrivateKeyWithHashAlg::new(key, hash);
+                let user = &self.target.user;
+                let result = within(
+                    self.target,
+                    self.timed_out,
+                    self.handle.authenticate_publickey(user, key),
+                )
+                .await??;
+                Ok(Step::from_result(result))
+            }
+            AuthMethod::Certificate {
+                certificate: certificate_path,
+                key: key_path,
+            } => {
+                let certificate = match load_certificate(certificate_path) {
+                    Ok(certificate) => certificate,
+                    Err(error) => return Ok(Step::Failed(AuthOutcome::Certificate(error), None)),
+                };
+                let key = match load_private_key(key_path, self.prompter).await {
+                    Ok(key) => Arc::new(key),
+                    Err(error) => return Ok(Step::Failed(AuthOutcome::KeyFile(error), None)),
+                };
+                if !certifies(&certificate, &key) {
+                    let error = CertificateError::OtherKey {
+                        path: certificate_path.clone(),
+                        key: key_path.clone(),
+                    };
+                    return Ok(Step::Failed(AuthOutcome::Certificate(error), None));
+                }
+                self.certificate(key, certificate).await
+            }
             AuthMethod::Password => self.password().await,
             AuthMethod::KeyboardInteractive => self.keyboard_interactive().await,
         }
+    }
+
+    /// Offers an OpenSSH certificate, signing with its private key.
+    async fn certificate(
+        &mut self,
+        key: Arc<PrivateKey>,
+        certificate: Certificate,
+    ) -> Result<Step, SshError> {
+        let hash = self.certificate_rsa_hash().await?;
+        let key = PrivateKeyWithHashAlg::new(key, hash);
+        let user = &self.target.user;
+        let result = within(
+            self.target,
+            self.timed_out,
+            self.handle
+                .authenticate_openssh_cert(user, key, certificate),
+        )
+        .await??;
+        Ok(Step::from_result(result))
     }
 
     /// Tries the remembered password, then asks the user, up to
@@ -501,27 +579,38 @@ impl Login<'_> {
             Ok(identities) => identities,
             Err(error) => return Ok(unavailable(format!("cannot list its keys: {error}"))),
         };
-        let keys: Vec<_> = identities
-            .into_iter()
-            .filter_map(|identity| match identity {
-                AgentIdentity::PublicKey { key, .. } => Some(key),
-                AgentIdentity::Certificate { .. } => None,
-            })
-            .collect();
-        if keys.is_empty() {
+        if identities.is_empty() {
             return Ok(Step::Failed(AuthOutcome::AgentEmpty, None));
         }
         let user = &self.target.user;
         let mut last = None;
-        for key in keys {
-            let hash = self.rsa_hash().await?;
-            let result = within(
-                self.target,
-                self.timed_out,
-                self.handle
-                    .authenticate_publickey_with(user, key, hash, &mut agent),
-            )
-            .await?;
+        for identity in identities {
+            let result = match identity {
+                AgentIdentity::PublicKey { key, .. } => {
+                    let hash = self.rsa_hash().await?;
+                    within(
+                        self.target,
+                        self.timed_out,
+                        self.handle
+                            .authenticate_publickey_with(user, key, hash, &mut agent),
+                    )
+                    .await?
+                }
+                AgentIdentity::Certificate { certificate, .. } => {
+                    let hash = self.certificate_rsa_hash().await?;
+                    within(
+                        self.target,
+                        self.timed_out,
+                        self.handle.authenticate_certificate_with(
+                            user,
+                            certificate,
+                            hash,
+                            &mut agent,
+                        ),
+                    )
+                    .await?
+                }
+            };
             // An agent that won't sign with one key (a confirmation declined,
             // say) doesn't stop the others from being tried.
             match result.map(Step::from_result) {
@@ -538,6 +627,14 @@ impl Login<'_> {
 
     /// The hash for RSA signatures: rsa-sha2-512 or -256, or SHA-1
     /// (`ssh-rsa`) for Hosts that announce neither.
+    async fn certificate_rsa_hash(&self) -> Result<Option<russh::keys::HashAlg>, SshError> {
+        if takes_rsa_sha2_certificates(self.server_id) {
+            self.rsa_hash().await
+        } else {
+            Ok(None)
+        }
+    }
+
     async fn rsa_hash(&self) -> Result<Option<russh::keys::HashAlg>, SshError> {
         Ok(within(
             self.target,
@@ -549,6 +646,22 @@ impl Login<'_> {
     }
 }
 
+/// Whether the Host takes RSA certificates signed with SHA-2
+/// (`rsa-sha2-512-cert-v01@openssh.com`). OpenSSH before 7.8 announces
+/// rsa-sha2 for plain keys but refuses it for certificates, so `ssh`
+/// falls back to `ssh-rsa-cert-v01` there; so does neno.
+fn takes_rsa_sha2_certificates(server_id: &str) -> bool {
+    let Some((_, version)) = server_id.split_once("OpenSSH_") else {
+        return true;
+    };
+    let mut numbers = version
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let major = numbers.next().unwrap_or(0);
+    let minor = numbers.next().unwrap_or(0);
+    (major, minor) >= (7, 8)
+}
+
 /// Runs one network step within the target's connect timeout.
 async fn within<T>(
     target: &SshTarget,
@@ -558,6 +671,11 @@ async fn within<T>(
     tokio::time::timeout(target.connect_timeout, step)
         .await
         .map_err(|_| timed_out())
+}
+
+/// Whether `certificate` is for `key`.
+fn certifies(certificate: &Certificate, key: &PrivateKey) -> bool {
+    certificate.public_key() == key.public_key().key_data()
 }
 
 /// Whether a keyboard-interactive prompt asks for the account's password
