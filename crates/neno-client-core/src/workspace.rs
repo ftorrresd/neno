@@ -9,6 +9,7 @@
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use neno_commands::RecentItems;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,6 +25,9 @@ pub struct Workspace {
     /// The open Connections, one per Host (ADR 0003), in the order their
     /// windows were opened.
     pub connections: Vec<SavedConnection>,
+    /// The items most recently run from the command palette, most recent
+    /// first (at most 50).
+    pub recent: RecentItems,
 }
 
 /// One Host's window.

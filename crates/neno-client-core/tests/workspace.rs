@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use neno_client_core::workspace::{SavedConnection, SavedTab, Workspace, WorkspaceError};
+use neno_commands::ItemKey;
 
 fn state_file(dir: &Path) -> PathBuf {
     dir.join("neno/workspace.json")
@@ -28,6 +29,7 @@ fn workspace(hosts: &[(&str, &[&str])]) -> Workspace {
                 active_tab: sessions.len().saturating_sub(1),
             })
             .collect(),
+        ..Workspace::default()
     }
 }
 
@@ -171,4 +173,29 @@ fn default_path_is_in_the_xdg_state_home() {
         default_path(&[("HOME", "/home/u")]),
         "/home/u/.local/state/neno/workspace.json"
     );
+}
+
+#[test]
+fn the_palettes_recent_items_are_kept_in_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_file(dir.path());
+    let mut saved = workspace(&[("web", &["s1"])]);
+    saved.recent.record(ItemKey::command("tab.new"));
+    saved.recent.record(ItemKey::command("session.rename"));
+    saved.save(&path).unwrap();
+
+    let loaded = Workspace::load(&path).unwrap();
+    let recent: Vec<&str> = loaded.recent.iter().map(|key| key.id.as_str()).collect();
+    assert_eq!(recent, ["session.rename", "tab.new"]);
+    assert_eq!(loaded, saved);
+}
+
+#[test]
+fn a_workspace_without_recent_items_loads_with_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_file(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"format": 1, "connections": []}"#).unwrap();
+
+    assert!(Workspace::load(&path).unwrap().recent.is_empty());
 }

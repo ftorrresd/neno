@@ -12,7 +12,9 @@
 //! - `title_bar.rs`: pointer events on the title bar and banners, what the
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
+//! - `palette.rs`: the command palette.
 
+mod palette;
 mod tabs;
 mod title_bar;
 
@@ -36,10 +38,12 @@ use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
 use super::input::{Input, Sent};
 use super::look::Look;
+use super::recent::RecentList;
 use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
 use clipboard::ClipboardState;
+use palette::Palette;
 use tabs::NewTabMenu;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
@@ -102,6 +106,10 @@ pub struct Connection {
     menu: Option<NewTabMenu>,
     /// How many new-tab menus were opened (to drop a late Session list).
     menus: u64,
+    /// The open command palette.
+    palette: Option<Palette>,
+    /// The items most recently run from the palette.
+    recent: RecentList,
     /// The banners shown for failures, numbered from here.
     next_banner: u64,
     /// The pointer shape shown.
@@ -155,6 +163,8 @@ impl Connection {
             renaming: None,
             menu: None,
             menus: 0,
+            palette: None,
+            recent: RecentList::in_memory(),
             next_banner: title_bar::FIRST_FAILURE_BANNER,
             cursor: None,
             ime_field: None,
@@ -190,6 +200,13 @@ impl Connection {
             self.show_title(surface);
             self.show_config_problem(surface);
         }
+    }
+
+    /// Ranks the palette's results with `recent`, and records what the
+    /// palette runs in it (every window of the Client shares one).
+    /// Without it, the window keeps a list of its own in memory.
+    pub fn use_recent_list(&mut self, recent: RecentList) {
+        self.recent = recent;
     }
 
     /// Why the config file as saved isn't in effect, if it isn't.
@@ -301,6 +318,7 @@ impl Connection {
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
+        self.sync_palette(surface);
         self.sync_ime(surface);
         next
     }
@@ -383,6 +401,8 @@ impl Connection {
             }
         }
         let next = self.read_sessions(surface);
+        // The commands that apply may have changed.
+        self.sync_palette(surface);
         // A Tab that went may have taken its rename dialog with it.
         self.sync_ime(surface);
         next
@@ -457,6 +477,7 @@ impl Connection {
         // config file's location (31), Transfers (35), Themes (themes 06)
         // and Recipes (recipes 05 and 07).
         match id.as_str() {
+            ids::PALETTE_OPEN => self.toggle_palette(surface),
             ids::CLIPBOARD_COPY => self.copy(surface),
             ids::CLIPBOARD_PASTE => self.paste(Clipboard::Standard, surface),
             ids::TAB_NEW => self.open_new_tab(surface),
