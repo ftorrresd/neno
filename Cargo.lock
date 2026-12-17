@@ -1702,8 +1702,15 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "neno-client-core",
+ "neno-platform",
+ "neno-proto",
+ "neno-render",
+ "neno-test-hosts",
+ "neno-theme",
+ "neno-vt",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -55,6 +55,8 @@ pub struct Window {
     buffer_size: (u32, u32),
     pub(crate) focused: bool,
     pub(crate) occluded: bool,
+    /// A size the window took at once on request, for a `Resized` event.
+    pub(crate) resized: Option<(u32, u32)>,
 }
 
 impl Window {
@@ -69,6 +71,7 @@ impl Window {
             buffer_size: (0, 0),
             focused: false,
             occluded: false,
+            resized: None,
         }
     }
 
@@ -107,6 +110,19 @@ impl Window {
     /// The keyboard state (modifiers held).
     pub fn keyboard(&self) -> &Keyboard {
         &self.keyboard
+    }
+
+    /// Asks for a new surface size in physical pixels. The display server
+    /// may adjust or refuse it (a maximised or tiled window keeps its
+    /// size); a [`crate::Event::Resized`] follows with the size the window
+    /// gets.
+    pub fn request_size(&mut self, width: u32, height: u32) {
+        let size = PhysicalSize::new(width, height).into();
+        // Wayland applies it at once and reports no resize of its own; X11
+        // reports it once the server has resized the window.
+        if let Some(size) = self.winit().request_surface_size(size) {
+            self.resized = Some((size.width, size.height));
+        }
     }
 
     /// Sets the title.

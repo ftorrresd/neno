@@ -1,0 +1,160 @@
+//! What a window draws: the active Tab's replica terminal, or a notice
+//! (connecting, failures) while there is no Session to show.
+
+use neno_render::{CellSize, FontSettings, Fonts, GridSize, TerminalRenderer, UiState};
+use neno_vt::{RenderState, Terminal};
+
+use super::look::Look;
+use super::surface::Surface;
+
+/// What to draw.
+pub(crate) enum Source<'a> {
+    /// The notice.
+    Notice,
+    /// A Tab's terminal.
+    Tab(u64, &'a mut Terminal),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Nothing,
+    Notice,
+    Tab(u64),
+}
+
+/// A window's renderer and the state it draws from.
+pub(crate) struct View {
+    renderer: TerminalRenderer,
+    state: RenderState,
+    notice: Terminal,
+    notice_text: String,
+    focused: bool,
+    shown: Shown,
+    /// Where the input method composes: the cursor cell.
+    ime_cursor: Option<(u32, u32, u32, u32)>,
+}
+
+impl View {
+    pub fn new(fonts: Fonts, look: &Look, scale: f64, size: (u32, u32)) -> View {
+        let renderer = TerminalRenderer::new(fonts, &look.font, scale).unwrap_or_else(|error| {
+            eprintln!("neno: {error}; using the embedded font");
+            TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), scale)
+                .expect("the embedded font loads")
+        });
+        let grid = renderer.grid_size(size.0, size.1);
+        let mut notice = Terminal::new(grid.cols, grid.rows).expect("a terminal");
+        let _ = notice.set_default_colors(&look.default_colors());
+        View {
+            renderer,
+            state: RenderState::new().expect("a render state"),
+            notice,
+            notice_text: String::new(),
+            focused: true,
+            shown: Shown::Nothing,
+            ime_cursor: None,
+        }
+    }
+
+    /// The grid that fits a surface of `size` physical pixels.
+    pub fn grid(&self, size: (u32, u32)) -> GridSize {
+        self.renderer.grid_size(size.0, size.1)
+    }
+
+    pub fn cell_size(&self) -> CellSize {
+        self.renderer.cell_size()
+    }
+
+    pub fn set_scale(&mut self, scale: f64) {
+        self.renderer.set_scale(scale);
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    /// Draws everything again next time (the terminal shown was replaced).
+    pub fn invalidate(&mut self) {
+        self.renderer.invalidate();
+    }
+
+    /// Shows `text` while there is no Session to show; lines end in `\n`.
+    pub fn set_notice(&mut self, text: &str) {
+        self.notice_text = text.to_owned();
+        self.write_notice();
+    }
+
+    /// Fits the notice to a new grid.
+    pub fn fit_notice(&mut self, grid: GridSize) {
+        let cell = self.renderer.cell_size();
+        let _ = self
+            .notice
+            .resize_with_cell_size(grid.cols, grid.rows, cell.width, cell.height);
+        self.write_notice();
+    }
+
+    fn write_notice(&mut self) {
+        // Clear the screen and scrollback, home, cursor off.
+        let mut bytes = b"\x1b[H\x1b[2J\x1b[3J\x1b[?25l".to_vec();
+        bytes.extend(self.notice_text.replace('\n', "\r\n").into_bytes());
+        self.notice.write(&bytes);
+    }
+
+    pub fn notice_text(&self) -> String {
+        self.notice.screen_text().unwrap_or_default()
+    }
+
+    /// Draws `source` and presents what changed.
+    pub fn draw(&mut self, surface: &mut dyn Surface, source: Source<'_>) -> Result<(), String> {
+        let (shown, terminal) = match source {
+            Source::Notice => (Shown::Notice, &mut self.notice),
+            Source::Tab(id, terminal) => (Shown::Tab(id), terminal),
+        };
+        if shown != self.shown {
+            self.renderer.invalidate();
+            self.shown = shown;
+        }
+        self.state
+            .update(terminal)
+            .map_err(|error| error.to_string())?;
+        let (width, height) = surface.size();
+        let ui = UiState {
+            width,
+            height,
+            focused: self.focused,
+            // A steady cursor: blinking needs a timer (ticket 22), and an
+            // idle window must not wake.
+            cursor_blink_on: true,
+        };
+        let damage = self.renderer.render(&ui, &mut self.state);
+        surface.present(self.renderer.frame(), &damage)?;
+        let cursor = self.cursor_cell();
+        if cursor.is_some() && cursor != self.ime_cursor {
+            self.ime_cursor = cursor;
+            if let Some(cell) = cursor {
+                surface.set_ime_cursor(cell);
+            }
+        }
+        Ok(())
+    }
+
+    /// The cursor's cell in physical pixels, as last drawn.
+    fn cursor_cell(&self) -> Option<(u32, u32, u32, u32)> {
+        let position = self.state.cursor().position?;
+        let cell = self.renderer.cell_size();
+        let padding = self.renderer.padding();
+        Some((
+            padding + u32::from(position.x) * cell.width,
+            padding + u32::from(position.y) * cell.height,
+            cell.width,
+            cell.height,
+        ))
+    }
+
+    /// Where input methods compose before anything is drawn: the first
+    /// cell.
+    pub fn first_cell(&self) -> (u32, u32, u32, u32) {
+        let cell = self.renderer.cell_size();
+        let padding = self.renderer.padding();
+        (padding, padding, cell.width, cell.height)
+    }
+}
