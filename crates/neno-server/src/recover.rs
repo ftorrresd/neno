@@ -68,13 +68,23 @@ pub fn recover_session(
 /// Terminating an Interrupted Session takes it too, so its state is never
 /// deleted under a worker that is starting.
 pub fn lock(dir: &Path) -> io::Result<File> {
+    lock_file(
+        &dir.join(LOCK_FILE),
+        "another Recovery of this Session did not finish",
+    )
+}
+
+/// Takes an exclusive `flock` on `path` (created 0600 if missing), waiting
+/// up to [`LOCK_WAIT`]; `busy` says why it timed out. Dropping the file
+/// releases it.
+pub fn lock_file(path: &Path, busy: &str) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .open(dir.join(LOCK_FILE))?;
+        .open(path)?;
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
@@ -83,10 +93,7 @@ pub fn lock(dir: &Path) -> io::Result<File> {
                 thread::sleep(Duration::from_millis(50));
             }
             Err(rustix::io::Errno::WOULDBLOCK) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "another Recovery of this Session did not finish",
-                ));
+                return Err(io::Error::new(io::ErrorKind::TimedOut, busy.to_owned()));
             }
             Err(error) => return Err(error.into()),
         }

@@ -50,7 +50,8 @@ use std::time::Duration;
 
 use neno_proto::{
     Body, CreateSession, Diagnose, Envelope, GetStorage, Hello, ListSessions, MoveSession,
-    PROTOCOL_REVISION, Ping, RemoveUnusedReleases, RenameSession, Terminate, capability,
+    OpenRecipeSession, PROTOCOL_REVISION, Ping, RemoveUnusedReleases, RenameSession, Terminate,
+    capability,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -168,6 +169,9 @@ pub struct SessionSummary {
     /// The Alerts it raised while nothing was attached, oldest first. The
     /// next attach gets them as [`SessionEvent::Alert`]s.
     pub alerts: Vec<Alert>,
+    /// When something last attached to it, in seconds since the Unix
+    /// epoch; `None` if nothing ever did.
+    pub attached_at: Option<u64>,
 }
 
 /// What Interrupted a Session: how its worker stopped.
@@ -222,6 +226,7 @@ impl From<neno_proto::SessionSummary> for SessionSummary {
             created_at: summary.created_at,
             recipe: summary.recipe,
             alerts: summary.alerts,
+            attached_at: summary.attached_at,
         }
     }
 }
@@ -263,6 +268,16 @@ impl Default for NewSession {
             recipe: None,
         }
     }
+}
+
+/// The Session of a Recipe's Tab: see [`Bridge::open_recipe_session`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeSession {
+    /// The Session: running, or Interrupted (attaching Recovers it).
+    pub session: SessionSummary,
+    /// Whether it was created now, so that the Host types its commands;
+    /// `false` when it was there already, and nothing runs in it.
+    pub created: bool,
 }
 
 /// A request for the control channel's task, and where its reply goes.
@@ -488,26 +503,37 @@ impl Bridge {
     /// `InvalidArgument` for a blank command or one with a control
     /// character, or invalid Recipe or Tab names.
     pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, BridgeError> {
-        let recipe = new.recipe.clone().unwrap_or_default();
-        let body = Body::CreateSession(CreateSession {
-            cols: new.cols.into(),
-            rows: new.rows.into(),
-            name: new.name.clone().unwrap_or_default(),
-            directory: new
-                .directory
-                .as_ref()
-                .map(|directory| directory.as_os_str().as_bytes().to_vec())
-                .unwrap_or_default(),
-            commands: new.commands.clone(),
-            recipe: recipe.recipe,
-            tab: recipe.tab,
-        });
+        let body = Body::CreateSession(create_message(new));
         match self.request("a new Session", body).await? {
             Body::SessionCreated(created) => created
                 .session
                 .map(Into::into)
                 .ok_or_else(|| BridgeError::Protocol("SessionCreated without a Session".into())),
             other => Err(unexpected("SessionCreated", &other)),
+        }
+    }
+
+    /// The Session of the Recipe Tab `new.recipe` names (ADR 0017): the one
+    /// on the Host that records that Recipe and Tab (the most recently
+    /// attached, if there are several), else a Session created as `new`
+    /// says. The Host decides under a lock for that Recipe and Tab, so two
+    /// Clients asking at once get one Session. Refused with
+    /// `InvalidArgument` without `new.recipe`.
+    pub async fn open_recipe_session(
+        &self,
+        new: &NewSession,
+    ) -> Result<RecipeSession, BridgeError> {
+        let body = Body::OpenRecipeSession(OpenRecipeSession {
+            create: Some(create_message(new)),
+        });
+        match self.request("a Recipe's Session", body).await? {
+            Body::RecipeSessionOpened(opened) => Ok(RecipeSession {
+                session: opened.session.map(Into::into).ok_or_else(|| {
+                    BridgeError::Protocol("RecipeSessionOpened without a Session".into())
+                })?,
+                created: opened.created,
+            }),
+            other => Err(unexpected("RecipeSessionOpened", &other)),
         }
     }
 
@@ -740,4 +766,22 @@ async fn serve_control(
         }
     };
     let _ = ended.send(Some(reason));
+}
+
+/// What a bridge is asked to create.
+fn create_message(new: &NewSession) -> CreateSession {
+    let recipe = new.recipe.clone().unwrap_or_default();
+    CreateSession {
+        cols: new.cols.into(),
+        rows: new.rows.into(),
+        name: new.name.clone().unwrap_or_default(),
+        directory: new
+            .directory
+            .as_ref()
+            .map(|directory| directory.as_os_str().as_bytes().to_vec())
+            .unwrap_or_default(),
+        commands: new.commands.clone(),
+        recipe: recipe.recipe,
+        tab: recipe.tab,
+    }
 }

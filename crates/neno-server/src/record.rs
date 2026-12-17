@@ -163,6 +163,11 @@ pub struct SessionRecord {
     /// a worker runs and after one dies without a word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<StopRecord>,
+    /// When something last attached to the Session, in seconds since the
+    /// Unix epoch. Opening a Recipe uses it to pick among Sessions of the
+    /// same Tab. Absent until something attaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_at: Option<u64>,
 }
 
 /// The Recipe and Tab that created a Session, in `session.json`.
@@ -255,6 +260,14 @@ impl SessionRecord {
         json.push(b'\n');
         write_atomically(session_dir, RECORD_FILE, &json)
     }
+}
+
+/// The time now, in seconds since the Unix epoch, as records keep it.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// Replaces `dir/name` with `bytes`: write a 0600 temporary file, fsync it,
