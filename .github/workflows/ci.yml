@@ -80,3 +80,23 @@ jobs:
           name: neno-server
           path: server
       - run: cargo xtask ci compat --server-bin server/neno-server --distro ${{ matrix.distro }}
+
+  # A release (spec: "Release artifacts"), built in the AlmaLinux 9 builder
+  # image with the pinned toolchains, checked (SHA256SUMS, the manifest, the
+  # embedded neno-server's hash, release IDs, licence notices, the ELF
+  # audits) and smoke-run under Xvfb and headless Weston with every library
+  # it loads traced (target/package/<id>.smoke/dlopen.txt).
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release
+          path: |
+            target/package/*/
+            target/package/*.smoke/
+          if-no-files-found: ignore

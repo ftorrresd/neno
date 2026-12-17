@@ -19,6 +19,8 @@
 //! - [`releases`]: a Host's `neno-server` Releases side by side (ADR 0009):
 //!   Update decisions, and each Session served by its own Release's bridge.
 //!   What the GUI drives for a Host's Sessions.
+//! - [`recipes`]: opening a Recipe (ADR 0017): its Tabs grouped by Host,
+//!   each Tab's Session reused, Recovered or created, without duplicates.
 //! - [`replica`]: the Client's copy of an attached Session's terminal, kept
 //!   in step with the worker's events and catch-ups.
 //! - [`transfer`]: Transfers and Drops: files between the Client's computer
@@ -31,6 +33,7 @@ pub mod config;
 pub mod connection;
 pub mod diagnostics;
 pub mod install;
+pub mod recipes;
 pub mod releases;
 pub mod replica;
 mod secret;

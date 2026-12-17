@@ -121,6 +121,8 @@ pub struct SessionSummary {
     pub recipe: Option<RecipeRecord>,
     /// The Alerts its worker remembers (raised while nothing was attached).
     pub alerts: Vec<Alert>,
+    /// When something last attached to it, if anything did.
+    pub attached_at: Option<u64>,
 }
 
 /// Every Session on this machine, oldest first.
@@ -183,6 +185,7 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
         interruption: Some(interruption),
         recipe: record.recipe,
         alerts: Vec::new(),
+        attached_at: record.attached_at,
     };
     if !record.worker.is_running() {
         return Some(summary);

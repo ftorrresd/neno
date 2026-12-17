@@ -1105,6 +1105,7 @@ name = "neno-client-core"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "miniz_oxide",
  "neno-commands",
  "neno-proto",
  "neno-theme",

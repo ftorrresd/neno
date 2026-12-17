@@ -457,6 +457,7 @@ impl Worker {
                 snapshot_interval_ms: args.saving.snapshot_interval.as_millis() as u64,
             }),
             stopped: None,
+            attached_at: None,
         };
         let record = match recovery {
             None => current,

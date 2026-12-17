@@ -9,6 +9,7 @@ mod export;
 mod identity;
 mod in_session;
 mod layout;
+mod licenses;
 mod moving;
 mod query_filter;
 mod recipe;
@@ -64,6 +65,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print the licence notices of neno-server and of the third-party
+    /// code in it.
+    Licenses,
     /// Create, list, name, attach and terminate Sessions.
     Session {
         #[command(subcommand)]
@@ -245,6 +249,12 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Version { sha256 } => version(sha256),
         Command::Doctor { json } => doctor::run(json),
+        Command::Licenses => {
+            use std::io::Write;
+            // Ignore a closed stdout (`neno-server licenses | head`).
+            let _ = std::io::stdout().write_all(licenses::notices().as_bytes());
+            ExitCode::SUCCESS
+        }
         Command::Session { command } => match command {
             SessionCommand::Create {
                 cols,
