@@ -14,6 +14,8 @@ use crate::{Error, Mods, Terminal, check};
 const DATA_MOUSE_TRACKING: term_ffi::GhosttyTerminalData = 11;
 /// `GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE`.
 const DATA_MOUSE_SHIFT_CAPTURE: term_ffi::GhosttyTerminalData = 43;
+/// `GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE`.
+const DATA_VIEWPORT_ACTIVE: term_ffi::GhosttyTerminalData = 32;
 
 /// What the mouse did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -265,6 +267,45 @@ impl Drop for MouseEncoder {
 }
 
 impl Terminal {
+    /// Scrolls the viewport `lines` rows back through the scrollback
+    /// (negative) or forward towards the live screen (positive), as far as
+    /// there is to go.
+    pub fn scroll_viewport(&mut self, lines: isize) {
+        let behavior = ffi::GhosttyTerminalScrollViewport {
+            tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
+            value: ffi::GhosttyTerminalScrollViewportValue {
+                delta: lines,
+                _rest: 0,
+            },
+        };
+        // SAFETY: the handle is live; the value is passed by copy.
+        unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw.as_ptr(), behavior) };
+    }
+
+    /// Scrolls the viewport down to the live screen.
+    pub fn scroll_viewport_to_bottom(&mut self) {
+        let behavior = ffi::GhosttyTerminalScrollViewport {
+            tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
+            value: ffi::GhosttyTerminalScrollViewportValue { delta: 0, _rest: 0 },
+        };
+        // SAFETY: the handle is live; the value is passed by copy.
+        unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw.as_ptr(), behavior) };
+    }
+
+    /// Whether the viewport shows the live screen (it isn't scrolled back).
+    pub fn viewport_at_bottom(&self) -> bool {
+        let mut at_bottom = true;
+        // SAFETY: the handle is live and VIEWPORT_ACTIVE writes a `bool`.
+        let result = unsafe {
+            term_ffi::ghostty_terminal_get(
+                self.raw.as_ptr(),
+                DATA_VIEWPORT_ACTIVE,
+                (&raw mut at_bottom).cast(),
+            )
+        };
+        result != term_ffi::GHOSTTY_SUCCESS || at_bottom
+    }
+
     /// Whether the program turned on any mouse tracking mode (X10, normal,
     /// button-event or any-event): then mouse events are reported to it
     /// instead of selecting text.

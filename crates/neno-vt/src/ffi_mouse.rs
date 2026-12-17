@@ -104,3 +104,34 @@ unsafe extern "C" {
         position: GhosttyMousePosition,
     ) -> GhosttyResult;
 }
+
+/// `GhosttyTerminalScrollViewportTag`.
+pub type GhosttyTerminalScrollViewportTag = c_int;
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM: GhosttyTerminalScrollViewportTag = 1;
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA: GhosttyTerminalScrollViewportTag = 2;
+
+/// `GhosttyTerminalScrollViewportValue`: a 16-byte union (its largest
+/// member is `uint64_t _padding[2]`) of which only `intptr_t delta`, at
+/// offset 0, is used here.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GhosttyTerminalScrollViewportValue {
+    pub delta: isize,
+    pub _rest: u64,
+}
+
+const _: () = assert!(size_of::<GhosttyTerminalScrollViewport>() == 24);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GhosttyTerminalScrollViewport {
+    pub tag: GhosttyTerminalScrollViewportTag,
+    pub value: GhosttyTerminalScrollViewportValue,
+}
+
+unsafe extern "C" {
+    pub fn ghostty_terminal_scroll_viewport(
+        terminal: GhosttyTerminal,
+        behavior: GhosttyTerminalScrollViewport,
+    ) -> GhosttyResult;
+}
