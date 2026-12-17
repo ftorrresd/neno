@@ -12,12 +12,12 @@ use std::time::Duration;
 use russh::client::{self, AuthResult, ChannelOpenHandle, Handle, Msg, Session};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
-use russh::keys::{Algorithm, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{Algorithm, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect, SshId};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-use super::key_file::{KeyFileError, load_private_key};
+use super::key_file::{KeyFileError, load_private_key, public_key_of};
 use super::known_hosts::{
     ChangedHostKey, HostKeyCheck, KnownHosts, KnownHostsFiles, NewHostKey, RevokedHostKey,
 };
@@ -91,8 +91,19 @@ impl SshTarget {
 /// One way to authenticate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthMethod {
-    /// Every key an ssh-agent holds. The agent is never forwarded.
+    /// Every key an ssh-agent holds, except keys already offered by an
+    /// earlier method. The agent is never forwarded.
     Agent(AgentSocket),
+    /// The keys an ssh-agent holds for these key files, matched by public
+    /// key: from the file itself if it is a public key, `<file>.pub`, or
+    /// the private key file. This is how `IdentityFile` uses the agent: no
+    /// passphrase is asked, and only the public key needs to be on disk.
+    AgentKeys {
+        /// The agent.
+        socket: AgentSocket,
+        /// The key files whose keys to use.
+        key_files: Vec<PathBuf>,
+    },
     /// A private key file. Its passphrase, if any, comes from the
     /// [`Prompter`].
     KeyFile(PathBuf),
@@ -113,6 +124,18 @@ impl fmt::Display for AuthMethod {
             AuthMethod::Agent(AgentSocket::Env) => f.write_str("ssh-agent (SSH_AUTH_SOCK)"),
             AuthMethod::Agent(AgentSocket::Path(path)) => {
                 write!(f, "ssh-agent at {}", path.display())
+            }
+            AuthMethod::AgentKeys { socket, key_files } => {
+                let files: Vec<String> = key_files
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                write!(
+                    f,
+                    "{} for {}",
+                    AuthMethod::Agent(socket.clone()),
+                    files.join(", ")
+                )
             }
             AuthMethod::KeyFile(path) => write!(f, "key {}", path.display()),
         }
@@ -137,7 +160,8 @@ pub enum AuthOutcome {
     KeyFile(KeyFileError),
     /// No ssh-agent could be reached.
     AgentUnavailable(String),
-    /// The ssh-agent holds no keys.
+    /// The ssh-agent holds no keys (for [`AuthMethod::AgentKeys`]: none of
+    /// those key files' keys).
     AgentEmpty,
 }
 
@@ -147,7 +171,12 @@ impl fmt::Display for AuthAttempt {
             AuthOutcome::Refused => write!(f, "{}: refused by the Host", self.method),
             AuthOutcome::KeyFile(error) => write!(f, "{}: {error}", self.method),
             AuthOutcome::AgentUnavailable(why) => write!(f, "{}: {why}", self.method),
-            AuthOutcome::AgentEmpty => write!(f, "{}: holds no keys", self.method),
+            AuthOutcome::AgentEmpty => match self.method {
+                AuthMethod::AgentKeys { .. } => {
+                    write!(f, "{}: holds none of their keys", self.method)
+                }
+                _ => write!(f, "{}: holds no keys", self.method),
+            },
         }
     }
 }
@@ -452,12 +481,38 @@ async fn authenticate(
     timed_out: &dyn Fn() -> SshError,
 ) -> Result<(), SshError> {
     let mut attempts = Vec::new();
+    // Like ssh, never offer a key twice: a key the agent offered isn't
+    // loaded from its file again (which could ask for its passphrase).
+    let mut offered: Vec<PublicKey> = Vec::new();
     for method in &target.auth {
         let outcome = match method {
-            AuthMethod::Agent(socket) => agent_login(handle, target, socket, timed_out).await?,
+            AuthMethod::Agent(socket) => {
+                agent_login(handle, target, socket, None, &mut offered, timed_out).await?
+            }
+            AuthMethod::AgentKeys { socket, key_files } => {
+                let wanted: Vec<PublicKey> = key_files
+                    .iter()
+                    .filter_map(|path| public_key_of(path))
+                    .collect();
+                agent_login(
+                    handle,
+                    target,
+                    socket,
+                    Some(&wanted),
+                    &mut offered,
+                    timed_out,
+                )
+                .await?
+            }
+            AuthMethod::KeyFile(path)
+                if public_key_of(path).is_some_and(|key| holds(&offered, &key)) =>
+            {
+                continue;
+            }
             AuthMethod::KeyFile(path) => match load_private_key(path, prompter).await {
                 Err(error) => Some(AuthOutcome::KeyFile(error)),
                 Ok(key) => {
+                    offered.push(key.public_key().clone());
                     let hash = within(target, timed_out, handle.best_supported_rsa_hash())
                         .await??
                         .flatten();
@@ -487,11 +542,20 @@ async fn authenticate(
     })
 }
 
-/// Tries every key the agent holds. `None` means logged in.
+/// Whether `keys` holds `key`.
+fn holds(keys: &[PublicKey], key: &PublicKey) -> bool {
+    keys.iter().any(|held| held.key_data() == key.key_data())
+}
+
+/// Tries the keys the agent holds, or only those of them that are
+/// `wanted`, skipping keys already `offered` (and adding the ones it
+/// offers). `None` means logged in.
 async fn agent_login(
     handle: &mut Handle<ClientHandler>,
     target: &SshTarget,
     socket: &AgentSocket,
+    wanted: Option<&[PublicKey]>,
+    offered: &mut Vec<PublicKey>,
     timed_out: &dyn Fn() -> SshError,
 ) -> Result<Option<AuthOutcome>, SshError> {
     let path = match socket {
@@ -535,10 +599,18 @@ async fn agent_login(
             AgentIdentity::Certificate { .. } => None,
         })
         .collect();
+    let keys: Vec<PublicKey> = keys
+        .into_iter()
+        .filter(|key| wanted.is_none_or(|wanted| holds(wanted, key)))
+        .collect();
     if keys.is_empty() {
         return Ok(Some(AuthOutcome::AgentEmpty));
     }
     for key in keys {
+        if holds(offered, &key) {
+            continue;
+        }
+        offered.push(key.clone());
         let hash = within(target, timed_out, handle.best_supported_rsa_hash())
             .await??
             .flatten();

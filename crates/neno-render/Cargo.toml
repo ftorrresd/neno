@@ -1,0 +1,18 @@
+[package]
+name = "neno-render"
+description = "The Client's CPU renderer: draws frames from UI state and a libghostty-vt render state into a pixel buffer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Shaping (harfrust) and rasterising (swash). The `fontconfig` feature is
+# fontdb's pure-Rust reader of fonts.conf; it doesn't link libfontconfig.
+cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
+neno-vt = { path = "../neno-vt" }
+png = "0.18.1"
+
+[lints]
+workspace = true
