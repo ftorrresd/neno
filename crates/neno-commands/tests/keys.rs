@@ -109,3 +109,13 @@ fn a_space_character_event_matches_the_space_key() {
     let event = KeyEvent::new(Modifiers::CTRL | Modifiers::SHIFT, Key::Char(' '));
     assert!(combo("Ctrl+Shift+Space").matches(&event));
 }
+
+#[test]
+fn spaces_around_plus_signs_are_allowed() {
+    assert_eq!(combo("Ctrl + Shift + P"), combo("Ctrl+Shift+P"));
+    assert_eq!(combo(" Ctrl +Plus "), combo("Ctrl+Plus"));
+    assert_eq!(
+        "Ctrl + K Ctrl + S".parse::<KeyCombo>(),
+        Err(KeyParseError::Chord)
+    );
+}

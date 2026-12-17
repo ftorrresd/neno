@@ -340,18 +340,36 @@ fn key_from_part(part: &str) -> Option<Key> {
     NamedKey::from_name(part).map(Key::Named)
 }
 
+/// `Ctrl + Shift + P` → `Ctrl+Shift+P`. Other spaces stay, so a chord such as
+/// `Ctrl+K Ctrl+S` is still recognised.
+fn without_spaces_around_plus(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_whitespace() {
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
+            if out.ends_with('+') || next == Some(&'+') {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 impl FromStr for KeyCombo {
     type Err = KeyParseError;
 
     /// Parses strings such as `Ctrl+Shift+P`, `ctrl+pageup`, `Alt+F4` or
-    /// `Ctrl+Plus`. Names are case-insensitive. A final `+` is the plus key
-    /// (`Ctrl++`).
+    /// `Ctrl+Plus`. Names are case-insensitive, and spaces around `+` are
+    /// allowed. A final `+` is the plus key (`Ctrl++`).
     fn from_str(s: &str) -> Result<KeyCombo, KeyParseError> {
-        let s = s.trim();
+        let tight = without_spaces_around_plus(s.trim());
+        let s = tight.as_str();
         if s.is_empty() {
             return Err(KeyParseError::Empty);
         }
-        if s.split_whitespace().nth(1).is_some() {
+        if s.contains(char::is_whitespace) {
             return Err(KeyParseError::Chord);
         }
         // A trailing "++" or a lone "+" means the plus key.
