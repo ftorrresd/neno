@@ -1,17 +1,16 @@
 //! Recovering an Interrupted Session: its shell is gone but its saved state
 //! is there, and something attaches to it.
 //!
-//! Recovery only ever happens when a Client attaches, so the bridge does it
-//! (ADR 0001), under a per-Session lock: of several bridges attaching at
-//! once, one starts a fresh worker and the others find it running when
-//! they get the lock. The fresh worker keeps the Session's ID, name,
-//! creation time and directory, starts the next generation, and starts the
-//! login shell in the last working directory the Session recorded (the home
-//! directory if that is gone). See [`crate::worker`]'s `--recover`.
-//!
-//! The fresh worker starts with an empty screen. Bringing back the screen,
-//! scrollback and history from the saved state ([`crate::saved`]), and the
-//! banner, is ticket 09's.
+//! Recovery only ever happens when something attaches (the bridge, or the
+//! debug `session attach`), never on its own (ADR 0001), under a
+//! per-Session lock: of several attaching at once, one starts a fresh
+//! worker and the others find it running when they get the lock. `session
+//! terminate` takes the same lock before it deletes an Interrupted
+//! Session. The fresh worker keeps the Session's ID, name, creation time,
+//! directory, limits and presentation facts, starts the next generation,
+//! and brings back the saved screen and scrollback under a banner, the
+//! Session's command history, and the last working directory (the home
+//! directory if that is gone). See the worker's `recovery` module.
 
 use std::fs::{File, OpenOptions};
 use std::io;

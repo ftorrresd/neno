@@ -24,9 +24,10 @@ builtin unset ENV
 #
 # At the first prompt, after bash loaded $HISTFILE, the hook reads back the
 # Session's own history if it has any (the Session was Recovered), so its
-# commands come last, after any other Session's. Bash 4.2 to 5.2 count
-# lines read with `history -r` as written, so they are never appended
-# again.
+# commands come last, after any other Session's. `history -a` appends as
+# many entries as commands were entered since the last one, and none were
+# before the first prompt, so the lines read back are never appended again
+# (checked on bash 4.2 to 5.2).
 __neno_prompt() {
     builtin local __neno_status=$?
     if [[ -n ${__neno_restore-} ]]; then
