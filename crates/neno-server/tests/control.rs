@@ -18,8 +18,8 @@ use common::tty::Terminal;
 use common::{Sandbox, wait_for};
 use neno_proto::control::Control;
 use neno_proto::{
-    Appearance, Attach, Body, ControlChanged, Envelope, ErrorCode, Hello, Input, PROTOCOL_REVISION,
-    PresentationFacts, Resized, TakeControl, read_frame, write_frame,
+    Appearance, Attach, Attached, Body, ControlChanged, Envelope, ErrorCode, Hello, Input,
+    PROTOCOL_REVISION, PresentationFacts, Resized, TakeControl, read_frame, write_frame,
 };
 
 /// The key that takes Control back in a read-only debug attach: Ctrl+].
@@ -157,17 +157,41 @@ impl Client {
     }
 
     fn attach_again(&mut self, session: &str, name: &str, cols: u32, rows: u32) {
+        let client_id = self.control.client_id();
         let request = self.request(Body::Attach(Attach {
             session_id: session.to_owned(),
             cols,
             rows,
             client_name: name.to_owned(),
+            client_id,
             ..Attach::default()
         }));
         match self.reply(request).body {
             Some(Body::Attached(attached)) => {
                 assert_ne!(attached.control_token, 0, "the attach took Control");
                 self.control.attached(&attached);
+            }
+            other => panic!("expected Attached, got {other:?}"),
+        }
+    }
+
+    /// Attaches again by itself after a dropped link, as the Client
+    /// `client_id`, and returns the worker's `Attached`.
+    fn resume(&mut self, session: &str, name: &str, cols: u32, rows: u32) -> Attached {
+        let client_id = self.control.client_id();
+        let request = self.request(Body::Attach(Attach {
+            session_id: session.to_owned(),
+            cols,
+            rows,
+            client_name: name.to_owned(),
+            client_id,
+            resume: true,
+            ..Attach::default()
+        }));
+        match self.reply(request).body {
+            Some(Body::Attached(attached)) => {
+                self.control.attached(&attached);
+                attached
             }
             other => panic!("expected Attached, got {other:?}"),
         }
@@ -435,6 +459,69 @@ fn input_whose_delivery_was_uncertain_is_not_applied_again_over_a_new_connection
     client.type_text("after\n");
 
     client.wait_for_line("before-uncertain-after");
+}
+
+/// A read-only Client whose link dropped attaches again by itself: it stays
+/// read-only, the Client in Control keeps it and hears nothing, and the
+/// Session keeps the holder's size.
+#[test]
+fn a_resumed_attach_leaves_control_with_the_other_client() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut laptop = Client::attach(&sandbox, &session, 1, "laptop", 80, 24);
+    let desktop = Client::attach(&sandbox, &session, 2, "desktop", 100, 30);
+    laptop.wait_for_control_change(1);
+    let control = laptop.drop_connection();
+
+    let mut laptop = Client::connect(&sandbox, &session, control);
+    let attached = laptop.resume(&session, "laptop", 120, 40);
+
+    assert_eq!(attached.control_token, 0, "{attached:?}");
+    assert_eq!(attached.holder, "desktop");
+    assert_eq!((attached.cols, attached.rows), (100, 30));
+    assert!(!laptop.control.in_control());
+    assert_eq!(laptop.control.holder(), "desktop");
+    laptop.type_text("echo from-laptop\n");
+    assert_eq!(laptop.wait_for_refusals(1), [ErrorCode::NotInControl]);
+    thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        desktop.control_changes().is_empty(),
+        "{:?}",
+        desktop.received()
+    );
+    assert!(desktop.resizes().iter().all(|&size| size == (100, 30)));
+}
+
+/// A Client that held Control attaches again by itself while the worker
+/// still has its dead connection: it takes Control back from that
+/// connection, at its own size.
+#[test]
+fn a_resumed_attach_takes_control_back_from_the_clients_own_dead_connection() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut dead = Client::attach(&sandbox, &session, 3, "laptop", 80, 24);
+    // The old connection stays open, as one whose link went silent does.
+    let mut laptop = Client::connect(&sandbox, &session, Control::new(3));
+    let attached = laptop.resume(&session, "laptop", 90, 20);
+
+    assert_ne!(attached.control_token, 0, "{attached:?}");
+    assert_eq!((attached.cols, attached.rows), (90, 20));
+    assert!(!dead.wait_for_control_change(1).in_control);
+    laptop.type_text("echo back-$((2+3))\n");
+    laptop.wait_for_line("back-5");
+}
+
+/// A resumed attach with nobody else attached takes Control and sets the
+/// Session's size, like any attach.
+#[test]
+fn a_resumed_attach_takes_control_when_nobody_holds_it() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut laptop = Client::connect(&sandbox, &session, Control::new(4));
+    let attached = laptop.resume(&session, "laptop", 70, 22);
+
+    assert_ne!(attached.control_token, 0, "{attached:?}");
+    assert_eq!((attached.cols, attached.rows), (70, 22));
 }
 
 #[test]
