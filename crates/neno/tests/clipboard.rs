@@ -41,7 +41,11 @@ fn cell(col: u32, row: u32, right: bool) -> (f64, f64) {
 }
 
 fn pointer(window: &mut Window, event: PointerEvent, mods: Mods) {
-    window.event(Event::Pointer { event, mods });
+    window.event(Event::Pointer {
+        event,
+        mods,
+        scroll: None,
+    });
 }
 
 fn press(window: &mut Window, (x, y): (f64, f64), button: PointerButton, ms: u64, mods: Mods) {

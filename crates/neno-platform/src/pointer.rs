@@ -2,8 +2,8 @@
 //! [`PointerEvent`]s, in physical pixels from the window's top-left
 //! corner, with the modifiers held.
 //!
-//! The minimum ticket 24 (selection) needs; ticket 23 (mouse reporting)
-//! builds on it.
+//! Selection and the widget kit use them as they are; mouse reports to
+//! programs (ticket 23) also take the wheel's own [`ScrollDelta`].
 
 use std::time::Instant;
 
@@ -23,6 +23,11 @@ pub(crate) fn translate(
 ) -> Option<PointerEvent> {
     Some(match event {
         WindowEvent::PointerMoved {
+            position,
+            primary: true,
+            ..
+        }
+        | WindowEvent::PointerEntered {
             position,
             primary: true,
             ..
@@ -70,6 +75,42 @@ pub(crate) fn translate(
                 lines,
             }
         }
+        _ => return None,
+    })
+}
+
+/// How far a wheel or touchpad scrolled, as the device said it. Positive
+/// `y` scrolls up (towards the top of the content), positive `x` left, as
+/// winit reports it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollDelta {
+    /// Wheel notches (lines).
+    Lines {
+        /// Sideways.
+        x: f64,
+        /// Up and down.
+        y: f64,
+    },
+    /// Pixels (touchpads).
+    Pixels {
+        /// Sideways.
+        x: f64,
+        /// Up and down.
+        y: f64,
+    },
+}
+
+/// The delta of a wheel event, as the device said it.
+pub(crate) fn scroll_delta(event: &WindowEvent) -> Option<ScrollDelta> {
+    let WindowEvent::MouseWheel { delta, .. } = event else {
+        return None;
+    };
+    Some(match *delta {
+        MouseScrollDelta::LineDelta(x, y) => ScrollDelta::Lines {
+            x: f64::from(x),
+            y: f64::from(y),
+        },
+        MouseScrollDelta::PixelDelta(p) => ScrollDelta::Pixels { x: p.x, y: p.y },
         _ => return None,
     })
 }
