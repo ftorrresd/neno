@@ -451,3 +451,340 @@ async fn until_screen(session: &mut AttachedSession, what: &str, check: impl Fn(
         screen(session)
     );
 }
+
+#[tokio::test]
+async fn the_new_shell_starts_where_the_old_one_was_as_the_user_named_it() {
+    let sandbox = Sandbox::booted();
+    let real = sandbox.root.join("real dir");
+    std::fs::create_dir_all(real.join("inner")).unwrap();
+    std::os::unix::fs::symlink(&real, sandbox.home.join("link")).unwrap();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(
+        &mut session,
+        "cd ~/link/inner && echo moved-$((3+3))",
+        "moved-6",
+    )
+    .await;
+    settle(&mut session).await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(100, 30)).await.unwrap();
+    let named = sandbox.home.join("link/inner");
+    wait_for_text(
+        &mut recovered,
+        &format!("Recovered with a new shell in {}.", named.display()),
+    )
+    .await;
+    assert_eq!(
+        ask(&mut recovered, "pwd", "$PWD").await,
+        named.display().to_string()
+    );
+    assert_eq!(
+        ask(&mut recovered, "real", "$(pwd -P)").await,
+        real.join("inner").display().to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_working_directory_that_is_gone_falls_back_to_home_with_a_warning() {
+    let sandbox = Sandbox::booted();
+    let project = sandbox.home.join("project");
+    std::fs::create_dir_all(project.join("build")).unwrap();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let mut session = bridge.attach(&id, sized(200, 30)).await.unwrap();
+    run(
+        &mut session,
+        "cd ~/project/build && echo in-$((1+1))",
+        "in-2",
+    )
+    .await;
+    settle(&mut session).await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    std::fs::remove_dir_all(&project).unwrap();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(200, 30)).await.unwrap();
+    wait_for_text(
+        &mut recovered,
+        &format!(
+            "Warning: {} is gone, so the shell started in your home directory.",
+            project.join("build").display()
+        ),
+    )
+    .await;
+    assert_eq!(
+        ask(&mut recovered, "pwd", "$PWD").await,
+        sandbox.home.display().to_string()
+    );
+    let listed = bridge.list_sessions().await.unwrap();
+    assert_eq!(listed[0].cwd.as_deref(), Some(sandbox.home.as_path()));
+}
+
+#[tokio::test]
+async fn a_damaged_snapshot_falls_back_to_the_metadata_and_history_that_survived() {
+    let sandbox = Sandbox::booted();
+    let work = sandbox.home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let id = sandbox.create_session_with(|command| {
+        command.args(["--name=notes", "--snapshot-interval-ms=50"]);
+    });
+    let bridge = connect(&sandbox, "desk").await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(&mut session, "cd ~/work && echo saved-$((4+5))", "saved-9").await;
+    settle(&mut session).await;
+    bridge.close().await;
+    let dir = sandbox.session_dir(&id).unwrap();
+    let snapshots = common::wait_for("a snapshot of the screen", || {
+        let snapshots: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("snapshot."))
+            })
+            .collect();
+        (!snapshots.is_empty()).then_some(snapshots)
+    });
+
+    sandbox.reboot();
+    for snapshot in &snapshots {
+        let mut bytes = std::fs::read(snapshot).unwrap();
+        let middle = bytes.len() / 2;
+        for byte in &mut bytes[middle..middle + 16] {
+            *byte ^= 0xff;
+        }
+        std::fs::write(snapshot, bytes).unwrap();
+    }
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.expect("Recover");
+    wait_for_text(
+        &mut recovered,
+        "Warning: the saved screen could not be read",
+    )
+    .await;
+    assert!(
+        !screen(&recovered).contains("saved-9"),
+        "{}",
+        screen(&recovered)
+    );
+    assert_eq!(recovered.name(), Some("notes"));
+    // The history survived.
+    until_screen(&mut recovered, "the new prompt", |text| {
+        text.lines()
+            .last()
+            .is_some_and(|line| line.starts_with('$'))
+    })
+    .await;
+    recovered.input(b"\x1b[A".to_vec()).unwrap();
+    until_screen(&mut recovered, "the last command", |text| {
+        text.lines()
+            .last()
+            .is_some_and(|line| line.contains("echo saved-$((4+5))"))
+    })
+    .await;
+    recovered.input(b"\x15".to_vec()).unwrap();
+    // So did the working directory.
+    assert_eq!(
+        ask(&mut recovered, "pwd", "$PWD").await,
+        work.display().to_string()
+    );
+    assert_eq!(digest_agrees(&mut recovered).await, Some(true));
+}
+
+#[tokio::test]
+async fn no_environment_variable_comes_back() {
+    let sandbox = Sandbox::booted();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(
+        &mut session,
+        "export NENO_SECRET=hunter2 PATH=/opt/custom/bin:$PATH; echo exported-$((1+1))",
+        "exported-2",
+    )
+    .await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    wait_for_text(&mut recovered, "This machine restarted").await;
+    run(
+        &mut recovered,
+        "env | sort > ~/recovered.env; echo done-$((2+2))",
+        "done-4",
+    )
+    .await;
+    let fresh = create(&bridge, &sandbox, None).await;
+    let mut fresh = bridge.attach(&fresh, sized(80, 24)).await.unwrap();
+    run(
+        &mut fresh,
+        "env | sort > ~/fresh.env; echo done-$((3+3))",
+        "done-6",
+    )
+    .await;
+
+    let read = |name: &str| -> std::collections::BTreeMap<String, String> {
+        std::fs::read_to_string(sandbox.home.join(name))
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| !matches!(*name, "NENO_SESSION_ID" | "_" | "OLDPWD"))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
+    };
+    let (recovered, fresh) = (read("recovered.env"), read("fresh.env"));
+    assert!(!recovered.contains_key("NENO_SECRET"), "{recovered:#?}");
+    assert!(!recovered["PATH"].contains("/opt/custom"), "{recovered:#?}");
+    assert!(
+        !recovered.keys().any(|name| name.starts_with("NENO_TEST_")),
+        "the test-only overrides stay in neno-server: {recovered:#?}"
+    );
+    assert_eq!(recovered, fresh, "the same environment as a new Session");
+}
+
+#[tokio::test]
+async fn nothing_is_run_again() {
+    let sandbox = Sandbox::booted();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(
+        &mut session,
+        "echo ran >> ~/ran.log; echo logged-$((1+1))",
+        "logged-2",
+    )
+    .await;
+    // A program still running at the reboot.
+    run(
+        &mut session,
+        "sh -c 'echo started >> ~/started.log; echo program-$((5*5)); exec sleep 600'",
+        "program-25",
+    )
+    .await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    wait_for_text(&mut recovered, "Nothing was run again.").await;
+    let shell: u32 = ask(&mut recovered, "shell", "$$").await.parse().unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let lines = |name: &str| std::fs::read_to_string(sandbox.home.join(name)).unwrap();
+    assert_eq!(lines("ran.log"), "ran\n", "the command ran once");
+    assert_eq!(
+        lines("started.log"),
+        "started\n",
+        "the program started once"
+    );
+    assert_eq!(
+        common::session_members(shell),
+        vec![shell],
+        "nothing runs in the new shell's Session but the shell"
+    );
+}
+
+#[tokio::test]
+async fn programs_get_the_last_presentation_facts_after_recovery() {
+    let sandbox = Sandbox::booted();
+    std::fs::write(
+        sandbox.home.join("query-probe.sh"),
+        include_str!("programs/query-probe.sh"),
+    )
+    .unwrap();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let facts = neno_proto::PresentationFacts {
+        background: 0xf0f1f2,
+        foreground: 0x101112,
+        cursor: 0xff8800,
+        palette: (0..256u32)
+            .map(|i| (i << 16) | 0x4000 | (255 - i))
+            .collect(),
+        cell_width: 9,
+        cell_height: 18,
+        appearance: neno_proto::Appearance::Light as i32,
+    };
+    let mut session = bridge
+        .attach(
+            &id,
+            AttachOptions {
+                presentation: Some(facts),
+                ..sized(80, 24)
+            },
+        )
+        .await
+        .unwrap();
+    run(&mut session, "echo facts-$((1+1))", "facts-2").await;
+    settle(&mut session).await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    // An attacher that sends no facts of its own.
+    let bridge = connect(&sandbox, "laptop").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    wait_for_text(&mut recovered, "This machine restarted").await;
+    run(
+        &mut recovered,
+        "bash query-probe.sh replies; echo probed-$((2+2))",
+        "probed-4",
+    )
+    .await;
+    let replies = std::fs::read_to_string(sandbox.home.join("replies")).unwrap();
+    let reply = |name: &str| {
+        replies
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}\t")))
+            .unwrap_or_else(|| panic!("no {name} in {replies:?}"))
+            .to_owned()
+    };
+    assert_eq!(reply("background"), "\x1b]11;rgb:f0f0/f1f1/f2f2\x07");
+    assert_eq!(reply("light-or-dark"), "\x1b[?997;2n");
+    assert_eq!(reply("cell-size"), "\x1b[6;18;9t");
+}
+
+#[test]
+fn attaching_at_once_from_several_places_recovers_one_shell() {
+    let sandbox = Sandbox::booted();
+    let id = sandbox.create_session();
+    sandbox.reboot();
+
+    let attachers: Vec<common::Attacher> = (0..4).map(|_| sandbox.attach(&id)).collect();
+    for attacher in &attachers {
+        attacher.wait_for_line("the banner", |line| line.contains("This machine restarted"));
+    }
+    let worker = sandbox.worker_pid(&id).expect("a worker");
+    let log =
+        std::fs::read_to_string(sandbox.session_dir(&id).unwrap().join("worker.log")).unwrap();
+    assert_eq!(log.matches("Recovered with").count(), 1, "{log}");
+    let shell = sandbox.shell_pid_of(&id).unwrap();
+    assert_eq!(
+        common::stat_field(shell, 4),
+        worker.to_string(),
+        "the one shell is the one worker's"
+    );
+    let workers = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
+                cmdline.split(|&b| b == 0).any(|arg| arg == id.as_bytes())
+                    && cmdline.starts_with(common::server_bin().as_bytes())
+                    && cmdline.windows(7).any(|w| w == b"worker\0")
+            })
+        })
+        .count();
+    assert_eq!(workers, 1);
+    for attacher in attachers {
+        assert!(attacher.detach().success());
+    }
+}

@@ -112,7 +112,10 @@ impl Sandbox {
             }
         }
         for &pid in &doomed {
-            kill(pid, "KILL");
+            if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
+                // Some are gone already: their worker went first.
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
         }
         wait_for("every process of the Sessions to die", || {
             doomed.iter().all(|&pid| !is_running(pid)).then_some(())
