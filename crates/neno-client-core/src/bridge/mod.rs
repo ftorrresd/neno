@@ -31,6 +31,7 @@
 //! channels run in tasks of their own. Nothing here reconnects; a dropped
 //! link closes the Bridge and every terminal channel, and attaching again
 //! over a new Bridge catches up ([`Bridge::reattach`]).
+//! [`crate::connection::Connection`] does that by itself.
 //!
 //! The protocol is described in `neno_proto` ("The bridge"); the server
 //! side is `neno-server`'s `bridge` module.
@@ -48,7 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, CreateSession, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION,
+    Body, CreateSession, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION, Ping,
     RenameSession, Terminate, capability,
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -57,10 +58,11 @@ pub use client::ClientIdentity;
 pub use error::{BridgeError, ConnectError};
 pub use link::{ActivityHandler, Launcher};
 pub use session::{AttachOptions, AttachedSession, InputError, SessionEvent};
+pub(crate) use session::{Channel, open_channel};
 
 use crate::config::Host;
 use crate::install::{InstallOptions, InstalledRelease, ServerRelease, ensure_installed};
-use crate::ssh::{ConfigWarning, Prompter, SshConfig};
+use crate::ssh::{ConfigWarning, Passwords, Prompter, SshConfig};
 use link::{Incoming, Link};
 
 /// The total storage quota a bridge enforces unless told otherwise: 2 GiB.
@@ -273,8 +275,36 @@ pub async fn connect(
     prompter: Arc<dyn Prompter>,
     options: &ConnectOptions,
 ) -> Result<Connected, ConnectError> {
-    let resolved = host.resolve(&options.ssh_config)?;
-    let connection = crate::ssh::connect(&resolved.target, prompter).await?;
+    connect_with(host, prompter, options, None, &|_| {}).await
+}
+
+/// The steps of [`connect`] after the TCP connection and the Host key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectStep {
+    /// Logging in.
+    Authenticating,
+    /// Installing the Release and starting its bridge.
+    Installing,
+}
+
+/// [`connect`], reporting each step to `progress`, and remembering
+/// passwords in `passwords` (else where ssh_config resolution put them).
+pub(crate) async fn connect_with(
+    host: &Host,
+    prompter: Arc<dyn Prompter>,
+    options: &ConnectOptions,
+    passwords: Option<&Passwords>,
+    progress: &(dyn Fn(ConnectStep) + Send + Sync),
+) -> Result<Connected, ConnectError> {
+    let mut resolved = host.resolve(&options.ssh_config)?;
+    if let Some(passwords) = passwords {
+        resolved.target.passwords = passwords.clone();
+    }
+    let connection = crate::ssh::connect_reporting(&resolved.target, prompter, &|| {
+        progress(ConnectStep::Authenticating)
+    })
+    .await?;
+    progress(ConnectStep::Installing);
     let installed = ensure_installed(&connection, &options.release, &options.install).await?;
     let launcher = Launcher::Ssh {
         connection: Arc::new(connection),
@@ -350,6 +380,27 @@ impl Bridge {
     /// The options this bridge runs with.
     pub fn options(&self) -> &BridgeOptions {
         &self.options
+    }
+
+    /// How this bridge starts bridge processes: the link to the Host.
+    pub(crate) fn launcher(&self) -> &Launcher {
+        &self.launcher
+    }
+
+    /// The Client's heartbeat: sends `Ping` and waits up to `timeout` for
+    /// the `Pong`. Only for bridges that offer `capability::PING`.
+    pub async fn ping(&self, timeout: Duration) -> Result<(), BridgeError> {
+        let timed_out = BridgeError::Timeout {
+            what: "a heartbeat",
+            after: timeout,
+        };
+        match tokio::time::timeout(timeout, self.request("a heartbeat", Body::Ping(Ping {}))).await
+        {
+            Err(_) => Err(timed_out),
+            Ok(Ok(Body::Pong(_))) => Ok(()),
+            Ok(Ok(other)) => Err(unexpected("Pong", &other)),
+            Ok(Err(error)) => Err(error),
+        }
     }
 
     /// Whether the control channel has closed: the link dropped or the
@@ -445,6 +496,20 @@ impl Bridge {
         options: AttachOptions,
     ) -> Result<AttachedSession, BridgeError> {
         let mut session = AttachedSession::new(session_id, options, &self.options);
+        self.reattach(&mut session).await?;
+        Ok(session)
+    }
+
+    /// Attaches a Session the way [`Bridge::attach`] does, with `relink`
+    /// attaching it again by itself whenever its channel drops.
+    pub(crate) async fn attach_relinked(
+        &self,
+        session_id: &str,
+        options: AttachOptions,
+        relink: crate::connection::Relink,
+    ) -> Result<AttachedSession, BridgeError> {
+        let mut session = AttachedSession::new(session_id, options, &self.options);
+        session.set_relink(relink);
         self.reattach(&mut session).await?;
         Ok(session)
     }

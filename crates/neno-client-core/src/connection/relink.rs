@@ -1,0 +1,219 @@
+//! How a Session attached through a Connection gets a new terminal channel
+//! after its channel dropped.
+//!
+//! The Connection publishes its link ([`Links`]): up, with the launcher
+//! that opens channels on it, down while it reconnects, or closed for good.
+//! A Session that lost its channel asks its [`Relink`] for a new one: a
+//! task waits until the link is up, opens a channel on it, and hands it to
+//! the Session, which then attaches over it as a resumed attach (see
+//! `neno_proto`'s "Control"). Nothing the Session had queued to send goes
+//! over the new channel: the old channel's queue went with it.
+//!
+//! Attaches that fail before the replica caught up wait longer each time
+//! ([`Backoff`]), so a Session its worker keeps refusing doesn't spin.
+
+use std::time::Duration;
+
+use tokio::runtime::Handle;
+use tokio::sync::{oneshot, watch};
+
+use super::{Backoff, ReconnectPolicy};
+use crate::bridge::{ActivityHandler, Channel, Launcher, open_channel};
+
+/// The Connection's link, as Sessions see it.
+#[derive(Clone, Debug)]
+pub(crate) enum Links {
+    /// Connected: terminal channels open through this launcher.
+    Up(Launcher),
+    /// Not connected now; it may be again.
+    Down,
+    /// Closed for good, for this reason.
+    Closed(String),
+}
+
+/// What a Session waiting for a new channel gets.
+pub(crate) enum Found {
+    /// A fresh channel, on the Connection's current link.
+    Channel(Channel),
+    /// The Connection was closed for good.
+    Closed(String),
+}
+
+/// A Session's way back after its channel dropped. See the module docs.
+pub(crate) struct Relink {
+    links: watch::Receiver<Links>,
+    runtime: Handle,
+    policy: ReconnectPolicy,
+    storage_quota: u64,
+    /// The channel being looked for.
+    pending: Option<oneshot::Receiver<Found>>,
+    /// Attaches in a row that failed before catching up.
+    failures: u32,
+    /// Off once the Session detached, Ended or closed for good.
+    active: bool,
+}
+
+impl Relink {
+    /// A way back through the Connection whose link `links` publishes.
+    /// Needs a tokio runtime, whose tasks will look for channels.
+    pub(crate) fn new(
+        links: watch::Receiver<Links>,
+        policy: ReconnectPolicy,
+        storage_quota: u64,
+    ) -> Relink {
+        Relink {
+            links,
+            runtime: Handle::current(),
+            policy,
+            storage_quota,
+            pending: None,
+            failures: 0,
+            active: true,
+        }
+    }
+
+    /// Whether the Session still attaches again by itself.
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Whether a channel is being looked for.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Stops attaching again by itself.
+    pub(crate) fn stop(&mut self) {
+        self.active = false;
+        self.pending = None;
+    }
+
+    /// The caller attached the Session itself: start afresh.
+    pub(crate) fn restart(&mut self) {
+        self.active = true;
+        self.pending = None;
+        self.failures = 0;
+    }
+
+    /// An attach failed before the replica caught up.
+    pub(crate) fn failed(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+    }
+
+    /// An attach caught up.
+    pub(crate) fn succeeded(&mut self) {
+        self.failures = 0;
+    }
+
+    /// Why the Connection was closed for good, if it was.
+    pub(crate) fn closed_reason(&self) -> Option<String> {
+        match &*self.links.borrow() {
+            Links::Closed(reason) => Some(reason.clone()),
+            _ => None,
+        }
+    }
+
+    /// Waits until the Connection is closed for good, and says why.
+    pub(crate) async fn closed(&mut self) -> String {
+        match self
+            .links
+            .wait_for(|links| matches!(links, Links::Closed(_)))
+            .await
+        {
+            Ok(links) => match &*links {
+                Links::Closed(reason) => reason.clone(),
+                _ => unreachable!(),
+            },
+            Err(_) => GONE.to_owned(),
+        }
+    }
+
+    /// Starts looking for a new channel; `on_activity` is called once one
+    /// is found (or the Connection closed).
+    pub(crate) fn request(&mut self, on_activity: Option<ActivityHandler>) {
+        let delay = if self.failures == 0 {
+            Duration::ZERO
+        } else {
+            let mut backoff = Backoff::new(&self.policy);
+            (0..self.failures)
+                .map(|_| backoff.next_delay())
+                .last()
+                .unwrap_or_default()
+        };
+        let (found, pending) = oneshot::channel();
+        self.pending = Some(pending);
+        let links = self.links.clone();
+        let policy = self.policy.clone();
+        let quota = self.storage_quota;
+        self.runtime.spawn(async move {
+            let result = find(links, delay, policy, quota, on_activity.clone()).await;
+            if found.send(result).is_ok()
+                && let Some(on_activity) = on_activity
+            {
+                on_activity();
+            }
+        });
+    }
+
+    /// What was found, if it has been.
+    pub(crate) fn try_found(&mut self) -> Option<Found> {
+        let pending = self.pending.as_mut()?;
+        let found = match pending.try_recv() {
+            Ok(found) => found,
+            Err(oneshot::error::TryRecvError::Empty) => return None,
+            Err(oneshot::error::TryRecvError::Closed) => Found::Closed(GONE.to_owned()),
+        };
+        self.pending = None;
+        Some(found)
+    }
+
+    /// Waits for what is being looked for; `None` if nothing is.
+    pub(crate) async fn found(&mut self) -> Option<Found> {
+        let pending = self.pending.as_mut()?;
+        let found = pending
+            .await
+            .unwrap_or_else(|_| Found::Closed(GONE.to_owned()));
+        self.pending = None;
+        Some(found)
+    }
+}
+
+const GONE: &str = "the Connection is gone";
+
+/// Waits `delay`, then until the link is up, and opens a channel on it.
+/// Opening fails while a dropping link isn't noticed yet: then it waits for
+/// the link to change, or tries again after a while.
+async fn find(
+    mut links: watch::Receiver<Links>,
+    delay: Duration,
+    policy: ReconnectPolicy,
+    storage_quota: u64,
+    on_activity: Option<ActivityHandler>,
+) -> Found {
+    tokio::time::sleep(delay).await;
+    let mut backoff = Backoff::new(&policy);
+    loop {
+        let links_now = links.borrow_and_update().clone();
+        match links_now {
+            Links::Closed(reason) => return Found::Closed(reason),
+            Links::Up(launcher) => {
+                match launcher.launch(storage_quota, on_activity.clone()).await {
+                    Ok(link) => return Found::Channel(open_channel(link)),
+                    Err(_) => {
+                        tokio::select! {
+                            changed = links.changed() => if changed.is_err() {
+                                return Found::Closed(GONE.to_owned());
+                            },
+                            () = tokio::time::sleep(backoff.next_delay()) => {}
+                        }
+                        continue;
+                    }
+                }
+            }
+            Links::Down => {}
+        }
+        if links.changed().await.is_err() {
+            return Found::Closed(GONE.to_owned());
+        }
+    }
+}
