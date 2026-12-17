@@ -11,12 +11,18 @@
 //!   none while hidden, and none unless asked for with
 //!   [`Window::request_redraw`], so an idle window costs nothing.
 //! - [`Waker`] wakes the loop from other threads (Session output).
+//! - Pointer events come as [`Event::Pointer`]; text goes on and comes off
+//!   the clipboard and the primary selection with [`Window::set_clipboard`]
+//!   and [`Window::read_clipboard`] ([`Event::ClipboardText`]).
 
+mod clipboard;
 mod keyboard;
 mod pacing;
+mod pointer;
 mod runner;
 mod window;
 
+pub use clipboard::Clipboard;
 pub use keyboard::Keyboard;
 pub use pacing::{FramePacer, Pace};
 pub use runner::{App, Event, Platform, Waker, run};

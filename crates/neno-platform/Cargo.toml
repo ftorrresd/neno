@@ -28,3 +28,9 @@ workspace = true
 [[test]]
 name = "display"
 harness = false
+
+# Puts text on the clipboard and reads it back through the display server.
+# Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "clipboard"
+harness = false

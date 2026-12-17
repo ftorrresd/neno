@@ -15,6 +15,7 @@ use winit::platform::x11::WindowAttributesX11;
 use winit::window::WindowAttributes;
 
 use crate::PlatformError;
+use crate::clipboard::{Clipboard, Clipboards};
 use crate::pacing::FramePacer;
 use crate::window::{Window, WindowId, WindowOptions};
 
@@ -54,6 +55,23 @@ pub enum Event {
     Occluded(bool),
     /// The user asked to close the window.
     CloseRequested,
+    /// The pointer moved, a button went down or up, the wheel turned, or
+    /// the pointer left; positions are physical pixels from the window's
+    /// top-left corner. `mods` are the modifiers held.
+    Pointer {
+        /// What happened.
+        event: neno_render::ui::PointerEvent,
+        /// The modifiers held.
+        mods: neno_vt::Mods,
+    },
+    /// The text on a clipboard, as asked for with
+    /// [`crate::Window::read_clipboard`]; `None` when it holds no text.
+    ClipboardText {
+        /// Which clipboard.
+        clipboard: Clipboard,
+        /// Its text.
+        text: Option<String>,
+    },
 }
 
 /// The Client application, driven by [`run`].
@@ -186,6 +204,8 @@ pub fn run(app: impl App) -> Result<(), PlatformError> {
             windows: HashMap::new(),
             context: None,
             started: false,
+            origin: Instant::now(),
+            clipboards: Clipboards::default(),
         }))
         .map_err(PlatformError::event_loop)
 }
@@ -195,6 +215,9 @@ struct Runner<A: App> {
     windows: HashMap<winit::window::WindowId, Window>,
     context: Option<Context<OwnedDisplayHandle>>,
     started: bool,
+    /// When the loop started: pointer press times count from it.
+    origin: Instant,
+    clipboards: Clipboards,
 }
 
 impl<A: App> Runner<A> {
@@ -210,6 +233,29 @@ impl<A: App> Runner<A> {
                 context: &mut self.context,
             },
         )
+    }
+
+    /// Serves what windows asked of the clipboards (see
+    /// [`crate::clipboard`]).
+    fn serve_clipboards(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.clipboards.retry(event_loop);
+        loop {
+            let asked: Vec<_> = self
+                .windows
+                .iter_mut()
+                .filter(|(_, window)| !window.clipboard.is_empty())
+                .map(|(id, window)| (*id, std::mem::take(&mut window.clipboard)))
+                .collect();
+            if asked.is_empty() {
+                return;
+            }
+            for (id, requests) in asked {
+                for answer in self.clipboards.serve(event_loop, id, requests) {
+                    // Answering may ask again (a paste that copies, say).
+                    self.send(event_loop, id, answer);
+                }
+            }
+        }
     }
 
     fn send(
@@ -264,7 +310,35 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 window.keyboard.modifiers_changed(modifiers.state());
                 return;
             }
-            WindowEvent::KeyboardInput { event, .. } => Event::Key(window.keyboard.key(&event)),
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.clipboards.input();
+                Event::Key(window.keyboard.key(&event))
+            }
+            event @ (WindowEvent::PointerMoved { .. }
+            | WindowEvent::PointerButton { .. }
+            | WindowEvent::PointerLeft { .. }
+            | WindowEvent::MouseWheel { .. }) => {
+                if matches!(event, WindowEvent::PointerButton { .. }) {
+                    self.clipboards.input();
+                }
+                let Some(pointer) = crate::pointer::translate(&event, self.origin, window.pointer)
+                else {
+                    return;
+                };
+                if let neno_render::ui::PointerEvent::Moved { x, y } = pointer {
+                    window.pointer = (x, y);
+                }
+                Event::Pointer {
+                    event: pointer,
+                    mods: window.keyboard.mods(),
+                }
+            }
+            WindowEvent::DataTransferReceived { serial, value, .. } => {
+                if let Some((target, answer)) = self.clipboards.received(serial, &value) {
+                    self.send(event_loop, target, answer);
+                }
+                return;
+            }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => Event::ImePreedit { text, cursor },
             WindowEvent::Ime(Ime::Commit(text)) => Event::ImeCommit(text),
             WindowEvent::Focused(focused) => {
@@ -297,6 +371,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
         for (id, (width, height)) in resized {
             self.send(event_loop, id, Event::Resized { width, height });
         }
+        self.serve_clipboards(event_loop);
         // Fire frames that were held back to the refresh rate, then sleep
         // until the next one; with none pending, sleep until an event.
         let now = Instant::now();
