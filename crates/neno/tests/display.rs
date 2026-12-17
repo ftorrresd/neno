@@ -7,12 +7,13 @@
 //!   Host; the test types through the app's key path, resizes the window
 //!   through the display server, watches that nothing redraws while idle,
 //!   and closes the window, which detaches the Session.
-//! - Then the real binary, `neno --connect lab`, opens its window and
-//!   attaches a new Session; killing it leaves the Session running.
+//! - Then the real binary, `neno --connect lab-agent`, logs in with an
+//!   ssh-agent, opens its window and attaches a new Session, using next to
+//!   no CPU while idle; killing it leaves the Session running.
 //!
 //! Skipped unless `NENO_DISPLAY_TESTS=1` and `NENO_CONTAINER_TESTS=1`;
-//! needs `NENO_SERVER_BIN` (a static `neno-server`), `ssh-keygen` and
-//! `ssh-keyscan`. Run it once per backend:
+//! needs `NENO_SERVER_BIN` (a static `neno-server`), `ssh-keygen`,
+//! `ssh-keyscan`, `ssh-agent` and `ssh-add`. Run it once per backend:
 //!
 //! ```sh
 //! export NENO_DISPLAY_TESTS=1 NENO_CONTAINER_TESTS=1 NENO_SERVER_BIN=$(cargo xtask build-server)
@@ -91,7 +92,8 @@ impl Lab {
             ssh.join("config"),
             format!(
                 "Host lab\n    HostName 127.0.0.1\n    Port {port}\n    User {TEST_USER}\n\
-                 \x20   IdentityFile ~/.ssh/id_lab\n    IdentitiesOnly yes\n    IdentityAgent none\n"
+                 \x20   IdentityFile ~/.ssh/id_lab\n    IdentitiesOnly yes\n    IdentityAgent none\n\
+                 Host lab-agent\n    HostName 127.0.0.1\n    Port {port}\n    User {TEST_USER}\n"
             ),
         )
         .unwrap();
@@ -402,16 +404,19 @@ impl App for Driver {
     }
 }
 
-/// The real binary: `neno --connect lab` opens a window and attaches a new
-/// Session; killed, it leaves the Session running.
+/// The real binary: `neno --connect lab-agent` logs in with the ssh-agent,
+/// opens a window and attaches a new Session; killed, it leaves the
+/// Session running.
 fn binary(lab: &Lab) {
     let before = lab.sessions().len();
+    let agent = Agent::start(lab);
     let mut neno = Command::new(env!("CARGO_BIN_EXE_neno"));
-    neno.args(["--connect", "lab"])
+    neno.args(["--connect", "lab-agent"])
         .env_clear()
         .env("HOME", lab.home.path())
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("NENO_SERVER_BIN", neno_test_hosts::server_bin())
+        .env("SSH_AUTH_SOCK", &agent.socket)
         .stdout(Stdio::null());
     for name in [
         "WAYLAND_DISPLAY",
@@ -439,6 +444,23 @@ fn binary(lab: &Lab) {
         assert!(Instant::now() < deadline, "neno never attached a Session");
         std::thread::sleep(Duration::from_millis(500));
     }
+    // Attached and idle: the Client uses (almost) no CPU.
+    std::thread::sleep(Duration::from_secs(1));
+    let pid = child.id();
+    let before_ticks = cpu_ticks(pid);
+    std::thread::sleep(Duration::from_secs(5));
+    let idle_ticks = cpu_ticks(pid) - before_ticks;
+    let rss = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap_or_default()
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:").map(|kb| kb.trim().to_owned()))
+        .unwrap_or_default();
+    println!("display: neno idle for 5 s used {idle_ticks} CPU ticks; RSS {rss}");
+    // Under 1% of one core (100 ticks a second).
+    assert!(
+        idle_ticks <= 5,
+        "neno busy while idle: {idle_ticks} ticks in 5 s"
+    );
     child.kill().unwrap();
     child.wait().unwrap();
     lab.wait_for_sessions("the Session left running by neno", |sessions| {
@@ -447,5 +469,53 @@ fn binary(lab: &Lab) {
                 .iter()
                 .all(|s| s.state == SessionState::Running && s.attachers == Some(0))
     });
-    println!("display: `neno --connect lab` attached a new Session");
+    println!("display: `neno --connect lab-agent` attached a new Session");
+}
+
+/// An ssh-agent holding the Host's key, for this test only.
+struct Agent {
+    process: std::process::Child,
+    socket: std::path::PathBuf,
+}
+
+impl Agent {
+    fn start(lab: &Lab) -> Agent {
+        let socket = lab.home.path().join("agent.sock");
+        let process = Command::new("ssh-agent")
+            .arg("-D")
+            .arg("-a")
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start ssh-agent");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(Instant::now() < deadline, "ssh-agent never listened");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let added = Command::new("ssh-add")
+            .arg(lab.home.path().join(".ssh/id_lab"))
+            .env("SSH_AUTH_SOCK", &socket)
+            .stderr(Stdio::null())
+            .status()
+            .expect("run ssh-add");
+        assert!(added.success());
+        Agent { process, socket }
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// User and system CPU time of process `pid`, in clock ticks.
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the process runs");
+    let after_name = &stat[stat.rfind(')').expect("a stat line") + 2..];
+    let fields: Vec<&str> = after_name.split(' ').collect();
+    // utime and stime are fields 14 and 15 of the line; 12 and 13 here.
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
 }
