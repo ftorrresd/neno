@@ -137,7 +137,10 @@ impl Fixture {
                     .map(str::to_owned)
                     .collect();
             }
-            assert!(Instant::now() < deadline, "~/log never had {lines} lines: {log:?}");
+            assert!(
+                Instant::now() < deadline,
+                "~/log never had {lines} lines: {log:?}"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
     }
