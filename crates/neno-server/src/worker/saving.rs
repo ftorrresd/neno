@@ -175,6 +175,67 @@ impl Saving {
         })
     }
 
+    /// Starts a Recovered Session's new generation from `snapshot`, the
+    /// terminal it starts with (the old screen and the banner): commits it
+    /// as `snapshot.<generation>.0`, starts `journal.<generation>.0` after
+    /// it, then deletes the older generations' files, which it replaces.
+    /// Killed at any point, this leaves a readable chain: the old files, or
+    /// the new snapshot. If the snapshot can't be saved (it doesn't fit in
+    /// the quota, say), the old files stay until the first snapshot of the
+    /// new generation is.
+    pub(super) fn start_recovered(
+        dir: &Path,
+        session: &SessionId,
+        options: SavingOptions,
+        generation: u64,
+        size: Size,
+        snapshot: &[u8],
+    ) -> io::Result<Saving> {
+        let start = Position {
+            generation,
+            sequence: 0,
+        };
+        let committed = if snapshot.len() as u64 + JOURNAL_HEADER_ROOM > options.storage_quota {
+            log(format_args!(
+                "the Recovered screen ({} bytes) does not fit in the storage quota of {} bytes",
+                snapshot.len(),
+                options.storage_quota
+            ));
+            false
+        } else {
+            let header = SnapshotHeader {
+                format: SNAPSHOT_FORMAT,
+                session_id: session.as_str().to_owned(),
+                release_id: ReleaseIdentity::current().release_id.to_owned(),
+                snapshot_format: neno_vt::snapshot_format().to_owned(),
+                generation,
+                sequence: 0,
+                cols: size.cols,
+                rows: size.rows,
+                compression: String::new(),
+                len: 0,
+                compressed_len: 0,
+                crc32: 0,
+                created_at: now(),
+            };
+            let bytes = encode_snapshot_file(header, snapshot);
+            match write_atomically(dir, &snapshot_name(generation, 0), &bytes) {
+                Ok(()) => true,
+                Err(error) => {
+                    log(format_args!("cannot save the Recovered screen: {error}"));
+                    false
+                }
+            }
+        };
+        let mut saving = Saving::start(dir, session, options, generation, size)?;
+        if committed {
+            retire(dir, start)?;
+            saving.committed = Some(start);
+            saving.largest_snapshot = snapshot.len() as u64;
+        }
+        Ok(saving)
+    }
+
     /// Waits for the next thing to do: a finished job, or a snapshot or
     /// sync that is due (only while no job runs).
     pub(super) async fn next(&mut self) -> Work {
@@ -200,6 +261,16 @@ impl Saving {
     pub(super) async fn finish(&mut self) {
         if let Some(job) = self.job.take() {
             let _ = job.await;
+        }
+    }
+
+    /// Waits for the running job and syncs what the journal holds: the
+    /// worker stops, and the Session stays Interrupted.
+    pub(super) async fn flush(&mut self) {
+        self.finish().await;
+        if self.sync_at.is_some() {
+            self.sync();
+            self.finish().await;
         }
     }
 
