@@ -96,3 +96,56 @@ fn rgb(colour: neno_theme::Rgb) -> Rgb {
 fn packed(colour: neno_theme::Rgb) -> u32 {
     u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn look(theme: &str) -> Look {
+        Look {
+            theme: neno_theme::read_toml_theme("Test", theme).unwrap().theme,
+            ..Look::default()
+        }
+    }
+
+    fn appearance(look: &Look) -> neno_proto::Appearance {
+        look.presentation(CellSize {
+            width: 8,
+            height: 16,
+        })
+        .appearance()
+    }
+
+    #[test]
+    fn programs_learn_the_light_or_dark_value_the_theme_states() {
+        let stated =
+            look("background = \"#1a1b26\"\nforeground = \"#c0caf5\"\nappearance = \"light\"\n");
+        assert_eq!(appearance(&stated), neno_proto::Appearance::Light);
+    }
+
+    #[test]
+    fn otherwise_programs_learn_it_from_the_background() {
+        let dark = look("background = \"#1a1b26\"\nforeground = \"#c0caf5\"\n");
+        assert_eq!(appearance(&dark), neno_proto::Appearance::Dark);
+        let light = look("background = \"#eff1f5\"\nforeground = \"#4c4f69\"\n");
+        assert_eq!(appearance(&light), neno_proto::Appearance::Light);
+    }
+
+    #[test]
+    fn the_facts_carry_the_theme_colours() {
+        let look = look(
+            "background = \"#102030\"\nforeground = \"#405060\"\ncursor = \"#708090\"\n\
+             [palette]\n1 = \"#a0b0c0\"\n",
+        );
+        let facts = look.presentation(CellSize {
+            width: 9,
+            height: 18,
+        });
+        assert_eq!(facts.background, 0x102030);
+        assert_eq!(facts.foreground, 0x405060);
+        assert_eq!(facts.cursor, 0x708090);
+        assert_eq!(facts.palette.len(), 256);
+        assert_eq!(facts.palette[1], 0xa0b0c0);
+        assert_eq!((facts.cell_width, facts.cell_height), (9, 18));
+    }
+}
