@@ -17,8 +17,8 @@
 //!     Detached detached = 10;
 //!     Resize resize = 11;
 //!     SessionEnded session_ended = 12;
-//!     PresentationFacts presentation_facts = 30;
-//!     ClipboardWrite clipboard_write = 31;
+//!     PresentationFacts presentation_facts = 13;
+//!     ClipboardWrite clipboard_write = 14;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -66,7 +66,7 @@ pub struct Envelope {
     pub request_id: u64,
     /// The message itself. `None` after decoding means a kind of message
     /// this Release doesn't know.
-    #[prost(oneof = "Body", tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 30, 31")]
+    #[prost(oneof = "Body", tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14")]
     pub body: Option<Body>,
 }
 
@@ -106,10 +106,10 @@ pub enum Body {
     SessionEnded(SessionEnded),
     /// Attacher in Control to worker: what programs in the Session should
     /// hear when they ask about colours, light or dark, or cell size.
-    #[prost(message, tag = "30")]
+    #[prost(message, tag = "13")]
     PresentationFacts(PresentationFacts),
     /// Worker to the attacher in Control: a program wrote to the clipboard.
-    #[prost(message, tag = "31")]
+    #[prost(message, tag = "14")]
     ClipboardWrite(ClipboardWrite),
 }
 

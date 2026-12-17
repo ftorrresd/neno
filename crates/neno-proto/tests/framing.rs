@@ -144,11 +144,11 @@ fn presentation_facts_and_clipboard_writes_have_their_own_field_numbers() {
     )))
     .unwrap();
 
-    // Worked by hand: version = 1, then field 30 (presentation facts) or
-    // field 31 (clipboard write), each an empty message; the tag of a
-    // length-delimited field N is the varint (N << 3) | 2.
-    assert_eq!(facts, [0, 0, 0, 5, 0x08, 0x01, 0xf2, 0x01, 0x00]);
-    assert_eq!(clipboard, [0, 0, 0, 5, 0x08, 0x01, 0xfa, 0x01, 0x00]);
+    // Worked by hand: version = 1, then field 13 (presentation facts) or
+    // field 14 (clipboard write), each an empty message; the tag of a
+    // length-delimited field N is (N << 3) | 2.
+    assert_eq!(facts, [0, 0, 0, 4, 0x08, 0x01, 0x6a, 0x00]);
+    assert_eq!(clipboard, [0, 0, 0, 4, 0x08, 0x01, 0x72, 0x00]);
 }
 
 #[test]
