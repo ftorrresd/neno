@@ -268,3 +268,69 @@ fn config_check_says_when_ssh_config_could_not_be_read() {
         "{report}"
     );
 }
+
+#[test]
+fn config_check_reports_a_key_bound_twice_and_unknown_command_ids() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config(
+        "[keys]\n\"palette.open\" = \"Ctrl+Shift+T\"\n\"tab.nwe\" = []\nsession.zap = \"Alt+Z\"\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let path = path.display();
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{path}:2:18: error: keys.\"palette.open\": Ctrl+Shift+T is bound to more than one command: \
+             palette.open and tab.new (its default key; `\"tab.new\" = []` unbinds it); a key can run only one command\n\
+             {path}:3:1: error: keys.\"tab.nwe\": no command has this ID (did you mean `tab.new`?); \
+             `neno config schema` lists every command ID\n\
+             {path}:4:1: error: keys.session.zap: no command has this ID; \
+             `neno config schema` lists every command ID\n"
+        )
+    );
+}
+
+#[test]
+fn config_check_accepts_key_bindings() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config(
+        "[keys]\n\"palette.open\" = \"Ctrl+P\"\ntab.new = []\n\"clipboard.paste\" = [\"Ctrl+Shift+V\", \"Shift+Insert\"]\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!("{}: no problems found\n", path.display())
+    );
+}
+
+#[test]
+fn config_schema_lists_every_command_id() {
+    let sandbox = Sandbox::new();
+
+    let output = run(&mut sandbox.neno(&["config", "schema"]));
+
+    assert!(output.status.success(), "{output:?}");
+    let schema: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let keys = &schema["properties"]["keys"]["properties"];
+    let registry = neno_commands::Registry::builtin();
+    for command in registry.commands() {
+        assert!(keys[command.id().as_str()].is_object(), "{}", command.id());
+        for alias in command.aliases() {
+            assert!(keys[alias.as_str()].is_object(), "{alias}");
+        }
+    }
+    for id in [
+        "palette.open",
+        "tab.new",
+        "session.take_control",
+        "theme.choose",
+    ] {
+        assert!(keys[id]["description"].is_string(), "{id}");
+    }
+}
