@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use crate::record::SessionId;
 
 /// The longest socket path: `sun_path` is 108 bytes including the NUL.
-const MAX_SOCKET_PATH: usize = 107;
+pub(crate) const MAX_SOCKET_PATH: usize = 107;
 
 /// The directories this user's neno-server uses on this machine.
 #[derive(Clone, Debug)]
@@ -106,7 +106,7 @@ impl Layout {
 
 /// An XDG base directory variable, if it holds an absolute path (the XDG
 /// spec says to ignore relative ones).
-fn xdg_dir(name: &str) -> Option<PathBuf> {
+pub(crate) fn xdg_dir(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
