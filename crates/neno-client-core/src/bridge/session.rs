@@ -594,7 +594,12 @@ impl AttachedSession {
     /// What a Connection found for a Session waiting to attach again.
     fn relinked(&mut self, found: Found) {
         match found {
-            Found::Channel(channel) => self.begin(channel, true),
+            Found::Channel { channel, epoch } => {
+                if let Some(relink) = &mut self.relink {
+                    relink.on_link(epoch);
+                }
+                self.begin(channel, true);
+            }
             Found::Closed(reason) => self.connection_closed(reason),
         }
     }
@@ -614,9 +619,15 @@ impl AttachedSession {
 
     /// Why nothing can be sent now, if nothing can.
     fn check_attached(&self) -> Result<(), InputError> {
-        if self.is_attached() {
+        // The Connection may know the link is gone before the channel
+        // says so: nothing goes into it then.
+        let link_gone = self
+            .relink
+            .as_ref()
+            .is_some_and(|relink| relink.link_is_gone());
+        if self.is_attached() && !link_gone {
             Ok(())
-        } else if self.is_reconnecting() {
+        } else if self.is_reconnecting() || (self.is_attached() && link_gone) {
             Err(InputError::NotConnected)
         } else {
             Err(InputError::NotAttached)

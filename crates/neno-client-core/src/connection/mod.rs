@@ -487,17 +487,19 @@ impl Shared {
         self.state.send_replace(state);
     }
 
-    /// The link is up: Sessions may open channels on it.
-    fn up(&self, up: &Up) {
+    /// The link `epoch` is up: Sessions may open channels on it.
+    fn up(&self, up: &Up, epoch: u64) {
         {
             let mut current = self.current();
             current.bridge = Some(up.bridge.clone());
             current.installed.clone_from(&up.installed);
             current.warnings.clone_from(&up.warnings);
         }
-        self.links
-            .send_replace(Links::Up(up.bridge.launcher().clone()));
         self.set_state(ConnectionState::Connected);
+        self.links.send_replace(Links::Up {
+            epoch,
+            launcher: up.bridge.launcher().clone(),
+        });
     }
 
     /// The link is down; it may come back.
@@ -541,13 +543,15 @@ async fn supervise(
 ) {
     let mut backoff = Backoff::new(&shared.policy);
     let mut ever_connected = false;
+    let mut epoch = 0;
     loop {
         shared.set_state(ConnectionState::Connecting);
         let error = match dial_phase(&shared, &dial, &mut commands).await {
             Ok(up) => {
                 ever_connected = true;
                 backoff.reset();
-                shared.up(&up);
+                epoch += 1;
+                shared.up(&up, epoch);
                 let outcome = connected_phase(&shared, &up.bridge, &mut commands).await;
                 // Whatever is left of the link goes, and every channel on
                 // it: Sessions attach again over the next one.

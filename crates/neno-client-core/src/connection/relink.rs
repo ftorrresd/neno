@@ -23,8 +23,9 @@ use crate::bridge::{ActivityHandler, Channel, Launcher, open_channel};
 /// The Connection's link, as Sessions see it.
 #[derive(Clone, Debug)]
 pub(crate) enum Links {
-    /// Connected: terminal channels open through this launcher.
-    Up(Launcher),
+    /// Connected: terminal channels open through `launcher`. Each link
+    /// the Connection brings up has an `epoch` of its own.
+    Up { epoch: u64, launcher: Launcher },
     /// Not connected now; it may be again.
     Down,
     /// Closed for good, for this reason.
@@ -33,8 +34,8 @@ pub(crate) enum Links {
 
 /// What a Session waiting for a new channel gets.
 pub(crate) enum Found {
-    /// A fresh channel, on the Connection's current link.
-    Channel(Channel),
+    /// A fresh channel, on the Connection's link `epoch`.
+    Channel { channel: Channel, epoch: u64 },
     /// The Connection was closed for good.
     Closed(String),
 }
@@ -51,6 +52,8 @@ pub(crate) struct Relink {
     failures: u32,
     /// Off once the Session detached, Ended or closed for good.
     active: bool,
+    /// The link the Session's channel runs on.
+    epoch: Option<u64>,
 }
 
 impl Relink {
@@ -69,6 +72,7 @@ impl Relink {
             pending: None,
             failures: 0,
             active: true,
+            epoch: None,
         }
     }
 
@@ -93,6 +97,25 @@ impl Relink {
         self.active = true;
         self.pending = None;
         self.failures = 0;
+        self.epoch = self.current_epoch();
+    }
+
+    /// The Session's channel runs on the link `epoch` now.
+    pub(crate) fn on_link(&mut self, epoch: u64) {
+        self.epoch = Some(epoch);
+    }
+
+    /// Whether the link the Session's channel runs on is known to be gone,
+    /// even if the channel hasn't said so yet.
+    pub(crate) fn link_is_gone(&self) -> bool {
+        self.active && self.current_epoch() != self.epoch
+    }
+
+    fn current_epoch(&self) -> Option<u64> {
+        match &*self.links.borrow() {
+            Links::Up { epoch, .. } => Some(*epoch),
+            _ => None,
+        }
     }
 
     /// An attach failed before the replica caught up.
@@ -196,9 +219,14 @@ async fn find(
         let links_now = links.borrow_and_update().clone();
         match links_now {
             Links::Closed(reason) => return Found::Closed(reason),
-            Links::Up(launcher) => {
+            Links::Up { epoch, launcher } => {
                 match launcher.launch(storage_quota, on_activity.clone()).await {
-                    Ok(link) => return Found::Channel(open_channel(link)),
+                    Ok(link) => {
+                        return Found::Channel {
+                            channel: open_channel(link),
+                            epoch,
+                        };
+                    }
                     Err(_) => {
                         tokio::select! {
                             changed = links.changed() => if changed.is_err() {
