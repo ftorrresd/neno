@@ -61,3 +61,86 @@ fn the_worker_leads_its_own_session_with_no_terminal_and_quiet_streams() {
     let stderr = fs::metadata(format!("/proc/{worker}/fd/2")).unwrap();
     assert!(stderr.is_file(), "stderr goes to a log file");
 }
+
+#[test]
+fn the_shell_is_a_login_shell_started_from_a_scrubbed_environment() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session_with(|command| {
+        command
+            .env("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock")
+            .env("LC_ALL", "fr_FR.UTF-8")
+            .env("LANG", "fr_FR.UTF-8")
+            .env("TERM", "dumb")
+            .env("SOMETHING_ELSE", "1");
+    });
+
+    let mut attacher = sandbox.attach(&session);
+    let shell = attacher.shell_pid();
+
+    let cmdline = fs::read(format!("/proc/{shell}/cmdline")).unwrap();
+    assert_eq!(cmdline, b"-bash\0", "argv[0] marks a login shell");
+    let cwd = fs::read_link(format!("/proc/{shell}/cwd")).unwrap();
+    assert_eq!(cwd, sandbox.home);
+
+    // The environment the shell was started with, before any profile ran.
+    let environ = fs::read(format!("/proc/{shell}/environ")).unwrap();
+    let mut env: Vec<(String, String)> = environ
+        .split(|&b| b == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let entry = String::from_utf8_lossy(entry);
+            let (name, value) = entry.split_once('=').unwrap();
+            (name.to_owned(), value.to_owned())
+        })
+        .collect();
+    env.sort();
+    let user = std::env::var("USER").unwrap();
+    let release_id = env
+        .iter()
+        .find(|(name, _)| name == "NENO_RELEASE_ID")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    assert!(release_id.starts_with("0.1.0"), "{release_id:?}");
+    let expected = [
+        ("COLORTERM", "truecolor"),
+        ("HOME", sandbox.home.to_str().unwrap()),
+        ("LANG", "C.UTF-8"),
+        ("LOGNAME", &user),
+        ("NENO_RELEASE_ID", &release_id),
+        ("NENO_SESSION_ID", &session),
+        (
+            "PATH",
+            "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin",
+        ),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm-256color"),
+        ("USER", &user),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert_eq!(env, expected);
+}
+
+#[test]
+fn programs_in_the_session_start_with_no_signals_ignored() {
+    let sandbox = Sandbox::new();
+    // Created the way `nohup` would: with hangups and more ignored.
+    let output = sandbox
+        .shell("trap '' HUP INT QUIT TERM USR1; exec \"$NENO_SERVER\" session create")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let session = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    sandbox.track(&session);
+    let mut attacher = sandbox.attach(&session);
+
+    // grep is a child of the shell, so it starts with whatever was ignored
+    // before the shell started.
+    attacher.type_bytes(b"grep SigIgn /proc/self/status\n");
+
+    let line = attacher.wait_for_line("grep's ignored signals", |line| line.starts_with("SigIgn:"));
+    let ignored = u64::from_str_radix(line["SigIgn:".len()..].trim(), 16).unwrap();
+    // Signals 1-31. The C library reserves 32-34 for itself; its
+    // posix_spawn marks them ignored, and it installs its own handlers
+    // whenever it needs them.
+    assert_eq!(ignored & 0x7fff_ffff, 0, "ignored signals: {ignored:#x}");
+}

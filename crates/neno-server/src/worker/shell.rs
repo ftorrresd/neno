@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::atomic::AtomicBool;
 
 use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
@@ -102,9 +103,10 @@ fn passwd_entry(uid: u32) -> Option<Passwd> {
 ///
 /// This step exists because only the child can make itself a session leader
 /// and take a controlling terminal, and std's `pre_exec` hook is `unsafe`.
-/// `exec` resets SIGPIPE and the signal mask, so the shell starts with
-/// default signal handling.
+/// It also undoes signals ignored by whoever created the Session (`nohup`,
+/// say), which would otherwise survive `exec` into every program in it.
 pub fn exec_login_shell(shell: &Path) -> ExitCode {
+    reset_signal_dispositions();
     if let Err(error) = rustix::process::setsid() {
         eprintln!("neno: cannot start a new session: {error}");
     }
@@ -119,6 +121,20 @@ pub fn exec_login_shell(shell: &Path) -> ExitCode {
     let error = login_command(Path::new("/bin/sh")).exec();
     eprintln!("neno: cannot start /bin/sh: {error}");
     ExitCode::from(127)
+}
+
+/// `exec` resets every caught signal to its default action but keeps
+/// ignored ones ignored. So catch every signal that can be caught: after
+/// `exec`, none is ignored. (std's `exec` also resets SIGPIPE and the signal
+/// mask.) The C library refuses the real-time signals it reserves for itself,
+/// which it handles on its own.
+fn reset_signal_dispositions() {
+    static CAUGHT: AtomicBool = AtomicBool::new(false);
+    for signal in 1..=64 {
+        if !signal_hook::consts::FORBIDDEN.contains(&signal) {
+            let _ = signal_hook::flag::register(signal, &CAUGHT);
+        }
+    }
 }
 
 fn login_command(shell: &Path) -> Command {
