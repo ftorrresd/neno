@@ -426,3 +426,53 @@ fn a_damaged_release_is_replaced_on_ubuntu_20_04() {
         assert_installed(&fixture, &repaired);
     });
 }
+
+/// Login scripts that print on stdout are explained; text on stderr is
+/// harmless.
+fn noisy_login_scripts(distro: Distro) {
+    let Some(fixture) = Fixture::start(distro, HostOptions::default()) else {
+        return;
+    };
+    // Above the early `return` that some distributions' ~/.bashrc has for
+    // non-interactive shells.
+    fixture.sh(
+        TEST_USER,
+        "sed -i '1i echo \"Welcome to the cluster\"' ~/.bashrc",
+    );
+    runtime().block_on(async {
+        let connection = fixture.connect().await;
+        let error = ensure_installed(&connection, &fixture.release, &InstallOptions::default())
+            .await
+            .expect_err("noisy login scripts");
+        match &error {
+            InstallError::NoisyLoginScripts { output } => {
+                assert_eq!(output, "Welcome to the cluster\n")
+            }
+            other => panic!("expected NoisyLoginScripts, got {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.contains("login scripts") && message.contains("Welcome to the cluster"),
+            "{message}"
+        );
+
+        fixture.sh(
+            TEST_USER,
+            "sed -i '1s/.*/echo \"Welcome to the cluster\" >\\&2/' ~/.bashrc",
+        );
+        let installed = ensure_installed(&connection, &fixture.release, &InstallOptions::default())
+            .await
+            .expect("install with text on stderr only");
+        assert_installed(&fixture, &installed);
+    });
+}
+
+#[test]
+fn noisy_login_scripts_are_explained_on_debian_11() {
+    noisy_login_scripts(Distro::Debian11);
+}
+
+#[test]
+fn noisy_login_scripts_are_explained_on_almalinux_9() {
+    noisy_login_scripts(Distro::AlmaLinux9);
+}
