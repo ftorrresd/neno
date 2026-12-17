@@ -1,0 +1,20 @@
+[package]
+name = "neno-vt"
+description = "libghostty-vt, built from a pinned release and linked statically, behind a safe Rust API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+links = "ghostty-vt"
+
+[build-dependencies]
+sha2 = "0.11"
+
+# The only crate allowed to use `unsafe`: it holds every libghostty-vt FFI call.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
