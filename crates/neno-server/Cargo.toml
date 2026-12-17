@@ -9,7 +9,9 @@ publish.workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+crc32fast = "1.5"
 mimalloc = { version = "0.1", default-features = false }
+miniz_oxide = "0.9"
 neno-proto = { path = "../neno-proto" }
 neno-vt = { path = "../neno-vt" }
 nix = { version = "0.32", default-features = false }

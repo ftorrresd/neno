@@ -1588,7 +1588,9 @@ name = "neno-server"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crc32fast",
  "mimalloc",
+ "miniz_oxide 0.9.1",
  "neno-client-core",
  "neno-proto",
  "neno-test-hosts",

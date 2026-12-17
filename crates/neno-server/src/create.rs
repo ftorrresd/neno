@@ -21,6 +21,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::layout::{Layout, ensure_private_dir};
 use crate::record::{LOG_FILE, SessionId};
+use crate::worker::SavingOptions;
 
 /// How long a worker may take to report that it is ready.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,6 +50,8 @@ pub struct CreateOptions {
     pub replay_buffer: usize,
     /// The Session's name, if it has one.
     pub name: Option<String>,
+    /// How the worker saves the Session's screen.
+    pub saving: SavingOptions,
 }
 
 /// Starts a worker for a new Session and returns the Session's ID once the
@@ -91,7 +94,12 @@ fn start_worker(
         .args(["--session", session.as_str()])
         .args(["--cols", &options.cols.to_string()])
         .args(["--rows", &options.rows.to_string()])
-        .args(["--replay-buffer", &options.replay_buffer.to_string()]);
+        .args(["--replay-buffer", &options.replay_buffer.to_string()])
+        .args(["--storage-quota", &options.saving.storage_quota.to_string()])
+        .args([
+            "--snapshot-interval-ms",
+            &options.saving.snapshot_interval.as_millis().to_string(),
+        ]);
     if let Some(name) = &options.name {
         // One argument, so a name starting with `-` isn't taken for an option.
         command.arg(format!("--name={name}"));
