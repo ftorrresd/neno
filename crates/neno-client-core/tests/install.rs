@@ -173,17 +173,89 @@ fn assert_installed(fixture: &Fixture, installed: &InstalledRelease) {
     );
 }
 
-#[test]
-fn installs_into_the_home_directory_on_almalinux_9() {
-    let Some(fixture) = Fixture::start(Distro::AlmaLinux9, HostOptions::default()) else {
+/// sshd with no `Subsystem` line: no SFTP.
+fn without_sftp() -> HostOptions {
+    HostOptions {
+        root_setup: Some(
+            "grep -rl '^Subsystem' /etc/ssh | xargs -r sed -i '/^Subsystem/d'".to_owned(),
+        ),
+        ..HostOptions::default()
+    }
+}
+
+/// Whether the Host accepts an SFTP subsystem request.
+async fn sftp_available(connection: &SshConnection) -> bool {
+    let mut channel = connection.open_session_channel().await.unwrap();
+    channel.request_subsystem(true, "sftp").await.unwrap();
+    loop {
+        match channel.wait().await {
+            Some(russh::ChannelMsg::Success) => return true,
+            Some(russh::ChannelMsg::Failure) | None => return false,
+            Some(_) => {}
+        }
+    }
+}
+
+/// On every distribution, with SFTP disabled: the first connect installs
+/// the Release, and the next one finds it and changes nothing.
+fn installs_once_without_sftp(distro: Distro) {
+    let Some(fixture) = Fixture::start(distro, without_sftp()) else {
         return;
     };
     runtime().block_on(async {
         let connection = fixture.connect().await;
+        assert!(!sftp_available(&connection).await, "SFTP is disabled");
+
         let installed = ensure_installed(&connection, &fixture.release, &InstallOptions::default())
             .await
             .expect("install");
         assert_eq!(installed.outcome, InstallOutcome::Installed);
+        assert_eq!(installed.releases, [fixture.release.release_id()]);
         assert_installed(&fixture, &installed);
+        let binary = format!("{}/neno-server", fixture.release_dir());
+        let before = fixture.sh(TEST_USER, &format!("stat -c '%i %Y' {binary}"));
+
+        let again = fixture.connect().await;
+        let second = ensure_installed(&again, &fixture.release, &InstallOptions::default())
+            .await
+            .expect("install again");
+        assert_eq!(second.outcome, InstallOutcome::AlreadyInstalled);
+        assert_eq!(second.server_path, installed.server_path);
+        assert_installed(&fixture, &second);
+        assert_eq!(
+            fixture.sh(TEST_USER, &format!("stat -c '%i %Y' {binary}")),
+            before,
+            "the installed binary was left alone"
+        );
     });
+}
+
+#[test]
+fn installs_once_on_almalinux_8() {
+    installs_once_without_sftp(Distro::AlmaLinux8);
+}
+
+#[test]
+fn installs_once_on_almalinux_9() {
+    installs_once_without_sftp(Distro::AlmaLinux9);
+}
+
+#[test]
+fn installs_once_on_ubuntu_20_04() {
+    installs_once_without_sftp(Distro::Ubuntu2004);
+}
+
+#[test]
+fn installs_once_on_ubuntu_24_04() {
+    installs_once_without_sftp(Distro::Ubuntu2404);
+}
+
+#[test]
+fn installs_once_on_debian_11() {
+    installs_once_without_sftp(Distro::Debian11);
+}
+
+#[test]
+fn installs_once_on_centos_7() {
+    installs_once_without_sftp(Distro::CentOS7);
 }
