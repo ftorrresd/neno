@@ -389,8 +389,14 @@ fn sessions_through_the_bridge(distro: Distro) {
             SessionState::Running
         );
 
-        // Terminate it while attached.
-        bridge.terminate_session(&id).await.unwrap();
+        // The terminal channel outlives the Bridge that opened it.
+        bridge.close().await;
+        run(&mut recovered, "echo still-$((5+5))", "still-10").await;
+
+        // Another Client terminates it while it is attached.
+        let laptop = fixture.connect("laptop").await;
+        assert_eq!(laptop.installed.outcome, InstallOutcome::AlreadyInstalled);
+        laptop.bridge.terminate_session(&id).await.unwrap();
         wait_for_event(&mut recovered, "the end", |e| {
             matches!(
                 e,
@@ -401,8 +407,7 @@ fn sessions_through_the_bridge(distro: Distro) {
             )
         })
         .await;
-        assert!(bridge.list_sessions().await.unwrap().is_empty());
-        bridge.close().await;
+        assert!(laptop.bridge.list_sessions().await.unwrap().is_empty());
     });
 }
 

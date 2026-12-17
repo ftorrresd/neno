@@ -264,7 +264,13 @@ impl Launcher {
                     .await
                     .map_err(|error| BridgeError::Launch(error.to_string()))?;
                 let (read_half, write_half) = channel.split();
-                tokio::spawn(read_ssh(read_half, queue));
+                // The reader keeps the connection open while its channel
+                // is: dropping the last handle closes the socket.
+                let connection = connection.clone();
+                tokio::spawn(async move {
+                    read_ssh(read_half, queue).await;
+                    drop(connection);
+                });
                 Sender::Ssh(write_half)
             }
             Launcher::Local { program, env } => {
