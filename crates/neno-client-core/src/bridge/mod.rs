@@ -49,8 +49,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, CreateSession, Diagnose, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION,
-    Ping, RemoveUnusedReleases, RenameSession, Terminate, capability,
+    Body, CreateSession, Diagnose, Envelope, GetStorage, Hello, ListSessions, MoveSession,
+    PROTOCOL_REVISION, Ping, RemoveUnusedReleases, RenameSession, Terminate, capability,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -509,6 +509,34 @@ impl Bridge {
         match self.request("a clean-up of Releases", body).await? {
             Body::ReleasesRemoved(removed) => Ok(removed.release_ids),
             other => Err(unexpected("ReleasesRemoved", &other)),
+        }
+    }
+
+    /// Moves a Session of an older Release onto this bridge's Release
+    /// (ADR 0009): ends the programs running in it and Recovers it here
+    /// with its screen, scrollback, working directory and history. Only
+    /// call this once the user has confirmed (see
+    /// [`crate::releases::HostSessions::move_session`]). Returns the Session
+    /// as it is now. Clients attached to it see their connection close, as
+    /// after a shutdown. Refused with `InvalidArgument` if it runs on this
+    /// Release already, or a newer one; [`BridgeError::Unsupported`] if the
+    /// bridge can't Move Sessions (Releases before this one).
+    pub async fn move_session(&self, session_id: &str) -> Result<SessionSummary, BridgeError> {
+        if !self.server.has(capability::MOVE) {
+            return Err(BridgeError::Unsupported {
+                release_id: self.server.release_id.clone(),
+                missing: vec![capability::MOVE.to_owned()],
+            });
+        }
+        let body = Body::MoveSession(MoveSession {
+            session_id: session_id.to_owned(),
+        });
+        match self.request("a Move", body).await? {
+            Body::SessionMoved(moved) => moved
+                .session
+                .map(Into::into)
+                .ok_or_else(|| BridgeError::Protocol("SessionMoved without a Session".into())),
+            other => Err(unexpected("SessionMoved", &other)),
         }
     }
 

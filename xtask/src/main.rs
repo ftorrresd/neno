@@ -18,13 +18,22 @@ const SERVER_TARGET: &str = "x86_64-unknown-linux-musl";
 /// Client's floor (`0.1.0-0`).
 const OLDER_RELEASE_ID: &str = "0.1.0-0.older";
 
+/// The libghostty-vt snapshot format the older Release claims (ticket 18):
+/// it stands in for a Release built on another libghostty-vt, so it and
+/// this tree's Clients sync through plain terminal output, and this tree's
+/// `neno-server` can't read its saved snapshots without its own binary.
+const OLDER_SNAPSHOT_FORMAT: &str = "ghostty-vt-1.0.0-older/snapshot-v1";
+
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  build-server [--release-id ID]   build the static neno-server (release, musl);
+  build-server [--release-id ID] [--snapshot-format F]
+                                   build the static neno-server (release, musl);
                                    with an ID, in a target directory of its own
-                                   (target/release-ids/ID), so Releases coexist
+                                   (target/release-ids/ID), so Releases coexist;
+                                   with a format, claiming that libghostty-vt
+                                   snapshot format (tests only)
   golden [--update]                check the renderer's golden images; --update
                                    rewrites them (review the PNG diff)
   fuzz [--seconds N] [TARGET...]   run the fuzz targets (all, or those named) for
@@ -37,8 +46,9 @@ commands:
                                    every Host image, and the Client core over SSH
                                    (builds the images; needs podman). --distro
                                    keeps only the tests named after that distro.
-                                   Also builds an older Release (ID 0.1.0-0.older)
-                                   for the tests of Releases side by side
+                                   Also builds an older Release (ID 0.1.0-0.older,
+                                   another snapshot format) for the tests of
+                                   Releases side by side
   ci fuzz [--seconds N]            run every fuzz target for N seconds (default 60)
 ";
 
@@ -47,7 +57,9 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["build-server", rest @ ..] => {
-            build_server(release_id(rest)).map(|path| println!("{}", path.display()))
+            let format = option_value(rest, "--snapshot-format").first().copied();
+            build_server_claiming(release_id(rest), format)
+                .map(|path| println!("{}", path.display()))
         }
         ["golden"] => golden(false),
         ["golden", "--update"] => golden(true),
@@ -129,7 +141,22 @@ fn golden(update: bool) -> Result<(), String> {
 /// Release ID of its own goes to `target/release-ids/<ID>`, so builds of
 /// different Releases don't overwrite each other.
 fn build_server(release_id: Option<&str>) -> Result<PathBuf, String> {
+    build_server_claiming(release_id, None)
+}
+
+/// [`build_server`], claiming `snapshot_format` as its libghostty-vt
+/// snapshot format if given (`NENO_TEST_SNAPSHOT_FORMAT`, see
+/// `neno_vt::snapshot_format`).
+fn build_server_claiming(
+    release_id: Option<&str>,
+    snapshot_format: Option<&str>,
+) -> Result<PathBuf, String> {
     let mut command = cargo();
+    // Set or removed, so a build without it never keeps an earlier claim.
+    match snapshot_format {
+        Some(format) => command.env("NENO_TEST_SNAPSHOT_FORMAT", format),
+        None => command.env_remove("NENO_TEST_SNAPSHOT_FORMAT"),
+    };
     let mut target_dir = target_dir();
     if let Some(id) = release_id {
         target_dir = target_dir.join("release-ids").join(id);
@@ -231,7 +258,7 @@ fn ci_hosts(args: &[&str]) -> Result<(), String> {
     };
     let older = match option_value(args, "--older-server-bin").first() {
         Some(path) => PathBuf::from(path),
-        None => build_server(Some(OLDER_RELEASE_ID))?,
+        None => build_server_claiming(Some(OLDER_RELEASE_ID), Some(OLDER_SNAPSHOT_FORMAT))?,
     };
     let canonical = |path: PathBuf| {
         path.canonicalize()

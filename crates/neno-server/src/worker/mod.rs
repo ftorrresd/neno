@@ -30,7 +30,7 @@ mod control;
 mod integration;
 mod outbox;
 mod presentation;
-mod programs;
+pub(crate) mod programs;
 mod pty;
 mod recovery;
 mod replay;
@@ -113,6 +113,9 @@ pub struct WorkerArgs {
     /// Recover the Interrupted Session whose directory this is, instead of
     /// starting a new one (see [`crate::recover`]).
     pub recover: bool,
+    /// The Recovery Moves the Session onto this Release (see
+    /// [`crate::moving`]).
+    pub moved: bool,
 }
 
 /// Runs a Session until its shell exits.
@@ -254,7 +257,7 @@ impl Worker {
         }
         // Recovering: what the Session's last worker left.
         let mut recovery = if args.recover {
-            Some(Recovery::read(&dir)?)
+            Some(Recovery::read(&dir, &session, args.moved)?)
         } else {
             None
         };
