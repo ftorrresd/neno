@@ -348,7 +348,7 @@ fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, Protocol
                 .map_err(|e| internal(request_id, &e))?
                 .ok_or_else(|| internal(request_id, &"the Moved Session ended at once"))?;
             Ok(Body::SessionMoved(SessionMoved {
-                session: Some(summary_message(&summary)),
+                session: Some(Box::new(summary_message(&summary))),
             }))
         }
         Body::Diagnose(_) => Ok(Body::Diagnosis(diagnosis())),
@@ -428,7 +428,7 @@ fn create_session(
         .map_err(|e| internal(request_id, &e))?
         .ok_or_else(|| internal(request_id, &"the new Session ended at once"))?;
     Ok(Body::SessionCreated(SessionCreated {
-        session: Some(summary_message(&summary)),
+        session: Some(Box::new(summary_message(&summary))),
     }))
 }
 
@@ -456,7 +456,7 @@ fn open_recipe_session(
     let sessions = sessions::list_sessions(layout).map_err(|e| internal(request_id, &e))?;
     if let Some(session) = recipe::session_of(sessions, &link) {
         return Ok(Body::RecipeSessionOpened(RecipeSessionOpened {
-            session: Some(summary_message(&session)),
+            session: Some(Box::new(summary_message(&session))),
             created: false,
         }));
     }

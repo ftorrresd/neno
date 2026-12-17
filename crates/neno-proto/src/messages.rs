@@ -1228,8 +1228,8 @@ pub struct RecipeLink {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SessionCreated {
     /// The new Session.
-    #[prost(message, optional, tag = "1")]
-    pub session: Option<SessionSummary>,
+    #[prost(message, optional, boxed, tag = "1")]
+    pub session: Option<Box<SessionSummary>>,
 }
 
 /// Asks a bridge for the Session of a Recipe's Tab (ADR 0017): a Session
@@ -1249,8 +1249,8 @@ pub struct OpenRecipeSession {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RecipeSessionOpened {
     /// The Session: running, or Interrupted if an existing one is.
-    #[prost(message, optional, tag = "1")]
-    pub session: Option<SessionSummary>,
+    #[prost(message, optional, boxed, tag = "1")]
+    pub session: Option<Box<SessionSummary>>,
     /// Whether the bridge created it now (so its commands run), rather than
     /// finding it.
     #[prost(bool, tag = "2")]
@@ -1488,8 +1488,8 @@ pub struct MoveSession {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SessionMoved {
     /// The Session as it is now.
-    #[prost(message, optional, tag = "1")]
-    pub session: Option<SessionSummary>,
+    #[prost(message, optional, boxed, tag = "1")]
+    pub session: Option<Box<SessionSummary>>,
 }
 
 /// Asks a bridge what may keep neno from working on its machine: what

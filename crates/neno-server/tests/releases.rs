@@ -101,7 +101,7 @@ impl RawBridge {
                 session: Some(session),
             }) => {
                 sandbox.track(&session.session_id);
-                session
+                *session
             }
             other => panic!("expected SessionCreated, got {other:?}"),
         }

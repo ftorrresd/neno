@@ -199,6 +199,12 @@ impl Interruption {
     }
 }
 
+impl From<Box<neno_proto::SessionSummary>> for SessionSummary {
+    fn from(summary: Box<neno_proto::SessionSummary>) -> SessionSummary {
+        (*summary).into()
+    }
+}
+
 impl From<neno_proto::SessionSummary> for SessionSummary {
     fn from(summary: neno_proto::SessionSummary) -> SessionSummary {
         let state = match summary.state() {
