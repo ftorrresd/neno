@@ -51,6 +51,8 @@ struct Headless {
     ops: Vec<WindowOp>,
     maximized: bool,
     cursor: Option<CursorShape>,
+    /// Where the input method composes, while it is on.
+    ime: Option<(u32, u32, u32, u32)>,
 }
 
 impl Headless {
@@ -65,6 +67,7 @@ impl Headless {
             ops: Vec::new(),
             maximized: false,
             cursor: None,
+            ime: None,
         }
     }
 
@@ -117,6 +120,19 @@ impl Surface for Headless {
         }
         self.frames += 1;
         Ok(())
+    }
+
+    fn enable_ime(&mut self, cursor: (u32, u32, u32, u32)) {
+        self.ime = Some(cursor);
+    }
+
+    fn set_ime_cursor(&mut self, cursor: (u32, u32, u32, u32)) {
+        assert!(self.ime.is_some(), "the input method is on");
+        self.ime = Some(cursor);
+    }
+
+    fn disable_ime(&mut self) {
+        self.ime = None;
     }
 
     fn drag_window(&mut self) {
@@ -946,4 +962,48 @@ fn a_tab_that_cannot_attach_closes_and_a_banner_says_why() {
     dismiss_banner(&mut window);
     assert!(window.connection().ui().banners().is_empty());
     assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn the_input_method_composes_a_new_name_in_the_rename_dialog() {
+    let mut window = window_with_a_session();
+    let terminal_cursor = window.surface.ime.expect("the input method is on");
+    assert!(terminal_cursor.1 >= TITLE_BAR, "{terminal_cursor:?}");
+    let tab = window.tab_id(0);
+    // Output while the dialog is open moves the terminal's cursor.
+    window.type_text("(sleep 1; echo moved-$((1+1))) &\r");
+    window.wait_for_prompt();
+
+    window.double_click(TitleBarHit::Tab(tab));
+    let field = window
+        .connection_mut()
+        .layout()
+        .overlay
+        .and_then(|o| o.dialog().and_then(|d| d.field(0)))
+        .expect("the name field");
+    let at_field = (field.x, field.y, field.width, field.height);
+    assert_eq!(window.surface.ime, Some(at_field));
+
+    window.event(Event::ImePreedit {
+        text: "にほ".to_owned(),
+        cursor: Some((6, 6)),
+    });
+    // The input method stays at the field.
+    window.wait_for_text("moved-2");
+    assert_eq!(window.surface.ime, Some(at_field));
+    window.event(Event::ImePreedit {
+        text: String::new(),
+        cursor: None,
+    });
+    window.event(Event::ImeCommit("日本".to_owned()));
+    assert_eq!(
+        window.connection().ui().dialog().unwrap().field_text(0),
+        Some("日本")
+    );
+    window.key(press(Key::Enter, "", None));
+    window.wait_until("the new name", |w| w.tabs() == ["日本"]);
+    // Back at the terminal's cursor.
+    let back = window.surface.ime.expect("the input method is on");
+    assert!(back.1 >= TITLE_BAR, "{back:?}");
+    assert_eq!(window.sessions()[0].0, "日本");
 }

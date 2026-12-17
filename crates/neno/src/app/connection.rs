@@ -320,7 +320,10 @@ impl Connection {
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
             }
         }
-        self.read_sessions(surface)
+        let next = self.read_sessions(surface);
+        // A Tab that went may have taken its rename dialog with it.
+        self.sync_ime(surface);
+        next
     }
 
     /// Closes the window: every Session is detached and keeps running on
