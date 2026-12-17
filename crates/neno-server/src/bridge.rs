@@ -11,16 +11,20 @@
 //! After `Hello`, the first request decides what the channel is (see "The
 //! bridge" in `neno_proto`'s messages):
 //!
-//! - **Control channel:** `ListSessions`, `CreateSession`, `GetStorage`, and
-//!   `RenameSession`/`Terminate` naming a Session. Each request runs on a
-//!   thread of its own and is answered by its request ID, so a slow
-//!   Terminate doesn't hold up a listing.
+//! - **Control channel:** `ListSessions`, `CreateSession`, `GetStorage`,
+//!   `RenameSession`/`Terminate` naming a Session, and `RemoveUnusedReleases`
+//!   ([`crate::releases`]). Each request runs on a thread of its own and is
+//!   answered by its request ID, so a slow Terminate doesn't hold up a
+//!   listing.
 //! - **Terminal channel:** `Attach`. The bridge connects to the Session's
 //!   worker, Recovering the Session first if it is Interrupted
 //!   ([`crate::recover`]), passes the Client's own `Hello` and `Attach` on,
 //!   and then copies bytes both ways until either side closes. Frames go
 //!   through untouched, so the worker sees the Client's snapshot format and
-//!   fields this Release may not know.
+//!   fields this Release may not know. A running Session of another Release
+//!   is refused with `OtherRelease`: each Session is served by the bridge of
+//!   its own Release (ADR 0009). An Interrupted one is Recovered onto this
+//!   Release.
 //!
 //! The total storage quota is checked when a Client asks (`GetStorage`,
 //! which the Client sends when it connects) and before every new Session:
@@ -39,16 +43,17 @@ use std::time::Duration;
 
 use neno_proto::{
     Attach, Body, Envelope, ErrorCode, Hello, LENGTH_PREFIX_LEN, PROTOCOL_REVISION, ProtocolError,
-    SessionCreated, SessionEnded, SessionList, SessionState, Storage, decode_payload, frame_len,
+    ReleasesRemoved, SessionCreated, SessionEnded, SessionList, SessionState, Storage,
+    decode_payload, frame_len,
 };
 
 use crate::connect::{ConnectError, connect};
 use crate::create::{self, CreateOptions};
 use crate::layout::Layout;
-use crate::record::{SessionId, session_name};
+use crate::record::{SessionId, SessionRecord, session_name};
 use crate::release::ReleaseIdentity;
 use crate::sessions::{self, RequestError, SessionSummary, State};
-use crate::{recover, storage, worker};
+use crate::{recover, releases, storage, worker};
 
 /// How long a worker may take to answer the bridge's `Hello`.
 const WORKER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -169,7 +174,8 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
                 | Body::CreateSession(_)
                 | Body::GetStorage(_)
                 | Body::RenameSession(_)
-                | Body::Terminate(_)),
+                | Body::Terminate(_)
+                | Body::RemoveUnusedReleases(_)),
             ) => {
                 control = true;
                 running.retain(|handle| !handle.is_finished());
@@ -302,6 +308,9 @@ fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, Protocol
                 ..SessionEnded::default()
             }))
         }
+        Body::RemoveUnusedReleases(_) => releases::remove_unused(layout)
+            .map(|release_ids| Body::ReleasesRemoved(ReleasesRemoved { release_ids }))
+            .map_err(|error| internal(request_id, &format!("cannot remove Releases: {error}"))),
         _ => Err(unexpected(request_id, "not a control request")),
     }
 }
@@ -406,7 +415,10 @@ fn open_session(
     let layout = layout(shared, request_id)?;
     let session = session_id(request_id, &attach.session_id)?;
     let mut stream = match connect(layout, &session) {
-        Ok(stream) => stream,
+        Ok(stream) => {
+            check_release(layout, &session, request_id)?;
+            stream
+        }
         Err(ConnectError::NotRunning(_)) => {
             let size = (attach.cols != 0 || attach.rows != 0).then(|| {
                 let clamp = |n: u32| n.clamp(1, MAX_CELLS) as u16;
@@ -455,6 +467,30 @@ fn open_session(
         .write_all(attach_frame)
         .map_err(|error| internal(request_id, &error))?;
     Ok(stream)
+}
+
+/// Refuses a running Session of another Release: that Release's bridge
+/// serves it (ADR 0009).
+fn check_release(
+    layout: &Layout,
+    session: &SessionId,
+    request_id: u64,
+) -> Result<(), ProtocolError> {
+    let record = SessionRecord::read(&layout.session_dir(session))
+        .map_err(|error| internal(request_id, &error))?;
+    let own = ReleaseIdentity::current().release_id;
+    if record.release_id == own {
+        return Ok(());
+    }
+    Err(ProtocolError::new(
+        ErrorCode::OtherRelease,
+        request_id,
+        format!(
+            "Session {session} runs on neno-server {}, not {own}: attach it through that \
+             Release's bridge",
+            record.release_id
+        ),
+    ))
 }
 
 /// Copies the channel to the worker and the worker to the channel until
