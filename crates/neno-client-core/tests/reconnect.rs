@@ -14,14 +14,15 @@ use std::time::{Duration, Instant};
 
 use neno_client_core::Secret;
 use neno_client_core::bridge::{
-    AttachOptions, AttachedSession, BridgeOptions, ClientIdentity, ConnectOptions, InputError,
-    NewSession, SessionEvent,
+    AttachOptions, AttachedSession, BridgeOptions, ClientIdentity, InputError, NewSession,
+    SessionEvent,
 };
 use neno_client_core::config::Host as ConfigHost;
 use neno_client_core::connection::{
     Connection, ConnectionOptions, ConnectionState, ReconnectPolicy,
 };
 use neno_client_core::install::{InstallOptions, ServerRelease};
+use neno_client_core::releases::{ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER};
 use neno_client_core::ssh::{
     BoxFuture, HostKeyDecision, KeyboardInteractiveRequest, LocalAccount, NewHostKey,
     PasswordRequest, Passwords, Prompter, SshConfig,
@@ -156,24 +157,26 @@ impl Fixture {
 
     fn options(&self, client: &str) -> ConnectionOptions {
         ConnectionOptions {
-            connect: ConnectOptions {
-                ssh_config: SshConfig {
-                    path: self.home.path().join(".ssh/config"),
-                    local: LocalAccount {
-                        user: "alice".to_owned(),
-                        home: self.home.path().to_owned(),
-                        uid: 1000,
-                        host_name: "desk.example.org".to_owned(),
-                    },
-                    neno_known_hosts: self.home.path().join("neno/known_hosts"),
+            ssh_config: SshConfig {
+                path: self.home.path().join(".ssh/config"),
+                local: LocalAccount {
+                    user: "alice".to_owned(),
+                    home: self.home.path().to_owned(),
+                    uid: 1000,
+                    host_name: "desk.example.org".to_owned(),
                 },
-                release: release_under_test(),
+                neno_known_hosts: self.home.path().join("neno/known_hosts"),
+            },
+            releases: HostSessionsOptions {
+                client: ClientRelease::new(release_under_test(), OLDEST_SUPPORTED_SERVER)
+                    .expect("a Client Release"),
                 install: InstallOptions::default(),
                 bridge: BridgeOptions {
                     client: ClientIdentity::new(client),
                     request_timeout: TIMEOUT,
                     ..BridgeOptions::default()
                 },
+                answers: None,
             },
             reconnect: quick(),
             passwords: Passwords::new(),

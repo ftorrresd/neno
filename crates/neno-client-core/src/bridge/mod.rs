@@ -62,7 +62,7 @@ pub(crate) use session::{Channel, open_channel};
 
 use crate::config::Host;
 use crate::install::{InstallOptions, InstalledRelease, ServerRelease, ensure_installed};
-use crate::ssh::{ConfigWarning, Passwords, Prompter, SshConfig};
+use crate::ssh::{ConfigWarning, Prompter, SshConfig};
 use link::{Incoming, Link};
 
 /// The total storage quota a bridge enforces unless told otherwise: 2 GiB.
@@ -275,36 +275,8 @@ pub async fn connect(
     prompter: Arc<dyn Prompter>,
     options: &ConnectOptions,
 ) -> Result<Connected, ConnectError> {
-    connect_with(host, prompter, options, None, &|_| {}).await
-}
-
-/// The steps of [`connect`] after the TCP connection and the Host key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectStep {
-    /// Logging in.
-    Authenticating,
-    /// Installing the Release and starting its bridge.
-    Installing,
-}
-
-/// [`connect`], reporting each step to `progress`, and remembering
-/// passwords in `passwords` (else where ssh_config resolution put them).
-pub(crate) async fn connect_with(
-    host: &Host,
-    prompter: Arc<dyn Prompter>,
-    options: &ConnectOptions,
-    passwords: Option<&Passwords>,
-    progress: &(dyn Fn(ConnectStep) + Send + Sync),
-) -> Result<Connected, ConnectError> {
-    let mut resolved = host.resolve(&options.ssh_config)?;
-    if let Some(passwords) = passwords {
-        resolved.target.passwords = passwords.clone();
-    }
-    let connection = crate::ssh::connect_reporting(&resolved.target, prompter, &|| {
-        progress(ConnectStep::Authenticating)
-    })
-    .await?;
-    progress(ConnectStep::Installing);
+    let resolved = host.resolve(&options.ssh_config)?;
+    let connection = crate::ssh::connect(&resolved.target, prompter).await?;
     let installed = ensure_installed(&connection, &options.release, &options.install).await?;
     let launcher = Launcher::Ssh {
         connection: Arc::new(connection),
@@ -510,20 +482,6 @@ impl Bridge {
         options: AttachOptions,
     ) -> Result<AttachedSession, BridgeError> {
         let mut session = AttachedSession::new(session_id, options, &self.options);
-        self.reattach(&mut session).await?;
-        Ok(session)
-    }
-
-    /// Attaches a Session the way [`Bridge::attach`] does, with `relink`
-    /// attaching it again by itself whenever its channel drops.
-    pub(crate) async fn attach_relinked(
-        &self,
-        session_id: &str,
-        options: AttachOptions,
-        relink: crate::connection::Relink,
-    ) -> Result<AttachedSession, BridgeError> {
-        let mut session = AttachedSession::new(session_id, options, &self.options);
-        session.set_relink(relink);
         self.reattach(&mut session).await?;
         Ok(session)
     }

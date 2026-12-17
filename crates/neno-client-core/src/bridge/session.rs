@@ -196,6 +196,9 @@ pub struct AttachedSession {
     /// For a Session attached through a Connection: how it attaches again
     /// by itself.
     relink: Option<Relink>,
+    /// The Release whose bridge served the last channel: the one to
+    /// attach again through.
+    release: Option<String>,
 }
 
 /// An open terminal channel.
@@ -271,11 +274,14 @@ impl AttachedSession {
             awaiting: false,
             failure: None,
             relink: None,
+            release: None,
         }
     }
 
-    /// Lets the Session attach again by itself whenever its channel drops.
-    pub(crate) fn set_relink(&mut self, relink: Relink) {
+    /// Lets the Session attach again by itself whenever its channel drops,
+    /// from the Connection's current link on.
+    pub(crate) fn set_relink(&mut self, mut relink: Relink) {
+        relink.restart();
         self.relink = Some(relink);
     }
 
@@ -675,7 +681,7 @@ impl AttachedSession {
         if !caught_up {
             relink.failed();
         }
-        relink.request(self.on_activity.clone());
+        relink.request(self.on_activity.clone(), self.release.clone());
         self.events.push_back(SessionEvent::Reconnecting { reason });
     }
 
@@ -724,7 +730,10 @@ impl AttachedSession {
                     return None;
                 }
                 match body {
-                    Body::Hello(_) => self.send_attach(resume),
+                    Body::Hello(hello) => {
+                        self.release = Some(hello.release_id);
+                        self.send_attach(resume);
+                    }
                     Body::Error(error) => self.attach_refused(error),
                     other => self.attach_broken(protocol("Hello", &other)),
                 }

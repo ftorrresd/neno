@@ -17,6 +17,7 @@ use neno_client_core::bridge::{
     Launcher, NewSession, SessionEvent,
 };
 use neno_client_core::connection::{Connection, ConnectionState, ReconnectPolicy};
+use neno_client_core::releases::ReleaseError;
 use neno_proto::{ErrorCode, SyncMethod};
 
 /// The environment variable that marks one Connection's bridge processes.
@@ -372,7 +373,7 @@ async fn disconnecting_closes_attached_sessions() {
     assert_eq!(session.next_event().await, None);
     assert!(matches!(
         connection.list_sessions().await,
-        Err(BridgeError::NotConnected { .. })
+        Err(ReleaseError::Bridge(BridgeError::NotConnected { .. }))
     ));
 }
 
@@ -396,6 +397,9 @@ async fn a_failed_first_connect_waits_for_a_retry() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(matches!(connection.state(), ConnectionState::Failed { .. }));
     let refused = connection.list_sessions().await.unwrap_err();
+    let ReleaseError::Bridge(refused) = refused else {
+        panic!("{refused:?}");
+    };
     assert!(matches!(refused, BridgeError::NotConnected { .. }));
     assert_eq!(refused.code(), None::<ErrorCode>);
 }

@@ -96,4 +96,8 @@ pub enum ConnectError {
     /// The bridge couldn't be started.
     #[error(transparent)]
     Bridge(#[from] BridgeError),
+    /// The Host's Releases couldn't be set up
+    /// ([`crate::releases::HostSessions::open`]).
+    #[error(transparent)]
+    Release(#[from] crate::releases::ReleaseError),
 }

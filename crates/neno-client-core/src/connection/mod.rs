@@ -15,15 +15,17 @@
 //!
 //! - **State.** [`Connection::state`] and [`Connection::states`] (a watch a
 //!   GUI awaits to redraw its window) say where the Connection is. Every
-//!   connect and reconnect reads ssh_config afresh, logs in, makes sure the
-//!   Client's Release is installed, and starts the bridge, as
-//!   [`crate::bridge::connect`] does.
-//! - **Heartbeats.** While connected, the Connection pings the bridge every
-//!   [`ReconnectPolicy::heartbeat_interval`]; a `Pong` that doesn't come
-//!   within [`ReconnectPolicy::heartbeat_timeout`] means the link is dead,
-//!   and the Connection ends it at once. SSH keepalives
-//!   (`ServerAliveInterval`) run underneath, and the control channel
-//!   closing counts too.
+//!   connect and reconnect reads ssh_config afresh, logs in, and opens the
+//!   Host's Sessions across its Releases ([`HostSessions::open`]: the
+//!   Update decision, installing the Client's Release when that needs no
+//!   question, the bridge new Sessions use). [`Connection::sessions`] gives
+//!   the [`HostSessions`] while connected, for the Update prompt.
+//! - **Heartbeats.** While connected, the Connection pings the bridge new
+//!   Sessions use every [`ReconnectPolicy::heartbeat_interval`]; a `Pong`
+//!   that doesn't come within [`ReconnectPolicy::heartbeat_timeout`] means
+//!   the link is dead, and the Connection ends it at once. SSH keepalives
+//!   (`ServerAliveInterval`) run underneath, and are all there is while the
+//!   Host must be Updated (no bridge) or its bridge predates `Ping`.
 //! - **Reconnecting.** After a drop, the Connection tries again and again,
 //!   waiting longer each time with jitter ([`Backoff`]), until it is back,
 //!   the login needs the user ([`ConnectionState::AuthenticationRequired`],
@@ -37,8 +39,9 @@
 //! - **Sessions.** [`Connection::attach`] gives an [`AttachedSession`] that
 //!   attaches again by itself whenever its channel drops (a
 //!   [`SessionEvent::Reconnecting`](crate::bridge::SessionEvent::Reconnecting)
-//!   event, then `Control` and `CaughtUp`), catching up with what it missed
-//!   as any re-attach does. Meanwhile input is refused
+//!   event, then `Control` and `CaughtUp`), through the bridge of the
+//!   Session's own Release, catching up with what it missed as any
+//!   re-attach does. Meanwhile input is refused
 //!   ([`InputError::NotConnected`](crate::bridge::InputError::NotConnected));
 //!   input whose delivery was uncertain when the link dropped is never sent
 //!   again. A Client that was read-only stays read-only: the attach resumes,
@@ -58,16 +61,18 @@ use neno_proto::capability;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use backoff::Backoff;
-pub(crate) use relink::{Found, Links, Relink};
+pub(crate) use relink::{Found, Links, Relink, Route};
 
 use crate::bridge::{
-    AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, ConnectError,
-    ConnectOptions, ConnectStep, Launcher, NewSession, ServerInfo, SessionSummary, StorageReport,
-    connect_with,
+    AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, ConnectError, Launcher,
+    NewSession, ServerInfo, SessionSummary, StorageReport,
 };
 use crate::config::Host;
-use crate::install::{InstallError, InstalledRelease};
-use crate::ssh::{ConfigWarning, Passwords, Prompter, SshError};
+use crate::install::{InstallError, InstallOptions};
+use crate::releases::{
+    ClientRelease, HostSessions, HostSessionsOptions, ReleaseError, UpdateAnswers,
+};
+use crate::ssh::{ConfigWarning, Passwords, Prompter, SshConfig, SshConnection, SshError};
 
 /// How a Connection reconnects and checks its link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,8 +103,10 @@ impl Default for ReconnectPolicy {
 /// How to connect to a Host and stay connected.
 #[derive(Clone, Debug)]
 pub struct ConnectionOptions {
-    /// How to connect: ssh_config, the Release, installing, the bridge.
-    pub connect: ConnectOptions,
+    /// The user's ssh_config, read afresh on every connect.
+    pub ssh_config: SshConfig,
+    /// The Client's Release, installing, bridges and Update answers.
+    pub releases: HostSessionsOptions,
     /// How to reconnect.
     pub reconnect: ReconnectPolicy,
     /// Where passwords that worked are remembered for reconnecting.
@@ -108,13 +115,29 @@ pub struct ConnectionOptions {
 }
 
 impl ConnectionOptions {
-    /// `connect`, with the default reconnect policy and password store.
-    pub fn new(connect: ConnectOptions) -> ConnectionOptions {
+    /// `ssh_config` and `releases`, with the default reconnect policy and
+    /// password store.
+    pub fn new(ssh_config: SshConfig, releases: HostSessionsOptions) -> ConnectionOptions {
         ConnectionOptions {
-            connect,
+            ssh_config,
+            releases,
             reconnect: ReconnectPolicy::default(),
             passwords: Passwords::client(),
         }
+    }
+
+    /// The current user's ssh_config and Update answers, and the
+    /// `neno-server` embedded in this Client, if it was built with one.
+    pub fn for_current_user() -> Option<ConnectionOptions> {
+        Some(ConnectionOptions::new(
+            SshConfig::for_current_user()?,
+            HostSessionsOptions {
+                client: ClientRelease::current()?,
+                install: InstallOptions::default(),
+                bridge: BridgeOptions::default(),
+                answers: UpdateAnswers::default_path(),
+            },
+        ))
     }
 }
 
@@ -128,8 +151,8 @@ pub enum ConnectionState {
     Connecting,
     /// Logging in; the Prompter may be asking the user something.
     Authenticating,
-    /// Making sure the Client's `neno-server` Release is installed, and
-    /// starting its bridge.
+    /// Looking at the Host's `neno-server` Releases, installing the
+    /// Client's when that needs no question, and starting a bridge.
     Installing,
     /// Connected: Sessions can be listed, created and attached.
     Connected,
@@ -151,7 +174,8 @@ pub enum ConnectionState {
         error: Arc<ConnectError>,
     },
     /// Something retrying won't fix by itself (ssh_config, the host key,
-    /// installing). Nothing is tried until [`Connection::retry`].
+    /// installing, a Release that isn't what it says). Nothing is tried
+    /// until [`Connection::retry`].
     Failed {
         /// What went wrong.
         error: Arc<ConnectError>,
@@ -251,9 +275,87 @@ struct Shared {
 /// What the Connection has while it is up.
 #[derive(Default)]
 struct Current {
-    bridge: Option<Arc<Bridge>>,
-    installed: Option<InstalledRelease>,
+    served: Option<Served>,
+    /// The bridge new Sessions use, as it was when the link came up.
+    server: Option<ServerInfo>,
     warnings: Vec<ConfigWarning>,
+}
+
+/// What serves the Host's Sessions while the link is up.
+#[derive(Clone)]
+enum Served {
+    /// Over SSH: every Session through the bridge of its own Release.
+    Releases {
+        sessions: Arc<HostSessions>,
+        ssh: Arc<SshConnection>,
+    },
+    /// One bridge, for [`Connection::over`].
+    Bridge(Arc<Bridge>),
+}
+
+impl Served {
+    /// Where Sessions' terminal channels open.
+    fn route(&self) -> Route {
+        match self {
+            Served::Releases { sessions, .. } => Route::Releases(sessions.clone()),
+            Served::Bridge(bridge) => Route::Launcher(bridge.launcher().clone()),
+        }
+    }
+
+    /// The bridge that lists and creates Sessions.
+    async fn bridge(&self) -> Result<Arc<Bridge>, ReleaseError> {
+        match self {
+            Served::Releases { sessions, .. } => sessions.bridge().await,
+            Served::Bridge(bridge) => Ok(bridge.clone()),
+        }
+    }
+
+    /// Waits until the link is known to be gone, and says why.
+    async fn closed(&self) -> String {
+        match self {
+            Served::Releases { ssh, .. } => {
+                while !ssh.is_closed() {
+                    tokio::time::sleep(CLOSED_CHECK).await;
+                }
+                "the SSH connection closed".to_owned()
+            }
+            Served::Bridge(bridge) => bridge.closed().await,
+        }
+    }
+
+    /// One heartbeat: Ok if the bridge new Sessions use answered in time,
+    /// or there is no bridge to ask.
+    async fn heartbeat(&self, timeout: Duration) -> Result<(), ConnectError> {
+        let timed_out = || BridgeError::Timeout {
+            what: "a heartbeat",
+            after: timeout,
+        };
+        let bridge = match self {
+            Served::Releases { sessions, .. } => {
+                if sessions.release_for_new_sessions().is_none() {
+                    // The Host must be Updated: no bridge to ask.
+                    return Ok(());
+                }
+                // Started again if its control channel closed.
+                tokio::time::timeout(timeout, sessions.bridge())
+                    .await
+                    .map_err(|_| timed_out())??
+            }
+            Served::Bridge(bridge) => bridge.clone(),
+        };
+        if bridge.server().has(capability::PING) {
+            bridge.ping(timeout).await?;
+        }
+        Ok(())
+    }
+
+    /// Ends the link at once, and every channel on it.
+    fn shut_down(&self) {
+        match self {
+            Served::Releases { ssh, .. } => ssh.shut_down(),
+            Served::Bridge(bridge) => bridge.launcher().shut_down(),
+        }
+    }
 }
 
 enum Command {
@@ -271,7 +373,8 @@ enum Dial {
 struct SshDial {
     host: Host,
     prompter: Arc<dyn Prompter>,
-    options: ConnectOptions,
+    ssh_config: SshConfig,
+    releases: HostSessionsOptions,
     passwords: Passwords,
 }
 
@@ -280,12 +383,13 @@ impl Connection {
     /// whatever needs asking, and keeps the Connection up from then on.
     /// Needs a tokio runtime.
     pub fn open(host: Host, prompter: Arc<dyn Prompter>, options: ConnectionOptions) -> Connection {
-        let bridge_options = options.connect.bridge.clone();
+        let bridge_options = options.releases.bridge.clone();
         Connection::start(
             Dial::Ssh(Box::new(SshDial {
                 host,
                 prompter,
-                options: options.connect,
+                ssh_config: options.ssh_config,
+                releases: options.releases,
                 passwords: options.passwords,
             })),
             bridge_options,
@@ -385,14 +489,22 @@ impl Connection {
         }
     }
 
-    /// The Release whose bridge the Connection uses, while connected.
-    pub fn server(&self) -> Option<ServerInfo> {
-        Some(self.current().bridge.as_ref()?.server().clone())
+    /// The Host's Sessions across its Releases while connected over SSH:
+    /// the Update decision and the Update itself, Releases and
+    /// availability. Sessions attached through it directly don't attach
+    /// again by themselves; use [`Connection::attach`] for that.
+    pub fn sessions(&self) -> Option<Arc<HostSessions>> {
+        match self.current().served.as_ref()? {
+            Served::Releases { sessions, .. } => Some(sessions.clone()),
+            Served::Bridge(_) => None,
+        }
     }
 
-    /// What the last connect installed, if it went that far.
-    pub fn installed(&self) -> Option<InstalledRelease> {
-        self.current().installed.clone()
+    /// The bridge new Sessions use, as it was when the link came up: its
+    /// Release, protocol revision and capabilities. `None` while not
+    /// connected, or while the Host must be Updated.
+    pub fn server(&self) -> Option<ServerInfo> {
+        self.current().server.clone()
     }
 
     /// The ssh_config directives the last connect couldn't honour; show
@@ -401,65 +513,81 @@ impl Connection {
         self.current().warnings.clone()
     }
 
-    /// How much storage neno used on the Host when the bridge started.
-    pub fn storage(&self) -> Option<StorageReport> {
-        self.current().bridge.as_ref()?.storage()
+    /// How much storage neno uses on the Host: see
+    /// [`Bridge::check_storage`].
+    pub async fn check_storage(&self) -> Result<StorageReport, ReleaseError> {
+        Ok(self.served()?.bridge().await?.check_storage().await?)
     }
 
-    /// See [`Bridge::check_storage`].
-    pub async fn check_storage(&self) -> Result<StorageReport, BridgeError> {
-        self.bridge()?.check_storage().await
+    /// Every Session on the Host, whatever its Release: see
+    /// [`HostSessions::list_sessions`].
+    pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, ReleaseError> {
+        match self.served()? {
+            Served::Releases { sessions, .. } => sessions.list_sessions().await,
+            Served::Bridge(bridge) => Ok(bridge.list_sessions().await?),
+        }
     }
 
-    /// See [`Bridge::list_sessions`].
-    pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, BridgeError> {
-        self.bridge()?.list_sessions().await
+    /// Starts a Session on the Release new Sessions use.
+    pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, ReleaseError> {
+        match self.served()? {
+            Served::Releases { sessions, .. } => sessions.create_session(new).await,
+            Served::Bridge(bridge) => Ok(bridge.create_session(new).await?),
+        }
     }
 
-    /// See [`Bridge::create_session`].
-    pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, BridgeError> {
-        self.bridge()?.create_session(new).await
+    /// Names a Session, or removes its name (`""`).
+    pub async fn rename_session(&self, session_id: &str, name: &str) -> Result<(), ReleaseError> {
+        match self.served()? {
+            Served::Releases { sessions, .. } => sessions.rename_session(session_id, name).await,
+            Served::Bridge(bridge) => Ok(bridge.rename_session(session_id, name).await?),
+        }
     }
 
-    /// See [`Bridge::rename_session`].
-    pub async fn rename_session(&self, session_id: &str, name: &str) -> Result<(), BridgeError> {
-        self.bridge()?.rename_session(session_id, name).await
+    /// Terminates a Session.
+    pub async fn terminate_session(&self, session_id: &str) -> Result<(), ReleaseError> {
+        match self.served()? {
+            Served::Releases { sessions, .. } => sessions.terminate_session(session_id).await,
+            Served::Bridge(bridge) => Ok(bridge.terminate_session(session_id).await?),
+        }
     }
 
-    /// See [`Bridge::terminate_session`].
-    pub async fn terminate_session(&self, session_id: &str) -> Result<(), BridgeError> {
-        self.bridge()?.terminate_session(session_id).await
-    }
-
-    /// Attaches a Session as [`Bridge::attach`] does; it then attaches
-    /// again by itself whenever its channel drops, until it is detached,
-    /// Ends, or the Connection is disconnected.
+    /// Attaches a Session through the bridge of its own Release (see
+    /// [`HostSessions::attach`]); it then attaches again by itself whenever
+    /// its channel drops, until it is detached, Ends, or the Connection is
+    /// disconnected.
     pub async fn attach(
         &self,
         session_id: &str,
         options: AttachOptions,
-    ) -> Result<AttachedSession, BridgeError> {
-        let bridge = self.bridge()?;
-        let relink = self.relink(&bridge);
-        bridge.attach_relinked(session_id, options, relink).await
+    ) -> Result<AttachedSession, ReleaseError> {
+        let mut session = match self.served()? {
+            Served::Releases { sessions, .. } => sessions.attach(session_id, options).await?,
+            Served::Bridge(bridge) => bridge.attach(session_id, options).await?,
+        };
+        session.set_relink(self.relink());
+        Ok(session)
     }
 
-    /// Attaches `session` again after it was detached or closed, as
-    /// [`Bridge::reattach`] does; it attaches again by itself from then
+    /// Attaches `session` again after it was detached or closed (see
+    /// [`HostSessions::reattach`]); it attaches again by itself from then
     /// on.
-    pub async fn reattach(&self, session: &mut AttachedSession) -> Result<(), BridgeError> {
-        let bridge = self.bridge()?;
+    pub async fn reattach(&self, session: &mut AttachedSession) -> Result<(), ReleaseError> {
+        let served = self.served()?;
         if !session.has_relink() {
-            session.set_relink(self.relink(&bridge));
+            session.set_relink(self.relink());
         }
-        bridge.reattach(session).await
+        match served {
+            Served::Releases { sessions, .. } => sessions.reattach(session).await,
+            Served::Bridge(bridge) => Ok(bridge.reattach(session).await?),
+        }
     }
 
-    fn relink(&self, bridge: &Bridge) -> Relink {
+    fn relink(&self) -> Relink {
         Relink::new(
             self.shared().links.subscribe(),
             self.shared().policy.clone(),
-            bridge.options().storage_quota,
+            self.shared().bridge_options.storage_quota,
         )
     }
 
@@ -467,14 +595,14 @@ impl Connection {
         self.shared().current()
     }
 
-    /// The bridge, while connected.
-    fn bridge(&self) -> Result<Arc<Bridge>, BridgeError> {
-        self.current()
-            .bridge
-            .clone()
-            .ok_or_else(|| BridgeError::NotConnected {
+    /// What serves the Sessions, while connected.
+    fn served(&self) -> Result<Served, ReleaseError> {
+        self.current().served.clone().ok_or_else(|| {
+            BridgeError::NotConnected {
                 state: self.state().to_string(),
-            })
+            }
+            .into()
+        })
     }
 }
 
@@ -491,26 +619,33 @@ impl Shared {
     fn up(&self, up: &Up, epoch: u64) {
         {
             let mut current = self.current();
-            current.bridge = Some(up.bridge.clone());
-            current.installed.clone_from(&up.installed);
+            current.served = Some(up.served.clone());
+            current.server.clone_from(&up.server);
             current.warnings.clone_from(&up.warnings);
         }
         self.set_state(ConnectionState::Connected);
         self.links.send_replace(Links::Up {
             epoch,
-            launcher: up.bridge.launcher().clone(),
+            route: up.served.route(),
         });
+    }
+
+    /// Forgets what served the Sessions.
+    fn forget(&self) {
+        let mut current = self.current();
+        current.served = None;
+        current.server = None;
     }
 
     /// The link is down; it may come back.
     fn down(&self) {
-        self.current().bridge = None;
+        self.forget();
         self.links.send_replace(Links::Down);
     }
 
     /// Closed for good.
     fn stop(&self, done: Option<oneshot::Sender<()>>) {
-        self.current().bridge = None;
+        self.forget();
         self.links
             .send_replace(Links::Closed("the Connection was closed".to_owned()));
         self.set_state(ConnectionState::Disconnected);
@@ -522,15 +657,15 @@ impl Shared {
 
 /// A connected link.
 struct Up {
-    bridge: Arc<Bridge>,
-    installed: Option<InstalledRelease>,
+    served: Served,
+    server: Option<ServerInfo>,
     warnings: Vec<ConfigWarning>,
 }
 
 /// How a phase of the supervisor ended.
 enum Outcome {
     /// Connected, then the link dropped (or a dial failed): why.
-    Dropped(ConnectError),
+    Dropped(Box<ConnectError>),
     /// Disconnect, or every handle is gone.
     Stop(Option<oneshot::Sender<()>>),
 }
@@ -552,17 +687,17 @@ async fn supervise(
                 backoff.reset();
                 epoch += 1;
                 shared.up(&up, epoch);
-                let outcome = connected_phase(&shared, &up.bridge, &mut commands).await;
+                let outcome = connected_phase(&shared, &up.served, &mut commands).await;
                 // Whatever is left of the link goes, and every channel on
                 // it: Sessions attach again over the next one.
-                up.bridge.launcher().shut_down();
+                up.served.shut_down();
                 shared.down();
                 match outcome {
-                    Outcome::Dropped(error) => error,
+                    Outcome::Dropped(error) => *error,
                     Outcome::Stop(done) => return shared.stop(done),
                 }
             }
-            Err(Outcome::Dropped(error)) => error,
+            Err(Outcome::Dropped(error)) => *error,
             Err(Outcome::Stop(done)) => return shared.stop(done),
         };
         let error = Arc::new(error);
@@ -601,7 +736,7 @@ async fn dial_phase(
     tokio::pin!(attempt);
     loop {
         tokio::select! {
-            result = &mut attempt => return result.map_err(Outcome::Dropped),
+            result = &mut attempt => return result.map_err(|error| Outcome::Dropped(Box::new(error))),
             command = commands.recv() => match command {
                 Some(Command::Retry) => {}
                 Some(Command::Disconnect(done)) => return Err(Outcome::Stop(Some(done))),
@@ -613,60 +748,75 @@ async fn dial_phase(
 
 async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
     match dial {
-        Dial::Ssh(ssh) => {
+        Dial::Ssh(dial) => {
             let SshDial {
                 host,
                 prompter,
-                options,
+                ssh_config,
+                releases,
                 passwords,
-            } = &**ssh;
-            let progress = |step: ConnectStep| {
-                shared.set_state(match step {
-                    ConnectStep::Authenticating => ConnectionState::Authenticating,
-                    ConnectStep::Installing => ConnectionState::Installing,
-                });
+            } = &**dial;
+            // ssh_config is read afresh every time: the user may have fixed
+            // it since.
+            let mut resolved = host.resolve(ssh_config)?;
+            resolved.target.passwords = passwords.clone();
+            let ssh = crate::ssh::connect_reporting(&resolved.target, prompter.clone(), &|| {
+                shared.set_state(ConnectionState::Authenticating);
+            })
+            .await?;
+            shared.set_state(ConnectionState::Installing);
+            let ssh = Arc::new(ssh);
+            let sessions = HostSessions::open(ssh.clone(), &host.name, releases.clone()).await?;
+            let server = match sessions.release_for_new_sessions() {
+                Some(_) => Some(sessions.bridge().await?.server().clone()),
+                None => None,
             };
-            let connected =
-                connect_with(host, prompter.clone(), options, Some(passwords), &progress).await?;
             Ok(Up {
-                bridge: Arc::new(connected.bridge),
-                installed: Some(connected.installed),
-                warnings: connected.warnings,
+                served: Served::Releases {
+                    sessions: Arc::new(sessions),
+                    ssh,
+                },
+                server,
+                warnings: resolved.warnings,
             })
         }
         Dial::Launcher(launcher) => {
             let bridge = Bridge::start(launcher.clone(), shared.bridge_options.clone()).await?;
             Ok(Up {
-                bridge: Arc::new(bridge),
-                installed: None,
+                server: Some(bridge.server().clone()),
+                served: Served::Bridge(Arc::new(bridge)),
                 warnings: Vec::new(),
             })
         }
     }
 }
 
-/// Watches a connected link: the control channel, and heartbeats.
+/// How often a Connection over SSH looks whether the SSH connection
+/// closed (its keepalives failed, or the Host closed it).
+const CLOSED_CHECK: Duration = Duration::from_millis(500);
+
+/// Watches a connected link: heartbeats, and the link closing.
 async fn connected_phase(
     shared: &Shared,
-    bridge: &Bridge,
+    served: &Served,
     commands: &mut mpsc::UnboundedReceiver<Command>,
 ) -> Outcome {
     let policy = &shared.policy;
-    let heartbeats = bridge.server().has(capability::PING);
-    loop {
-        let heartbeat = async {
-            if !heartbeats {
-                return std::future::pending().await;
-            }
+    let heartbeats = async {
+        loop {
             tokio::time::sleep(policy.heartbeat_interval).await;
-            bridge.ping(policy.heartbeat_timeout).await
-        };
+            if let Err(error) = served.heartbeat(policy.heartbeat_timeout).await {
+                return error;
+            }
+        }
+    };
+    let closed = served.closed();
+    tokio::pin!(heartbeats, closed);
+    loop {
         tokio::select! {
-            result = heartbeat => if let Err(error) = result {
-                return Outcome::Dropped(error.into());
-            },
-            reason = bridge.closed() => {
-                return Outcome::Dropped(BridgeError::Closed { reason }.into());
+            error = &mut heartbeats => return Outcome::Dropped(Box::new(error)),
+            reason = &mut closed => {
+                return Outcome::Dropped(Box::new(BridgeError::Closed { reason }.into()));
             }
             command = commands.recv() => match command {
                 Some(Command::Retry) => {}
@@ -713,19 +863,32 @@ fn classify(error: &ConnectError) -> Kind {
     match error {
         ConnectError::Config(_) => Kind::Permanent,
         ConnectError::Ssh(error) => classify_ssh(error),
-        ConnectError::Install(error) => match error {
-            InstallError::Ssh(error) => classify_ssh(error),
-            InstallError::TimedOut { .. }
-            | InstallError::UploadIncomplete { .. }
-            | InstallError::InstallBusy { .. } => Kind::Transient,
+        ConnectError::Install(error) => classify_install(error),
+        ConnectError::Bridge(error) => classify_bridge(error),
+        ConnectError::Release(error) => match error {
+            ReleaseError::Install(error) => classify_install(error),
+            ReleaseError::Bridge(error) => classify_bridge(error),
             _ => Kind::Permanent,
         },
-        ConnectError::Bridge(error) => match error {
-            BridgeError::Launch(_) | BridgeError::Closed { .. } | BridgeError::Timeout { .. } => {
-                Kind::Transient
-            }
-            _ => Kind::Permanent,
-        },
+    }
+}
+
+fn classify_install(error: &InstallError) -> Kind {
+    match error {
+        InstallError::Ssh(error) => classify_ssh(error),
+        InstallError::TimedOut { .. }
+        | InstallError::UploadIncomplete { .. }
+        | InstallError::InstallBusy { .. } => Kind::Transient,
+        _ => Kind::Permanent,
+    }
+}
+
+fn classify_bridge(error: &BridgeError) -> Kind {
+    match error {
+        BridgeError::Launch(_) | BridgeError::Closed { .. } | BridgeError::Timeout { .. } => {
+            Kind::Transient
+        }
+        _ => Kind::Permanent,
     }
 }
 

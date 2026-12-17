@@ -1,8 +1,10 @@
 //! How a Session attached through a Connection gets a new terminal channel
 //! after its channel dropped.
 //!
-//! The Connection publishes its link ([`Links`]): up, with the launcher
-//! that opens channels on it, down while it reconnects, or closed for good.
+//! The Connection publishes its link ([`Links`]): up, with the [`Route`]
+//! that opens channels on it (through the bridge of the Session's own
+//! Release, see [`crate::releases`]), down while it reconnects, or closed
+//! for good.
 //! A Session that lost its channel asks its [`Relink`] for a new one: a
 //! task waits until the link is up, opens a channel on it, and hands it to
 //! the Session, which then attaches over it as a resumed attach (see
@@ -12,24 +14,49 @@
 //! Attaches that fail before the replica caught up wait longer each time
 //! ([`Backoff`]), so a Session its worker keeps refusing doesn't spin.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 
 use super::{Backoff, ReconnectPolicy};
-use crate::bridge::{ActivityHandler, Channel, Launcher, open_channel};
+use crate::bridge::{ActivityHandler, BridgeError, Channel, Launcher, open_channel};
+use crate::releases::HostSessions;
 
 /// The Connection's link, as Sessions see it.
 #[derive(Clone, Debug)]
 pub(crate) enum Links {
-    /// Connected: terminal channels open through `launcher`. Each link
-    /// the Connection brings up has an `epoch` of its own.
-    Up { epoch: u64, launcher: Launcher },
+    /// Connected: terminal channels open as `route` says. Each link the
+    /// Connection brings up has an `epoch` of its own.
+    Up { epoch: u64, route: Route },
     /// Not connected now; it may be again.
     Down,
     /// Closed for good, for this reason.
     Closed(String),
+}
+
+/// Where a Session's terminal channels open.
+#[derive(Clone, Debug)]
+pub(crate) enum Route {
+    /// Through this launcher, whatever the Session's Release.
+    Launcher(Launcher),
+    /// Through the bridge of the Session's own Release on the Host.
+    Releases(Arc<HostSessions>),
+}
+
+impl Route {
+    /// The launcher for a Session of `release` (`None`: not known yet).
+    async fn launcher(&self, release: Option<&str>) -> Result<Launcher, String> {
+        let bridge = match (self, release) {
+            (Route::Launcher(launcher), _) => return Ok(launcher.clone()),
+            (Route::Releases(sessions), Some(release)) => sessions.bridge_of(release).await,
+            (Route::Releases(sessions), None) => sessions.bridge().await,
+        };
+        bridge
+            .map(|bridge| bridge.launcher().clone())
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// What a Session waiting for a new channel gets.
@@ -153,7 +180,11 @@ impl Relink {
 
     /// Starts looking for a new channel; `on_activity` is called once one
     /// is found (or the Connection closed).
-    pub(crate) fn request(&mut self, on_activity: Option<ActivityHandler>) {
+    pub(crate) fn request(
+        &mut self,
+        on_activity: Option<ActivityHandler>,
+        release: Option<String>,
+    ) {
         let delay = if self.failures == 0 {
             Duration::ZERO
         } else {
@@ -169,7 +200,14 @@ impl Relink {
         let policy = self.policy.clone();
         let quota = self.storage_quota;
         self.runtime.spawn(async move {
-            let result = find(links, delay, policy, quota, on_activity.clone()).await;
+            let looking = Looking {
+                delay,
+                policy,
+                storage_quota: quota,
+                on_activity: on_activity.clone(),
+                release,
+            };
+            let result = find(links, looking).await;
             if found.send(result).is_ok()
                 && let Some(on_activity) = on_activity
             {
@@ -206,21 +244,37 @@ const GONE: &str = "the Connection is gone";
 /// Waits `delay`, then until the link is up, and opens a channel on it.
 /// Opening fails while a dropping link isn't noticed yet: then it waits for
 /// the link to change, or tries again after a while.
-async fn find(
-    mut links: watch::Receiver<Links>,
+/// What a task looking for a channel needs.
+struct Looking {
+    /// How long to wait first.
     delay: Duration,
     policy: ReconnectPolicy,
     storage_quota: u64,
     on_activity: Option<ActivityHandler>,
-) -> Found {
+    /// The Session's Release, whose bridge serves it.
+    release: Option<String>,
+}
+
+async fn find(mut links: watch::Receiver<Links>, looking: Looking) -> Found {
+    let Looking {
+        delay,
+        policy,
+        storage_quota,
+        on_activity,
+        release,
+    } = looking;
     tokio::time::sleep(delay).await;
     let mut backoff = Backoff::new(&policy);
     loop {
         let links_now = links.borrow_and_update().clone();
         match links_now {
             Links::Closed(reason) => return Found::Closed(reason),
-            Links::Up { epoch, launcher } => {
-                match launcher.launch(storage_quota, on_activity.clone()).await {
+            Links::Up { epoch, route } => {
+                let launched = match route.launcher(release.as_deref()).await {
+                    Ok(launcher) => launcher.launch(storage_quota, on_activity.clone()).await,
+                    Err(error) => Err(BridgeError::Launch(error)),
+                };
+                match launched {
                     Ok(link) => {
                         return Found::Channel {
                             channel: open_channel(link),
