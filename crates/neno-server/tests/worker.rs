@@ -78,7 +78,8 @@ fn the_shell_is_a_login_shell_started_from_a_scrubbed_environment() {
     let shell = attacher.shell_pid();
 
     let cmdline = fs::read(format!("/proc/{shell}/cmdline")).unwrap();
-    assert_eq!(cmdline, b"-bash\0", "argv[0] marks a login shell");
+    // bash also gets neno's shell integration (see shell_integration.rs).
+    assert_eq!(cmdline, b"-bash\0--posix\0", "argv[0] marks a login shell");
     let cwd = fs::read_link(format!("/proc/{shell}/cwd")).unwrap();
     assert_eq!(cwd, sandbox.home);
 
@@ -94,6 +95,8 @@ fn the_shell_is_a_login_shell_started_from_a_scrubbed_environment() {
         })
         .collect();
     env.sort();
+    // ENV names neno's bash integration (see shell_integration.rs).
+    env.retain(|(name, _)| name != "ENV");
     let user = std::env::var("USER").unwrap();
     let release_id = env
         .iter()

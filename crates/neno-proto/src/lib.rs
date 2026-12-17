@@ -41,8 +41,8 @@ pub use frame::{
 };
 pub use messages::{
     Attach, Attached, Body, DescribeSession, Detach, Detached, Envelope, Error, ErrorCode, Hello,
-    Input, MAX_SESSION_NAME_LEN, Output, RenameSession, Resize, SessionChanged, SessionEnded,
-    SessionInfo, Terminate,
+    Input, MAX_SESSION_NAME_LEN, Output, PromptState, RenameSession, Resize, SessionChanged,
+    SessionEnded, SessionInfo, Terminate,
 };
 
 /// The revision of the bridge protocol this Release speaks. Within a Client's

@@ -226,3 +226,47 @@ fn bash_starts_up_like_a_plain_login_shell() {
                 && entry.contains(&format!("{}/bin:", sandbox.home.display())))
     );
 }
+
+/// What `session list` knows about the Session's prompt: the number of
+/// prompts reported so far, and the exit status the last one reported.
+fn prompt_report(sandbox: &Sandbox, session: &str) -> Option<(u64, i64)> {
+    let listed = sandbox.listed(session)?;
+    let prompt = &listed["prompt"];
+    Some((prompt["prompts"].as_u64()?, prompt["exit_status"].as_i64()?))
+}
+
+/// Waits until the Session has reported more than `after` prompts, and
+/// returns the latest report and the Session's listed directory.
+fn next_prompt(sandbox: &Sandbox, session: &str, after: u64) -> ((u64, i64), String) {
+    common::wait_for("a prompt report", || {
+        let report = prompt_report(sandbox, session).filter(|&(prompts, _)| prompts > after)?;
+        let cwd = sandbox.listed(session)?["cwd"].as_str()?.to_owned();
+        Some((report, cwd))
+    })
+}
+
+#[test]
+fn each_prompt_tells_the_worker_how_the_last_command_ended_and_where_the_shell_is() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    attacher.shell_pid();
+    let (first, _) = next_prompt(&sandbox, &session, 0);
+    assert_eq!(sandbox.listed(&session).unwrap()["prompt"]["shell"], "bash");
+
+    // The directory as the shell names it, through a symbolic link.
+    fs::create_dir(sandbox.home.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", sandbox.home.join("link")).unwrap();
+    attacher.type_bytes(b"cd ~/link && (exit 3)\n");
+    let ((prompts, status), cwd) = next_prompt(&sandbox, &session, first.0);
+    assert_eq!(status, 3);
+    assert_eq!(cwd, sandbox.home.join("link").to_str().unwrap());
+
+    // An empty command line is a prompt too; it keeps the status.
+    attacher.type_bytes(b"\n");
+    let ((again, status), _) = next_prompt(&sandbox, &session, prompts);
+    assert_eq!((again, status), (prompts + 1, 3));
+    attacher.type_bytes(b"true\n");
+    let ((_, status), _) = next_prompt(&sandbox, &session, again);
+    assert_eq!(status, 0);
+}

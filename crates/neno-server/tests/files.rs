@@ -52,14 +52,25 @@ fn session_state_lives_in_a_private_per_machine_directory() {
     ] {
         assert_eq!(mode(&dir), 0o700, "{}", dir.display());
     }
-    let files: Vec<_> = fs::read_dir(&session_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let files = files_in(&session_dir);
     assert!(!files.is_empty());
     for file in files {
-        assert_eq!(mode(&file), 0o600, "{}", file.display());
+        let wanted = if file.is_dir() { 0o700 } else { 0o600 };
+        assert_eq!(mode(&file), wanted, "{}", file.display());
     }
+}
+
+/// Everything under `dir`, at any depth.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_in(&path));
+        }
+        files.push(path);
+    }
+    files
 }
 
 #[test]
