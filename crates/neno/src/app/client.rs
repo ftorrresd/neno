@@ -1,54 +1,135 @@
 //! The Client: every window of the process, driven by the platform's event
 //! loop.
+//!
+//! One process holds every window (the `neno` command line reaches it
+//! through [`crate::instance`]), and each Host has at most one window, its
+//! Connection (ADR 0003): opening a Host that has one brings it forward,
+//! so a second window never logs in to the same Host again. The host
+//! picker is a window of its own ([`PickerWindow`]), at most one; a Host
+//! chosen there takes over its window.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use neno_client_core::config::{Host, Reload};
-use neno_platform::{App, Event, Platform, PlatformError, WindowId, WindowOptions};
+use neno_client_core::ssh::SshConfig;
+use neno_platform::{App, Event, Platform, WindowId, WindowOptions};
 use neno_render::Fonts;
 
+use super::commands::Commands;
 use super::config::AppConfig;
-use super::connection::{Closing, Connection, Next};
-use super::core::{Connector, Core};
+use super::connection::{Closing, Connection, Next, WindowRequest};
+use super::core::{Connector, Core, Wake};
+use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
+use super::surface::Surface;
+use crate::instance::{Listener, Opening};
 
-/// The desktop app: one window (Connection) per Host, the client core's
-/// runtime, the config file, and the windows still detaching after they
-/// closed. Run it with [`neno_platform::run`]; the loop ends once the last
-/// window has closed and detached.
+/// The desktop the app's windows live on: the platform's event loop in the
+/// app, a stand-in in tests (no display needed).
+pub trait Desktop {
+    /// Opens a window.
+    fn open_window(&mut self, options: &WindowOptions) -> Result<WindowId, String>;
+    /// An open window.
+    fn window(&mut self, id: WindowId) -> Option<&mut dyn Surface>;
+    /// Closes a window.
+    fn close_window(&mut self, id: WindowId);
+    /// Ends the event loop.
+    fn exit(&mut self);
+}
+
+impl Desktop for Platform<'_> {
+    fn open_window(&mut self, options: &WindowOptions) -> Result<WindowId, String> {
+        Platform::open_window(self, options).map_err(|error| error.to_string())
+    }
+
+    fn window(&mut self, id: WindowId) -> Option<&mut dyn Surface> {
+        Platform::window(self, id).map(|window| window as &mut dyn Surface)
+    }
+
+    fn close_window(&mut self, id: WindowId) {
+        Platform::close_window(self, id);
+    }
+
+    fn exit(&mut self) {
+        Platform::exit(self);
+    }
+}
+
+/// One of the app's windows.
+enum AppWindow {
+    /// A Host's window.
+    Host(Box<Connection>),
+    /// The host picker.
+    Picker(Box<PickerWindow>),
+}
+
+/// The desktop app: one window (Connection) per Host, the host picker,
+/// the client core's runtime, the config file, and the windows still
+/// detaching after they closed. Run it with [`neno_platform::run`]; the
+/// loop ends once the last window has closed and detached.
 pub struct Client {
     connector: Option<Connector>,
     /// The config file, reloaded when it is saved; `None`: the defaults.
     config: Option<AppConfig>,
+    /// The user's ssh_config, whose aliases the host picker lists.
+    ssh_config: Option<SshConfig>,
     look: Look,
     fonts: fn() -> Fonts,
     at_start: Vec<Host>,
     core: Option<Core>,
-    windows: HashMap<WindowId, Connection>,
+    windows: HashMap<WindowId, AppWindow>,
+    /// Each Host's window, by the Host's name.
+    hosts: HashMap<String, WindowId>,
+    /// The host picker's window.
+    picker: Option<WindowId>,
     closing: Vec<Closing>,
+    /// This process is the instance other `neno` processes reach.
+    instance: Option<Listener>,
+    /// What other `neno` processes asked for.
+    requests: Arc<Mutex<Vec<Opening>>>,
 }
 
 impl Client {
     /// A Client that reaches Hosts with `connector` and opens a window on
-    /// each of `hosts` when it starts.
+    /// each of `hosts` when it starts; with none, it shows the host picker
+    /// (there is nothing to restore).
     pub fn new(connector: Connector, hosts: Vec<Host>) -> Client {
         Client {
             connector: Some(connector),
             config: None,
+            ssh_config: None,
             look: Look::default(),
             fonts: Fonts::with_system_fonts,
             at_start: hosts,
             core: None,
             windows: HashMap::new(),
+            hosts: HashMap::new(),
+            picker: None,
             closing: Vec::new(),
+            instance: None,
+            requests: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// Uses the config file's configuration, reloading it whenever it is
-    /// saved, instead of the defaults.
+    /// saved, instead of the defaults. The host picker lists its Hosts and
+    /// adds new ones to it.
     pub fn with_config(mut self, config: AppConfig) -> Client {
         self.config = Some(config);
+        self
+    }
+
+    /// Lists `ssh_config`'s aliases in the host picker.
+    pub fn with_ssh_config(mut self, ssh_config: SshConfig) -> Client {
+        self.ssh_config = Some(ssh_config);
+        self
+    }
+
+    /// Takes the requests of other `neno` processes from `listener` (see
+    /// [`crate::instance`]), until the last window closes.
+    pub fn with_instance(mut self, listener: Listener) -> Client {
+        self.instance = Some(listener);
         self
     }
 
@@ -66,53 +147,355 @@ impl Client {
         self
     }
 
-    /// Opens a window on `host`.
-    pub fn open(
+    /// Starts the client core, watches the config file and opens the first
+    /// windows. `wake` wakes the event loop, which then calls
+    /// [`Client::wake_up`].
+    pub fn start(&mut self, desktop: &mut dyn Desktop, wake: Wake) {
+        let connector = self.connector.take().expect("started once");
+        match Core::new(connector, wake.clone()) {
+            Ok(core) => self.core = Some(core),
+            Err(error) => {
+                eprintln!("neno: cannot start the client core: {error}");
+                desktop.exit();
+                return;
+            }
+        }
+        if let Some(config) = &mut self.config
+            && let Err(error) = config.watch(wake.clone())
+        {
+            eprintln!(
+                "neno: cannot watch {} for changes: {error}",
+                config.live().path().display()
+            );
+        }
+        if let Some(instance) = &self.instance {
+            let requests = self.requests.clone();
+            let wake = wake.clone();
+            let served = instance.serve(move |opening| {
+                requests
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(opening);
+                wake();
+            });
+            if let Err(error) = served {
+                eprintln!("neno: other neno commands can't reach this one: {error}");
+            }
+        }
+        let hosts = std::mem::take(&mut self.at_start);
+        if hosts.is_empty() {
+            self.choose_host(desktop, None);
+        }
+        for host in hosts {
+            self.open_host(desktop, host, None);
+        }
+        self.exit_when_done(desktop);
+    }
+
+    /// Opens or focuses what another `neno` process (or the command line)
+    /// asked for: a Host's window, or the host picker. Returns the window.
+    pub fn request(&mut self, desktop: &mut dyn Desktop, opening: Opening) -> Option<WindowId> {
+        let token = opening.activation_token;
+        match opening.host {
+            Some(name) => {
+                let host = self.host_named(&name);
+                self.open_host(desktop, host, token)
+            }
+            None => self.choose_host(desktop, token),
+        }
+    }
+
+    /// Opens a window on `host`, or brings its window forward if it has
+    /// one: a Host never gets a second window, nor a second login.
+    pub fn open_host(
         &mut self,
-        platform: &mut Platform<'_>,
+        desktop: &mut dyn Desktop,
         host: Host,
-    ) -> Result<WindowId, PlatformError> {
-        // A `Platform` exists only once the event loop runs, after
-        // `started` made the core.
-        let core = self.core.as_ref().expect("the Client has started");
+        activation_token: Option<String>,
+    ) -> Option<WindowId> {
+        if let Some(&id) = self.hosts.get(&host.name) {
+            if let Some(window) = desktop.window(id) {
+                window.focus();
+            }
+            return Some(id);
+        }
         let options = WindowOptions {
             title: format!("{} — neno", host.name),
             // neno draws its own title bar, with the Tabs in it.
             decorations: false,
+            activation_token,
             ..WindowOptions::default()
         };
-        let id = platform.open_window(&options)?;
-        let window = platform.window(id).expect("just opened");
+        let id = match desktop.open_window(&options) {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("neno: {error}");
+                return None;
+            }
+        };
+        self.show_host(desktop, id, host);
+        self.picker_choices_changed(desktop);
+        Some(id)
+    }
+
+    /// Shows the host picker: brings its window forward, or opens one.
+    pub fn choose_host(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        activation_token: Option<String>,
+    ) -> Option<WindowId> {
+        if let Some(id) = self.picker {
+            let choices = self.host_choices();
+            if let (Some(AppWindow::Picker(picker)), Some(window)) =
+                (self.windows.get_mut(&id), desktop.window(id))
+            {
+                picker.set_choices(choices, window);
+                window.focus();
+            }
+            return Some(id);
+        }
+        let options = WindowOptions {
+            title: "Open a host — neno".to_owned(),
+            decorations: false,
+            activation_token,
+            ..WindowOptions::default()
+        };
+        let id = match desktop.open_window(&options) {
+            Ok(id) => id,
+            Err(error) => {
+                eprintln!("neno: {error}");
+                return None;
+            }
+        };
+        let window = desktop.window(id).expect("just opened");
+        let picker = PickerWindow::open(self.host_choices(), &self.look, self.commands(), window);
+        self.windows.insert(id, AppWindow::Picker(Box::new(picker)));
+        self.picker = Some(id);
+        Some(id)
+    }
+
+    /// A Host window's Connection.
+    pub fn connection(&self, window: WindowId) -> Option<&Connection> {
+        match self.windows.get(&window) {
+            Some(AppWindow::Host(connection)) => Some(connection),
+            _ => None,
+        }
+    }
+
+    /// Every Host's window.
+    pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Connection)> {
+        self.windows.iter().filter_map(|(id, window)| match window {
+            AppWindow::Host(connection) => Some((*id, &**connection)),
+            AppWindow::Picker(_) => None,
+        })
+    }
+
+    /// The window of the Host named `name`.
+    pub fn host_window(&self, name: &str) -> Option<WindowId> {
+        self.hosts.get(name).copied()
+    }
+
+    /// The host picker's window, while it is open.
+    pub fn picker_window(&self) -> Option<(WindowId, &PickerWindow)> {
+        let id = self.picker?;
+        match self.windows.get(&id) {
+            Some(AppWindow::Picker(picker)) => Some((id, picker)),
+            _ => None,
+        }
+    }
+
+    /// How many windows are open (Hosts' and the host picker).
+    pub fn window_count(&self) -> usize {
+        self.windows.len()
+    }
+
+    /// Handles an event of one of the windows.
+    pub fn window_event(&mut self, desktop: &mut dyn Desktop, id: WindowId, event: Event) {
+        let Some(window) = desktop.window(id) else {
+            return;
+        };
+        match self.windows.get_mut(&id) {
+            Some(AppWindow::Host(connection)) => {
+                let next = connection.event(event, window);
+                let requests = connection.take_requests();
+                if next == Next::Close {
+                    self.close(desktop, id);
+                }
+                self.window_requests(desktop, requests);
+            }
+            Some(AppWindow::Picker(picker)) => {
+                let next = picker.event(event, window);
+                self.picker_next(desktop, id, next);
+            }
+            None => {}
+        }
+        self.exit_when_done(desktop);
+    }
+
+    /// The event loop woke: the config file may have changed, other
+    /// `neno` processes may have asked for windows, and the client core
+    /// may have sent the windows something.
+    pub fn wake_up(&mut self, desktop: &mut dyn Desktop) {
+        self.reload_config(desktop);
+        let openings = std::mem::take(
+            &mut *self
+                .requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for opening in openings {
+            self.request(desktop, opening);
+        }
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for id in ids {
+            let (Some(AppWindow::Host(connection)), Some(window)) =
+                (self.windows.get_mut(&id), desktop.window(id))
+            else {
+                continue;
+            };
+            let next = connection.woken(window);
+            let requests = connection.take_requests();
+            if next == Next::Close {
+                self.close(desktop, id);
+            }
+            self.window_requests(desktop, requests);
+        }
+        self.exit_when_done(desktop);
+    }
+
+    /// Puts `host`'s Connection in window `id` (a new one, or the host
+    /// picker's).
+    fn show_host(&mut self, desktop: &mut dyn Desktop, id: WindowId, host: Host) {
+        // The core exists once the Client has started.
+        let core = self.core.as_ref().expect("the Client has started");
+        let Some(window) = desktop.window(id) else {
+            return;
+        };
+        let name = host.name.clone();
         let mut connection = Connection::open(core, host, (self.fonts)(), &self.look, window);
         if let Some(config) = &self.config {
             connection.configure(config, window);
         }
-        self.windows.insert(id, connection);
-        Ok(id)
-    }
-
-    /// A window's Connection.
-    pub fn connection(&self, window: WindowId) -> Option<&Connection> {
-        self.windows.get(&window)
-    }
-
-    /// Every open window.
-    pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Connection)> {
         self.windows
-            .iter()
-            .map(|(id, connection)| (*id, connection))
+            .insert(id, AppWindow::Host(Box::new(connection)));
+        self.hosts.insert(name, id);
     }
 
-    fn close(&mut self, platform: &mut Platform<'_>, id: WindowId) {
-        if let Some(connection) = self.windows.remove(&id) {
-            platform.close_window(id);
-            self.closing.push(connection.close());
+    fn picker_next(&mut self, desktop: &mut dyn Desktop, id: WindowId, next: PickerNext) {
+        match next {
+            PickerNext::Open => {}
+            PickerNext::Close => self.close(desktop, id),
+            PickerNext::Connect(host) => {
+                if self.hosts.contains_key(&host.name) {
+                    // Its window comes forward; the picker goes.
+                    self.close(desktop, id);
+                    self.open_host(desktop, host, None);
+                } else {
+                    // The picker's window becomes the Host's.
+                    self.windows.remove(&id);
+                    self.picker = None;
+                    if let Some(config) = &mut self.config {
+                        // The form may have just added it: read it now.
+                        config.mark_changed();
+                    }
+                    self.show_host(desktop, id, host);
+                    if let Some(window) = desktop.window(id) {
+                        window.request_redraw();
+                    }
+                }
+            }
+        }
+    }
+
+    fn window_requests(&mut self, desktop: &mut dyn Desktop, requests: Vec<WindowRequest>) {
+        for request in requests {
+            match request {
+                WindowRequest::ChooseHost => {
+                    self.choose_host(desktop, None);
+                }
+            }
+        }
+    }
+
+    /// The Host called `name`: the config file's, else an ssh_config alias
+    /// or an address.
+    fn host_named(&self, name: &str) -> Host {
+        self.config
+            .as_ref()
+            .and_then(|config| config.config().host(name).cloned())
+            .unwrap_or_else(|| Host::alias(name))
+    }
+
+    /// What the host picker offers now.
+    fn host_choices(&self) -> HostChoices {
+        let (aliases, alias_problem) = match self.ssh_config.as_ref().map(SshConfig::aliases) {
+            Some(Ok(aliases)) => (aliases, None),
+            Some(Err(error)) => (Vec::new(), Some(error.to_string())),
+            None => (Vec::new(), None),
+        };
+        HostChoices {
+            configured: self
+                .config
+                .as_ref()
+                .map(|config| config.config().hosts.clone())
+                .unwrap_or_default(),
+            aliases,
+            alias_problem,
+            open: self.hosts.keys().cloned().collect::<BTreeSet<_>>(),
+            config_path: self
+                .config
+                .as_ref()
+                .map(|config| config.live().path().to_owned()),
+            local_user: self.ssh_config.as_ref().map(|ssh| ssh.local.user.clone()),
+        }
+    }
+
+    /// The commands and the keys that run them.
+    fn commands(&self) -> Commands {
+        self.config
+            .as_ref()
+            .map(|config| config.commands().clone())
+            .unwrap_or_default()
+    }
+
+    /// The host picker's list follows the Hosts' windows and the config
+    /// file.
+    fn picker_choices_changed(&mut self, desktop: &mut dyn Desktop) {
+        let Some(id) = self.picker else {
+            return;
+        };
+        let choices = self.host_choices();
+        let commands = self.commands();
+        if let (Some(AppWindow::Picker(picker)), Some(window)) =
+            (self.windows.get_mut(&id), desktop.window(id))
+        {
+            picker.set_commands(commands);
+            picker.set_choices(choices, window);
+        }
+    }
+
+    fn close(&mut self, desktop: &mut dyn Desktop, id: WindowId) {
+        let Some(window) = self.windows.remove(&id) else {
+            return;
+        };
+        desktop.close_window(id);
+        match window {
+            AppWindow::Host(connection) => {
+                self.hosts.retain(|_, window| *window != id);
+                self.closing.push(connection.close());
+                self.picker_choices_changed(desktop);
+            }
+            AppWindow::Picker(_) => self.picker = None,
+        }
+        if self.windows.is_empty() {
+            // From now on, `neno` starts a process of its own.
+            self.instance = None;
         }
     }
 
     /// Reloads the config file if it was saved, and gives every window
     /// the result.
-    fn reload_config(&mut self, platform: &mut Platform<'_>) {
+    fn reload_config(&mut self, desktop: &mut dyn Desktop) {
         let Some(config) = &mut self.config else {
             return;
         };
@@ -131,18 +514,20 @@ impl Client {
                 }
             }
         }
-        for (id, connection) in &mut self.windows {
-            if let Some(window) = platform.window(*id) {
-                connection.configure(config, window);
+        for (id, window) in &mut self.windows {
+            if let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(*id)) {
+                connection.configure(config, surface);
             }
         }
+        self.picker_choices_changed(desktop);
     }
 
     /// Ends the event loop once no window is open or detaching.
-    fn exit_when_done(&mut self, platform: &mut Platform<'_>) {
+    fn exit_when_done(&mut self, desktop: &mut dyn Desktop) {
         self.closing.retain(|closing| !closing.is_done());
         if self.windows.is_empty() && self.closing.is_empty() {
-            platform.exit();
+            self.instance = None;
+            desktop.exit();
         }
     }
 }
@@ -150,55 +535,14 @@ impl Client {
 impl App for Client {
     fn started(&mut self, platform: &mut Platform<'_>) {
         let waker = platform.waker();
-        let connector = self.connector.take().expect("started once");
-        match Core::new(connector, Arc::new(move || waker.wake())) {
-            Ok(core) => self.core = Some(core),
-            Err(error) => {
-                eprintln!("neno: cannot start the client core: {error}");
-                platform.exit();
-                return;
-            }
-        }
-        if let Some(config) = &mut self.config {
-            let waker = platform.waker();
-            if let Err(error) = config.watch(Arc::new(move || waker.wake())) {
-                eprintln!(
-                    "neno: cannot watch {} for changes: {error}",
-                    config.live().path().display()
-                );
-            }
-        }
-        for host in std::mem::take(&mut self.at_start) {
-            if let Err(error) = self.open(platform, host) {
-                eprintln!("neno: {error}");
-            }
-        }
-        self.exit_when_done(platform);
+        self.start(platform, Arc::new(move || waker.wake()));
     }
 
     fn event(&mut self, platform: &mut Platform<'_>, id: WindowId, event: Event) {
-        let (Some(connection), Some(window)) = (self.windows.get_mut(&id), platform.window(id))
-        else {
-            return;
-        };
-        if connection.event(event, window) == Next::Close {
-            self.close(platform, id);
-            self.exit_when_done(platform);
-        }
+        self.window_event(platform, id, event);
     }
 
     fn woken(&mut self, platform: &mut Platform<'_>) {
-        self.reload_config(platform);
-        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
-        for id in ids {
-            let (Some(connection), Some(window)) = (self.windows.get_mut(&id), platform.window(id))
-            else {
-                continue;
-            };
-            if connection.woken(window) == Next::Close {
-                self.close(platform, id);
-            }
-        }
-        self.exit_when_done(platform);
+        self.wake_up(platform);
     }
 }
