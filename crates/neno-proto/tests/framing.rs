@@ -28,6 +28,10 @@ fn a_frame_reads_back_as_the_envelope_it_was_made_from() {
         7,
         Body::Input(Input {
             data: b"echo hi\r".to_vec(),
+            client_id: 0x1234_5678_9abc_def0,
+            control_token: 99,
+            generation: 1,
+            input_id: 3,
         }),
     );
     let mut stream = Cursor::new(encode_frame(&sent).unwrap());
@@ -66,6 +70,7 @@ fn an_oversized_frame_is_refused_before_its_payload_is_read() {
 fn an_envelope_too_big_for_one_frame_is_not_encoded() {
     let huge = Envelope::event(Body::Input(Input {
         data: vec![b'x'; MAX_FRAME_LEN],
+        ..Input::default()
     }));
 
     let error = encode_frame(&huge).unwrap_err();
