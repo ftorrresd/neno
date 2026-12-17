@@ -34,8 +34,9 @@ commands:
                                    (target/release-ids/ID), so Releases coexist;
                                    with a format, claiming that libghostty-vt
                                    snapshot format (tests only)
-  golden [--update]                check the renderer's golden images; --update
-                                   rewrites them (review the PNG diff)
+  golden [--update]                check the golden images (the renderer's and
+                                   the app's); --update rewrites them (review
+                                   the PNG diff)
   fuzz [--seconds N] [TARGET...]   run the fuzz targets (all, or those named) for
                                    N seconds each (default 60); installs cargo-fuzz
   ci test                          cargo test --workspace (no containers, no display)
