@@ -295,3 +295,83 @@ async fn attaching_brings_back_the_screen_and_scrollback_under_a_banner() {
     let listed = bridge.list_sessions().await.unwrap();
     assert_eq!(listed[0].state, SessionState::Running);
 }
+
+#[tokio::test]
+async fn what_a_program_left_on_is_reset() {
+    let sandbox = Sandbox::booted();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(&mut session, "echo main-screen-$((1+1))", "main-screen-2").await;
+    // A full-screen program: the alternate screen, application cursor
+    // keys and keypad, Kitty keyboard flags, mouse reporting, a title and
+    // a background colour of its own. It is still running at the reboot.
+    run(
+        &mut session,
+        "printf '\\033[?1049h\\033[?1h\\033=\\033[>1u\\033[?1000h\\033[?1006h\\033]2;editor\\a\\033]11;#ff0000\\aFULL-SCREEN-%s' PROGRAM; sleep 600",
+        "FULL-SCREEN-PROGRAM",
+    )
+    .await;
+    settle(&mut session).await;
+    let terminal = session.terminal().unwrap();
+    assert_eq!(terminal.active_screen(), neno_vt::Screen::Alternate);
+    for mode in [1, 1000, 1006] {
+        assert!(terminal.dec_mode(mode), "mode {mode} is on");
+    }
+    assert_eq!(encode(terminal, neno_vt::Key::Escape), b"\x1b[27u");
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    wait_for_text(&mut recovered, "This machine restarted").await;
+
+    let text = screen(&recovered);
+    assert!(
+        text.contains("main-screen-2"),
+        "the main screen shows:\n{text}"
+    );
+    assert!(!text.contains("FULL-SCREEN-PROGRAM"), "{text}");
+    let terminal = recovered.terminal_mut().unwrap();
+    assert_eq!(terminal.active_screen(), neno_vt::Screen::Primary);
+    for mode in [1, 1000, 1006] {
+        assert!(!terminal.dec_mode(mode), "mode {mode} is off");
+    }
+    assert_eq!(encode(terminal, neno_vt::Key::ArrowUp), b"\x1b[A");
+    assert_eq!(
+        encode(terminal, neno_vt::Key::Escape),
+        b"\x1b",
+        "no Kitty flags"
+    );
+    let mut state = neno_vt::RenderState::new().unwrap();
+    state.update(terminal).unwrap();
+    assert_ne!(
+        state.colors().background,
+        neno_vt::Rgb::new(0xff, 0, 0),
+        "the program's background colour is gone"
+    );
+    assert_eq!(digest_agrees(&mut recovered).await, Some(true));
+}
+
+/// The bytes the Client would send for a key press, given the terminal's
+/// modes.
+fn encode(terminal: &neno_vt::Terminal, key: neno_vt::Key) -> Vec<u8> {
+    let mut encoder = neno_vt::KeyEncoder::new().unwrap();
+    encoder.sync(terminal);
+    let mut out = Vec::new();
+    encoder
+        .encode(
+            &neno_vt::KeyEvent {
+                action: neno_vt::KeyAction::Press,
+                key,
+                mods: neno_vt::Mods::default(),
+                consumed_mods: neno_vt::Mods::default(),
+                composing: false,
+                text: String::new(),
+                unshifted: None,
+            },
+            &mut out,
+        )
+        .unwrap();
+    out
+}
