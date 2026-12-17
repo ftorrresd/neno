@@ -2,9 +2,9 @@
 //! (connecting, failures) while there is no Session to show.
 
 use neno_render::{
-    CellSize, EMBEDDED_FAMILY, FontSettings, Fonts, GridSize, TerminalRenderer, UiState,
+    CellSize, EMBEDDED_FAMILY, FontSettings, Fonts, GridSize, Preedit, TerminalRenderer, UiState,
 };
-use neno_vt::{DefaultColors, RenderState, Terminal};
+use neno_vt::{DefaultColors, MouseGeometry, RenderState, Terminal};
 
 use super::look::Look;
 use super::surface::Surface;
@@ -96,6 +96,32 @@ impl View {
 
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+    }
+
+    /// Shows an input method's composing text at the cursor; empty when
+    /// it stopped composing.
+    pub fn set_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        let preedit = (!text.is_empty()).then(|| Preedit::new(text, cursor));
+        self.renderer.set_preedit(preedit);
+    }
+
+    /// Where the grid of `grid` cells is drawn on a surface of `size`, for
+    /// placing pointer events on cells.
+    pub fn mouse_geometry(&self, size: (u32, u32), grid: GridSize) -> MouseGeometry {
+        let cell = self.renderer.cell_size();
+        let padding = self.renderer.padding();
+        let used_width = padding + u32::from(grid.cols) * cell.width;
+        let used_height = padding + u32::from(grid.rows) * cell.height;
+        MouseGeometry {
+            width: size.0,
+            height: size.1,
+            cell_width: cell.width.max(1),
+            cell_height: cell.height.max(1),
+            padding_left: padding,
+            padding_top: padding,
+            padding_right: size.0.saturating_sub(used_width),
+            padding_bottom: size.1.saturating_sub(used_height),
+        }
     }
 
     /// Draws everything again next time (the terminal shown was replaced).

@@ -17,8 +17,10 @@ mod sync;
 // Drawing and input for the Client (renderer and keyboard), kept in their
 // own files.
 mod ffi_key;
+mod ffi_mouse;
 mod ffi_render;
 mod key;
+mod mouse;
 mod render_state;
 mod terminal_setup;
 
@@ -27,6 +29,7 @@ mod ffi_selection;
 mod selection;
 
 pub use key::*;
+pub use mouse::*;
 pub use render_state::*;
 pub use selection::{ClickSettings, PointerAt, SelectionLayout, encode_paste};
 pub use terminal_setup::*;
