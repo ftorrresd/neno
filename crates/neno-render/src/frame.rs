@@ -109,6 +109,26 @@ impl Frame {
         self.pixels[(y * self.width + x) as usize]
     }
 
+    /// Copies `src` into this frame with its top-left corner at `(x, y)`,
+    /// cutting what falls outside: how a window's frame takes the
+    /// terminal's frame before the widgets are drawn over it.
+    pub fn blit(&mut self, src: &Frame, x: u32, y: u32) {
+        self.blit_rect(src, Rect::new(0, 0, src.width, src.height), x, y);
+    }
+
+    /// Copies the `part` of `src` into this frame at `(x, y)` (only the
+    /// damaged rows of a terminal frame, say).
+    pub fn blit_rect(&mut self, src: &Frame, part: Rect, x: u32, y: u32) {
+        let part = part.intersect(Rect::new(0, 0, src.width, src.height));
+        let w = part.width.min(self.width.saturating_sub(x));
+        let h = part.height.min(self.height.saturating_sub(y));
+        for row in 0..h {
+            let from = ((part.y + row) * src.width + part.x) as usize;
+            let to = ((y + row) * self.width + x) as usize;
+            self.pixels[to..to + w as usize].copy_from_slice(&src.pixels[from..from + w as usize]);
+        }
+    }
+
     /// Resizes the frame; its contents become undefined (black).
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
         if self.width != width || self.height != height {

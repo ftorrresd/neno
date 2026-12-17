@@ -145,3 +145,24 @@ fn hit_testing_scales_with_the_display() {
     assert_eq!(layout.hit(20.0, 60.0), Some(TitleBarHit::Tab(0)));
     assert_eq!(layout.hit(20.0, 76.0), None);
 }
+
+#[test]
+fn each_part_can_be_found_by_what_hits_it() {
+    let layout = bar(40).layout(800, 1.0);
+    for hit in [
+        TitleBarHit::Close,
+        TitleBarHit::NewTabMenu,
+        TitleBarHit::ScrollRight,
+        TitleBarHit::Tab(0),
+        TitleBarHit::TabClose(0),
+    ] {
+        let r = layout.part(hit).unwrap();
+        let (x, y) = (f64::from(r.x + r.width / 2), f64::from(r.y + r.height / 2));
+        assert_eq!(layout.hit(x, y), Some(hit), "{hit:?}");
+    }
+    assert_eq!(
+        layout.part(TitleBarHit::Tab(39)),
+        None,
+        "scrolled out of sight"
+    );
+}

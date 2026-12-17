@@ -457,8 +457,10 @@ impl TitleBarLayout {
         Some(TitleBarHit::DragArea)
     }
 
-    /// Where a hit's part is, for drawing it highlighted.
-    pub(crate) fn rect_of(&self, hit: TitleBarHit) -> Option<Rect> {
+    /// Where a part is (to place a menu or a tooltip below it). `None` for
+    /// a Tab that is scrolled out of sight or a scroll button that isn't
+    /// shown.
+    pub fn part(&self, hit: TitleBarHit) -> Option<Rect> {
         match hit {
             TitleBarHit::Tab(id) => self.tabs.iter().find(|t| t.id == id).map(|t| t.rect),
             TitleBarHit::TabClose(id) => self.tabs.iter().find(|t| t.id == id).map(|t| t.close),

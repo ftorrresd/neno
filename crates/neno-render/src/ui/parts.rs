@@ -3,7 +3,7 @@
 use neno_vt::Rgb;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::frame::{Frame, Rect, mix};
+use crate::frame::{Frame, Rect, mix, unpack};
 
 use super::colours::WidgetColours;
 use super::metrics::line as hairline;
@@ -276,7 +276,9 @@ pub(crate) fn chevron(
     paint::line(frame, b, d, t, color, clip);
 }
 
-/// The Alert marker: a dot in the Theme's yellow.
+/// The Alert marker: a dot in the Theme's yellow. Where the yellow is too
+/// close to what is under it (below 3:1, WCAG's minimum for markers), the
+/// dot gets a ring in whichever of the terminal's colours stands out.
 pub(crate) fn alert_dot(
     painter: &UiPainter,
     frame: &mut Frame,
@@ -286,7 +288,26 @@ pub(crate) fn alert_dot(
     clip: Rect,
 ) {
     let r = (3.5 * painter.scale()) as f32;
+    let (px, py) = (cx.max(0.0) as u32, cy.max(0.0) as u32);
+    if px < frame.width() && py < frame.height() {
+        let under = theme_rgb(unpack(frame.pixel(px, py)));
+        let alert = theme_rgb(c.alert);
+        if alert.contrast_ratio(under) < 3.0 {
+            let (dark, light) = (theme_rgb(c.active_tab), theme_rgb(c.active_tab_text));
+            let ring = if dark.contrast_ratio(under) >= light.contrast_ratio(under) {
+                c.active_tab
+            } else {
+                c.active_tab_text
+            };
+            let t = (1.25 * painter.scale()) as f32;
+            paint::circle(frame, cx, cy, r + t, ring, clip);
+        }
+    }
     paint::circle(frame, cx, cy, r, c.alert, clip);
+}
+
+fn theme_rgb(c: Rgb) -> neno_theme::Rgb {
+    neno_theme::Rgb::new(c.r, c.g, c.b)
 }
 
 pub(crate) fn centre(rect: Rect) -> (f32, f32) {

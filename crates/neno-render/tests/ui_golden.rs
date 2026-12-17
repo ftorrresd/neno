@@ -12,8 +12,10 @@ use neno_render::ui::{
     PickerItem, PickerPlacement, TabItem, TextField, TitleBar, TitleBarHit, Toast, Toasts,
     UiPainter, WidgetColours,
 };
-use neno_render::{Fonts, Frame, Rect, golden};
-use neno_theme::{Theme, ThemeCatalogue};
+use neno_render::ui::{PointerEvent, WindowUi};
+use neno_render::{FontSettings, Fonts, Frame, Rect, TerminalRenderer, UiState, golden};
+use neno_theme::{Theme, ThemeCatalogue, read_toml_theme};
+use neno_vt::{DefaultColors, RenderState, Terminal};
 
 const DARK: &str = "Tokyo Night";
 const LIGHT: &str = "Catppuccin Latte";
@@ -384,4 +386,98 @@ fn toasts_with_progress_and_a_button() {
         );
         check(&format!("ui_toasts_{}", file_name(name)), &frame);
     }
+}
+
+fn vt_rgb(c: neno_theme::Rgb) -> neno_vt::Rgb {
+    neno_vt::Rgb::new(c.r, c.g, c.b)
+}
+
+/// A whole window: the terminal's frame copied below the title bar and a
+/// banner, then the widgets drawn over it, a modal dialog dimming the
+/// terminal.
+#[test]
+fn a_whole_window_with_a_dialog_over_the_terminal() {
+    let theme = theme(DARK);
+    let (w, h) = (720, 360);
+    let mut ui = WindowUi::new(Fonts::embedded(), 1.0, theme.chrome(), "devbox");
+    ui.set_size(w, h);
+    ui.title_bar_mut().set_tabs(vec![
+        TabItem::new(1, "build"),
+        TabItem::new(2, "claude").with_alert(true),
+    ]);
+    ui.title_bar_mut().set_active(Some(1));
+    ui.show_banner(
+        Banner::new(1, BannerKind::Warning, "Reconnecting to devbox…")
+            .with_action("retry", "Retry now"),
+    );
+    ui.open_dialog(
+        Dialog::new("Verification code")
+            .with_body("devbox asks for a one-time code (round 2 of 2).")
+            .with_field(DialogField::new("Code:", TextField::new()))
+            .with_button(DialogButton::new("cancel", "Cancel").as_cancel())
+            .with_button(DialogButton::new("ok", "Continue").as_default()),
+    );
+    ui.pointer(PointerEvent::Moved { x: 690.0, y: 19.0 });
+
+    // The terminal, sized to the area the widgets leave it.
+    let area = ui.terminal_area();
+    let mut renderer =
+        TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap();
+    let grid = renderer.grid_size(area.width, area.height);
+    let mut terminal = Terminal::new(grid.cols, grid.rows).unwrap();
+    let mut palette = [neno_vt::Rgb::new(0, 0, 0); 256];
+    for (i, c) in theme.palette().iter().enumerate() {
+        palette[i] = vt_rgb(*c);
+    }
+    terminal
+        .set_default_colors(&DefaultColors {
+            foreground: vt_rgb(theme.foreground()),
+            background: vt_rgb(theme.background()),
+            cursor: Some(vt_rgb(theme.cursor())),
+            palette: Some(palette),
+        })
+        .unwrap();
+    terminal.write(b"\x1b[32mneno-test@devbox\x1b[0m:\x1b[34m~/src\x1b[0m$ cargo build --release\r\n   Compiling neno-render v0.1.0\r\n\x1b[1;32m    Finished\x1b[0m release in 41.2s\r\n$ ");
+    let mut state = RenderState::new().unwrap();
+    state.update(&mut terminal).unwrap();
+    renderer.render(&UiState::new(area.width, area.height), &mut state);
+
+    let mut frame = Frame::new(w, h);
+    frame.blit(renderer.frame(), area.x, area.y);
+    ui.draw(&mut frame);
+    check("ui_window_dialog_tokyo_night", &frame);
+}
+
+/// A Theme whose chrome would be unreadable as worked out: its text is
+/// adjusted to 4.5:1.
+#[test]
+fn title_bar_and_banner_in_a_low_contrast_theme() {
+    let loaded = read_toml_theme(
+        "Murky",
+        "background = \"#6b6b6b\"\nforeground = \"#7a7a7a\"\n\
+         selection-background = \"#707070\"\n[palette]\n3 = \"#757060\"\n4 = \"#666a75\"\n",
+    )
+    .unwrap();
+    let theme = loaded.theme;
+    let mut painter = UiPainter::new(Fonts::embedded(), 1.0);
+    let colours = WidgetColours::from_chrome(theme.chrome());
+    let bar = tabs_bar();
+    let layout = bar.layout(1280, 1.0);
+    let bh = Banner::height(1.0);
+    let mut frame = canvas(&theme, 1280, layout.height() + 2 * bh + 8);
+    bar.draw(&mut painter, &mut frame, &layout, &colours);
+    for (i, banner) in [
+        Banner::new(1, BannerKind::Warning, "Needs authentication")
+            .with_action("sign-in", "Sign in"),
+        Banner::new(2, BannerKind::Control, "Controlled from laptop")
+            .with_action("take", "Take back"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let rect = Rect::new(0, layout.height() + i as u32 * bh, 1280, bh);
+        let l = banner.layout(&mut painter, rect);
+        banner.draw(&mut painter, &mut frame, &l, None, &colours);
+    }
+    check("ui_low_contrast_theme", &frame);
 }

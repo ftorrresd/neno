@@ -421,8 +421,7 @@ pub(crate) fn round_rect_outline(
         let inside = inner_x.max(inner_y).min(0.0);
         let d = outside + inside;
         // Coverage of the band -t..0.
-        let a = (0.5 - d).clamp(0.0, 1.0) * (d + t + 0.5).clamp(0.0, 1.0);
-        a
+        (0.5 - d).clamp(0.0, 1.0) * (d + t + 0.5).clamp(0.0, 1.0)
     });
 }
 
