@@ -187,6 +187,8 @@ fn golden(update: bool) -> Result<(), String> {
         "neno",
         "--test",
         "connection",
+        "--test",
+        "palette",
         "--",
         "golden",
     ]);

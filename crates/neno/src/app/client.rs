@@ -12,6 +12,7 @@ use super::config::AppConfig;
 use super::connection::{Closing, Connection, Next};
 use super::core::{Connector, Core};
 use super::look::Look;
+use super::recent::RecentList;
 
 /// The desktop app: one window (Connection) per Host, the client core's
 /// runtime, the config file, and the windows still detaching after they
@@ -22,6 +23,9 @@ pub struct Client {
     /// The config file, reloaded when it is saved; `None`: the defaults.
     config: Option<AppConfig>,
     look: Look,
+    /// The command palette's recent items, shared by every window; `None`
+    /// until it starts: the Workspace state file's.
+    recent: Option<RecentList>,
     fonts: fn() -> Fonts,
     at_start: Vec<Host>,
     core: Option<Core>,
@@ -37,6 +41,7 @@ impl Client {
             connector: Some(connector),
             config: None,
             look: Look::default(),
+            recent: None,
             fonts: Fonts::with_system_fonts,
             at_start: hosts,
             core: None,
@@ -56,6 +61,13 @@ impl Client {
     /// [`Look::from_config`]) instead of the default one.
     pub fn with_look(mut self, look: Look) -> Client {
         self.look = look;
+        self
+    }
+
+    /// Keeps the command palette's recent items in `recent` instead of the
+    /// Workspace state file at its usual place.
+    pub fn with_recent_list(mut self, recent: RecentList) -> Client {
+        self.recent = Some(recent);
         self
     }
 
@@ -87,6 +99,11 @@ impl Client {
         if let Some(config) = &self.config {
             connection.configure(config, window);
         }
+        connection.use_recent_list(
+            self.recent
+                .get_or_insert_with(RecentList::at_default_path)
+                .clone(),
+        );
         self.windows.insert(id, connection);
         Ok(id)
     }

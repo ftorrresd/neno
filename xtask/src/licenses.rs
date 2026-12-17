@@ -697,7 +697,8 @@ pub fn notices(inventory: &Inventory, release_id: &str) -> Result<String, String
         inventory.crates.len()
     );
     // Group crates by their texts, in the order of their first crate.
-    let mut groups: Vec<(&[(String, String)], Vec<&Crate>)> = Vec::new();
+    type Texts = [(String, String)];
+    let mut groups: Vec<(&Texts, Vec<&Crate>)> = Vec::new();
     for krate in &inventory.crates {
         match groups
             .iter_mut()

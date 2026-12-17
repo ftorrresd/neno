@@ -76,6 +76,9 @@ impl Connection {
             UiAction::OpenNewTabMenu(below) => self.open_new_tab_menu(below, surface),
             UiAction::DialogPressed(button) => self.dialog_pressed(button, surface),
             UiAction::DialogCancelled => self.close_dialog(surface),
+            UiAction::Picker(outcome) if self.palette.is_some() => {
+                return self.palette_outcome(outcome, surface);
+            }
             UiAction::Picker(outcome) => self.menu_outcome(outcome, surface),
             UiAction::BannerDismissed(id) => self.remove_banner(id, surface),
             UiAction::ToastDismissed(id) => {
