@@ -297,7 +297,7 @@ fn updates_while_sessions_keep_their_release(distro: Distro) {
                 update_to: new.clone(),
             }
         );
-        assert_eq!(fixture.releases_on_host(), [old.clone()]);
+        assert_eq!(fixture.releases_on_host(), [old.as_str()]);
         let pending = newer.create_session(&NewSession::default()).await.unwrap();
         assert_eq!(
             pending.release_id, old,
@@ -320,7 +320,7 @@ fn updates_while_sessions_keep_their_release(distro: Distro) {
             newer.decision()
         );
         assert_eq!(newer.release_for_new_sessions(), Some(old.clone()));
-        assert_eq!(fixture.releases_on_host(), [old.clone()]);
+        assert_eq!(fixture.releases_on_host(), [old.as_str()]);
 
         // An Update on request, at any time.
         let installed = newer.update().await.unwrap();
@@ -375,8 +375,8 @@ fn updates_while_sessions_keep_their_release(distro: Distro) {
         newer.terminate_session(&pending.session_id).await.unwrap();
         assert_eq!(fixture.releases_on_host(), sorted(&[&old, &new]));
         newer.terminate_session(&first.session_id).await.unwrap();
-        assert_eq!(fixture.releases_on_host(), [new.clone()]);
-        assert_eq!(newer.installed_releases(), [new.clone()]);
+        assert_eq!(fixture.releases_on_host(), [new.as_str()]);
+        assert_eq!(newer.installed_releases(), [new.as_str()]);
         newer.terminate_session(&fresh.session_id).await.unwrap();
     });
 }
@@ -497,7 +497,7 @@ fn a_host_below_the_floor_must_be_updated_on_almalinux_9() {
         required(newer.list_sessions().await.map(drop));
         required(newer.create_session(&NewSession::default()).await.map(drop));
         required(newer.decline_update(true).await);
-        assert_eq!(fixture.releases_on_host(), [old.clone()]);
+        assert_eq!(fixture.releases_on_host(), [old.as_str()]);
 
         newer.update().await.unwrap();
         assert_eq!(newer.release_for_new_sessions(), Some(new.clone()));
@@ -526,7 +526,7 @@ fn a_host_below_the_floor_must_be_updated_on_almalinux_9() {
             .terminate_session(&old_session.session_id)
             .await
             .unwrap();
-        assert_eq!(fixture.releases_on_host(), [new.clone()]);
+        assert_eq!(fixture.releases_on_host(), [new.as_str()]);
         // A refusal from a bridge is a bridge error, as usual.
         match newer.attach("0123456789abcdef", sized()).await {
             Err(ReleaseError::NoSuchSession { .. }) => {}

@@ -357,6 +357,9 @@ impl HostSessions {
     pub async fn terminate_session(&self, session_id: &str) -> Result<(), ReleaseError> {
         let (release, bridge) = self.control_bridge(session_id).await?;
         bridge.terminate_session(session_id).await?;
+        // Let go of it: an idle bridge of an older Release is closed before
+        // the clean-up, or it would keep its Release in use.
+        drop(bridge);
         self.state().releases_of.remove(session_id);
         if Some(release) != self.release_for_new_sessions() {
             self.clean_up().await;

@@ -38,8 +38,8 @@
 //!     SessionCreated session_created = 63;
 //!     GetStorage get_storage = 64;
 //!     Storage storage = 65;
-//!     RemoveUnusedReleases remove_unused_releases = 80;
-//!     ReleasesRemoved releases_removed = 81;
+//!     RemoveUnusedReleases remove_unused_releases = 110;
+//!     ReleasesRemoved releases_removed = 111;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -204,7 +204,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 110, 111"
     )]
     pub body: Option<Body>,
 }
@@ -321,10 +321,10 @@ pub enum Body {
 
     /// Client to bridge: delete the Releases no Session uses any more. The
     /// reply is a [`ReleasesRemoved`].
-    #[prost(message, tag = "80")]
+    #[prost(message, tag = "110")]
     RemoveUnusedReleases(RemoveUnusedReleases),
     /// Bridge to Client: the reply to [`RemoveUnusedReleases`].
-    #[prost(message, tag = "81")]
+    #[prost(message, tag = "111")]
     ReleasesRemoved(ReleasesRemoved),
 }
 
@@ -383,7 +383,7 @@ pub enum ErrorCode {
     StorageFull = 60,
     /// The Session runs on another `neno-server` Release than the bridge
     /// asked: attach it through that Release's bridge (ADR 0009).
-    OtherRelease = 80,
+    OtherRelease = 110,
 }
 
 /// The first message each side sends.
