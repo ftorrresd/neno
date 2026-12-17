@@ -1534,7 +1534,9 @@ name = "neno-client-core"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "neno-proto",
  "neno-test-hosts",
+ "neno-vt",
  "russh",
  "sha1",
  "sha2",
@@ -1568,6 +1570,7 @@ dependencies = [
 name = "neno-proto"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "prost",
 ]
 
@@ -1586,6 +1589,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "mimalloc",
+ "neno-client-core",
  "neno-proto",
  "neno-test-hosts",
  "neno-theme",

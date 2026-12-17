@@ -56,6 +56,8 @@ enum Command {
         cols: u16,
         #[arg(long, default_value_t = 24)]
         rows: u16,
+        #[arg(long, default_value_t = worker::DEFAULT_REPLAY_BUFFER)]
+        replay_buffer: usize,
         #[arg(long)]
         name: Option<String>,
     },
@@ -74,6 +76,10 @@ enum SessionCommand {
         /// Height in cells until something attaches.
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=4096))]
         rows: u16,
+        /// Bytes of recent output kept so a re-attach can catch up by replay.
+        /// Also the most output queued for an attacher that falls behind.
+        #[arg(long, default_value_t = worker::DEFAULT_REPLAY_BUFFER)]
+        replay_buffer: usize,
         /// The Session's name.
         #[arg(long)]
         name: Option<String>,
@@ -111,7 +117,12 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Version { sha256 } => version(sha256),
         Command::Session { command } => match command {
-            SessionCommand::Create { cols, rows, name } => create(cols, rows, name),
+            SessionCommand::Create {
+                cols,
+                rows,
+                name,
+                replay_buffer,
+            } => create(cols, rows, name, replay_buffer),
             SessionCommand::Attach { session } => attach::run(&session),
             SessionCommand::List { json } => sessions::run_list(json),
             SessionCommand::Rename { session, name } => sessions::run_rename(&session, &name),
@@ -121,11 +132,13 @@ fn main() -> ExitCode {
             session,
             cols,
             rows,
+            replay_buffer,
             name,
         } => worker::run(WorkerArgs {
             session,
             cols,
             rows,
+            replay_buffer,
             name,
         }),
         Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
@@ -146,7 +159,7 @@ fn version(sha256: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn create(cols: u16, rows: u16, name: Option<String>) -> ExitCode {
+fn create(cols: u16, rows: u16, name: Option<String>, replay_buffer: usize) -> ExitCode {
     let name = match name.as_deref().map(record::session_name).transpose() {
         Ok(name) => name.flatten(),
         Err(error) => {
@@ -154,7 +167,12 @@ fn create(cols: u16, rows: u16, name: Option<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let options = CreateOptions { cols, rows, name };
+    let options = CreateOptions {
+        cols,
+        rows,
+        name,
+        replay_buffer,
+    };
     let result = Layout::from_env().and_then(|layout| create::create_session(&layout, options));
     match result {
         Ok(session) => {

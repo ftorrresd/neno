@@ -45,6 +45,8 @@ pub struct CreateOptions {
     pub cols: u16,
     /// Height in cells.
     pub rows: u16,
+    /// Bytes of recent output the worker keeps for replay.
+    pub replay_buffer: usize,
     /// The Session's name, if it has one.
     pub name: Option<String>,
 }
@@ -88,7 +90,8 @@ fn start_worker(
         .arg("worker")
         .args(["--session", session.as_str()])
         .args(["--cols", &options.cols.to_string()])
-        .args(["--rows", &options.rows.to_string()]);
+        .args(["--rows", &options.rows.to_string()])
+        .args(["--replay-buffer", &options.replay_buffer.to_string()]);
     if let Some(name) = &options.name {
         // One argument, so a name starting with `-` isn't taken for an option.
         command.arg(format!("--name={name}"));

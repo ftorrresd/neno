@@ -107,6 +107,7 @@ impl Client {
             session_id: session.to_owned(),
             cols,
             rows,
+            ..Attach::default()
         }));
         client.wait_for("the attach reply", |envelope| {
             envelope.request_id == id && matches!(envelope.body, Some(Body::Attached(_)))

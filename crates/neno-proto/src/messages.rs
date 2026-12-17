@@ -19,6 +19,12 @@
 //!     SessionEnded session_ended = 12;
 //!     PresentationFacts presentation_facts = 13;
 //!     ClipboardWrite clipboard_write = 14;
+//!     Resized resized = 20;
+//!     SnapshotBegin snapshot_begin = 21;
+//!     SnapshotChunk snapshot_chunk = 22;
+//!     SnapshotEnd snapshot_end = 23;
+//!     GetDigest get_digest = 24;
+//!     Digest digest = 25;
 //!     DescribeSession describe_session = 30;
 //!     SessionInfo session_info = 31;
 //!     RenameSession rename_session = 32;
@@ -31,14 +37,19 @@
 //!   string release_id = 1; uint32 protocol_revision = 2;
 //!   repeated string capabilities = 3; string snapshot_format = 4;
 //! }
-//! message Attach { string session_id = 1; uint32 cols = 2; uint32 rows = 3; }
+//! message Attach {
+//!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
+//!   uint64 generation = 4; uint64 sequence = 5; bool plain_output = 6;
+//! }
 //! message Attached {
-//!   string session_id = 1; uint32 cols = 2; uint32 rows = 3; string name = 30;
+//!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
+//!   uint64 generation = 4; uint64 sequence = 5; SyncMethod sync = 6;
+//!   string name = 30;
 //! }
 //! message Detach {}
 //! message Detached {}
 //! message Input { bytes data = 1; }
-//! message Output { bytes data = 1; }
+//! message Output { bytes data = 1; uint64 generation = 2; uint64 sequence = 3; }
 //! message Resize { uint32 cols = 1; uint32 rows = 2; }
 //! message SessionEnded {
 //!   optional int32 exit_code = 1; optional int32 signal = 2; bool terminated = 30;
@@ -65,7 +76,30 @@
 //! }
 //! enum ClipboardLocation { STANDARD = 0; SELECTION = 1; PRIMARY = 2; }
 //! message ClipboardContent { string mime = 1; bytes data = 2; }
+//! message Resized { uint32 cols = 1; uint32 rows = 2; uint64 generation = 3; uint64 sequence = 4; }
+//! enum SyncMethod { SYNC_UNSPECIFIED = 0; SYNC_REPLAY = 1; SYNC_SNAPSHOT = 2; SYNC_PLAIN_OUTPUT = 3; }
+//! enum Compression { COMPRESSION_NONE = 0; COMPRESSION_ZLIB = 1; }
+//! message SnapshotBegin {
+//!   uint64 generation = 1; uint64 sequence = 2; SyncMethod method = 3;
+//!   string format = 4; uint32 cols = 5; uint32 rows = 6;
+//!   Compression compression = 7; uint64 compressed_len = 8; uint64 len = 9;
+//! }
+//! message SnapshotChunk { bytes data = 1; }
+//! message SnapshotEnd {}
+//! message GetDigest {}
+//! message Digest { uint64 generation = 1; uint64 sequence = 2; bytes digest = 3; }
 //! ```
+//!
+//! # Events and sync
+//!
+//! Every [`Output`] and [`Resized`] event carries the Session's generation
+//! and a sequence number that grows by one per event within that
+//! generation. An [`Attach`] presents the last generation and sequence the
+//! attacher has; [`Attached`] says how it catches up ([`SyncMethod`]):
+//! replayed events, or a snapshot (`SnapshotBegin`, `SnapshotChunk`s,
+//! `SnapshotEnd`) of the state through `sequence`, followed by every later
+//! event. A snapshot can also arrive unasked, to re-sync an attacher that
+//! fell behind. See `crate::snapshot` for chunking and compression.
 //!
 //! Field numbers are never reused. New messages and fields only add numbers
 //! (ADR 0009).
@@ -85,7 +119,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 30, 31, 32, 33, 34"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34"
     )]
     pub body: Option<Body>,
 }
@@ -132,6 +166,25 @@ pub enum Body {
     /// Worker to the attacher in Control: a program wrote to the clipboard.
     #[prost(message, tag = "14")]
     ClipboardWrite(ClipboardWrite),
+    /// Worker to attacher: the Session's size changed. An event in the
+    /// ordered stream, like [`Output`].
+    #[prost(message, tag = "20")]
+    Resized(Resized),
+    /// Worker to attacher: a snapshot of the Session's screen follows.
+    #[prost(message, tag = "21")]
+    SnapshotBegin(SnapshotBegin),
+    /// Worker to attacher: the next piece of the snapshot.
+    #[prost(message, tag = "22")]
+    SnapshotChunk(SnapshotChunk),
+    /// Worker to attacher: the snapshot is complete.
+    #[prost(message, tag = "23")]
+    SnapshotEnd(SnapshotEnd),
+    /// Attacher to worker: ask for a [`Digest`] of the Session's terminal.
+    #[prost(message, tag = "24")]
+    GetDigest(GetDigest),
+    /// Worker to attacher: the reply to [`GetDigest`].
+    #[prost(message, tag = "25")]
+    Digest(Digest),
 
     /// To the worker, after `Hello`: what is this Session like now?
     #[prost(message, tag = "30")]
@@ -192,6 +245,9 @@ pub enum ErrorCode {
     PermissionDenied = 9,
     /// Something failed on the side that sends this.
     Internal = 10,
+    /// The attacher fell too far behind the Session's output, even after a
+    /// re-sync. The worker closes the connection; attaching again catches up.
+    FellBehind = 20,
 }
 
 /// The first message each side sends.
@@ -223,9 +279,21 @@ pub struct Attach {
     /// The attacher's height in cells, or 0 to keep the Session's size.
     #[prost(uint32, tag = "3")]
     pub rows: u32,
+    /// The generation of the events the attacher already has, or 0 if it
+    /// has none.
+    #[prost(uint64, tag = "4")]
+    pub generation: u64,
+    /// The sequence number of the last event the attacher has applied.
+    #[prost(uint64, tag = "5")]
+    pub sequence: u64,
+    /// Catch up with plain terminal output, never a replay or a snapshot:
+    /// for attachers that write to a real terminal.
+    #[prost(bool, tag = "6")]
+    pub plain_output: bool,
 }
 
-/// The reply to [`Attach`]. [`Output`] events follow it.
+/// The reply to [`Attach`]. The catch-up it announces follows, then every
+/// later event.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Attached {
     /// The attached Session.
@@ -237,6 +305,17 @@ pub struct Attached {
     /// The Session's height in cells.
     #[prost(uint32, tag = "3")]
     pub rows: u32,
+    /// The Session's generation.
+    #[prost(uint64, tag = "4")]
+    pub generation: u64,
+    /// The catch-up starts after this sequence number: replayed events, or
+    /// a snapshot of the state through it, are followed by events from
+    /// `sequence + 1` on.
+    #[prost(uint64, tag = "5")]
+    pub sequence: u64,
+    /// How the attacher catches up: a [`SyncMethod`].
+    #[prost(enumeration = "SyncMethod", tag = "6")]
+    pub sync: i32,
     /// The Session's name; empty if it has none.
     #[prost(string, tag = "30")]
     pub name: String,
@@ -264,6 +343,12 @@ pub struct Output {
     /// The bytes.
     #[prost(bytes = "vec", tag = "1")]
     pub data: Vec<u8>,
+    /// The Session's generation.
+    #[prost(uint64, tag = "2")]
+    pub generation: u64,
+    /// This event's sequence number within the generation.
+    #[prost(uint64, tag = "3")]
+    pub sequence: u64,
 }
 
 /// A new Session size.
@@ -369,6 +454,115 @@ pub struct ClipboardContent {
     /// The bytes.
     #[prost(bytes = "vec", tag = "2")]
     pub data: Vec<u8>,
+}
+
+/// The Session's size changed (an event; [`Resize`] is the request).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Resized {
+    /// Width in cells.
+    #[prost(uint32, tag = "1")]
+    pub cols: u32,
+    /// Height in cells.
+    #[prost(uint32, tag = "2")]
+    pub rows: u32,
+    /// The Session's generation.
+    #[prost(uint64, tag = "3")]
+    pub generation: u64,
+    /// This event's sequence number within the generation.
+    #[prost(uint64, tag = "4")]
+    pub sequence: u64,
+}
+
+/// How an attacher catches up with the Session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SyncMethod {
+    /// Not set.
+    Unspecified = 0,
+    /// The events the attacher missed follow, as [`Output`] and [`Resized`].
+    Replay = 1,
+    /// A libghostty-vt snapshot follows, in the format both sides named in
+    /// their [`Hello`].
+    Snapshot = 2,
+    /// Plain terminal output follows: bytes that recreate the screen and
+    /// scrollback when written to an empty terminal of the snapshot's size.
+    PlainOutput = 3,
+}
+
+/// How snapshot bytes are compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Compression {
+    /// Sent as they are.
+    None = 0,
+    /// zlib (RFC 1950): deflate with an Adler-32 check.
+    Zlib = 1,
+}
+
+/// A snapshot of the Session's screen follows, in [`SnapshotChunk`]s.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SnapshotBegin {
+    /// The Session's generation.
+    #[prost(uint64, tag = "1")]
+    pub generation: u64,
+    /// The snapshot holds every event up to this sequence number; the
+    /// events after it follow the snapshot.
+    #[prost(uint64, tag = "2")]
+    pub sequence: u64,
+    /// [`SyncMethod::Snapshot`] or [`SyncMethod::PlainOutput`].
+    #[prost(enumeration = "SyncMethod", tag = "3")]
+    pub method: i32,
+    /// For a libghostty-vt snapshot, its format, as in [`Hello`].
+    #[prost(string, tag = "4")]
+    pub format: String,
+    /// The Session's width in cells when the snapshot was taken.
+    #[prost(uint32, tag = "5")]
+    pub cols: u32,
+    /// The Session's height in cells when the snapshot was taken.
+    #[prost(uint32, tag = "6")]
+    pub rows: u32,
+    /// How the chunks are compressed: a [`Compression`].
+    #[prost(enumeration = "Compression", tag = "7")]
+    pub compression: i32,
+    /// The total size of the chunks' data.
+    #[prost(uint64, tag = "8")]
+    pub compressed_len: u64,
+    /// The size of the snapshot once decompressed.
+    #[prost(uint64, tag = "9")]
+    pub len: u64,
+}
+
+/// The next piece of a snapshot's (compressed) bytes.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SnapshotChunk {
+    /// The bytes.
+    #[prost(bytes = "vec", tag = "1")]
+    pub data: Vec<u8>,
+}
+
+/// The snapshot is complete.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SnapshotEnd {}
+
+/// Ask for a [`Digest`] of the Session's terminal.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetDigest {}
+
+/// A semantic digest of the Session's terminal (`neno_vt::SemanticDigest`)
+/// after the event with `sequence`. On an attached connection it arrives
+/// after that event, so a replica that has applied everything before it can
+/// compare its own digest.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Digest {
+    /// The Session's generation.
+    #[prost(uint64, tag = "1")]
+    pub generation: u64,
+    /// The last event the digest covers.
+    #[prost(uint64, tag = "2")]
+    pub sequence: u64,
+    /// The 32-byte digest.
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: Vec<u8>,
 }
 
 /// Asks the worker to describe its Session. It may be sent by a connection

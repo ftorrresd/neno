@@ -37,6 +37,7 @@ impl Attached {
             session_id: session.to_owned(),
             cols: 0,
             rows: 0,
+            ..Attach::default()
         }));
         let name = match connection.next(|body| matches!(body, Body::Attached(_))) {
             Body::Attached(attached) => attached.name,
@@ -49,14 +50,21 @@ impl Attached {
         write_frame(&mut self.stream, &Envelope::request(1, body)).unwrap();
     }
 
-    /// The next message `wanted` accepts, skipping terminal output.
+    /// The next message `wanted` accepts, skipping the screen: the catch-up
+    /// after attaching and terminal output.
     fn next(&mut self, wanted: impl Fn(&Body) -> bool) -> Body {
         loop {
             let envelope = read_frame(&mut self.stream)
                 .unwrap()
                 .expect("the worker closed the connection");
             match envelope.body {
-                Some(Body::Output(_)) => {}
+                Some(
+                    Body::Output(_)
+                    | Body::Resized(_)
+                    | Body::SnapshotBegin(_)
+                    | Body::SnapshotChunk(_)
+                    | Body::SnapshotEnd(_),
+                ) => {}
                 Some(body) if wanted(&body) => return body,
                 other => panic!("unexpected message: {other:?}"),
             }

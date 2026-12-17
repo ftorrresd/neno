@@ -18,11 +18,14 @@
 //!    `/dev/null`.
 
 mod clients;
+mod outbox;
 mod presentation;
 mod programs;
 mod pty;
+mod replay;
 pub mod shell;
 mod socket;
+mod sync;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -36,7 +39,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use neno_proto::{
     Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_FRAME_LEN, Output,
-    SessionEnded, SessionInfo,
+    Resized, SessionEnded, SessionInfo,
 };
 use neno_vt::Terminal;
 use rustix::process::Signal;
@@ -51,6 +54,8 @@ use crate::record::{SessionId, SessionRecord, ShellRecord, session_name};
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, ClientId, Clients};
 use presentation::Presentation;
+pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
+use replay::ReplayBuffer;
 use shell::LoginShell;
 use socket::Listener;
 
@@ -74,6 +79,9 @@ pub struct WorkerArgs {
     pub cols: u16,
     /// Initial height in cells.
     pub rows: u16,
+    /// Bytes of recent events kept for attachers to catch up by replay;
+    /// also the most bytes queued for any one attacher.
+    pub replay_buffer: usize,
     /// The Session's name, if it starts with one.
     pub name: Option<String>,
 }
@@ -185,6 +193,11 @@ struct SessionState {
     /// What queries are answered from: the last facts the attacher in
     /// Control sent, or the fallback.
     presentation: Presentation,
+    /// The Session's generation: every event carries it.
+    generation: u64,
+    /// The sequence number of the last event.
+    sequence: u64,
+    replay: ReplayBuffer,
     pty_input: VecDeque<u8>,
     pty_open: bool,
     clients: Clients,
@@ -263,9 +276,12 @@ impl Worker {
                 terminal,
                 size,
                 presentation,
+                generation: sync::FIRST_GENERATION,
+                sequence: 0,
+                replay: ReplayBuffer::new(args.replay_buffer),
                 pty_input: VecDeque::new(),
                 pty_open: true,
-                clients: Clients::default(),
+                clients: Clients::new(args.replay_buffer),
                 terminate_requests: Vec::new(),
             },
             session,
@@ -491,9 +507,13 @@ impl SessionState {
     /// acts on what the output asked for.
     fn forward_output(&mut self, data: &[u8]) {
         self.terminal.write(data);
-        self.clients.broadcast(Envelope::event(Body::Output(Output {
-            data: data.to_vec(),
-        })));
+        self.publish(|generation, sequence| {
+            Body::Output(Output {
+                data: data.to_vec(),
+                generation,
+                sequence,
+            })
+        });
         self.pass_on_effects();
     }
 
@@ -579,7 +599,12 @@ impl SessionState {
         self.pty_input.extend(data);
     }
 
+    /// Changes the Session's size: the PTY's, the terminal's, and every
+    /// attacher's, through a resize event.
     fn resize(&mut self, size: Size) -> io::Result<()> {
+        if size == self.size {
+            return Ok(());
+        }
         pty::resize(
             &self.pty_master,
             size.cols,
@@ -590,6 +615,14 @@ impl SessionState {
             .resize(size.cols, size.rows)
             .map_err(io::Error::other)?;
         self.size = size;
+        self.publish(|generation, sequence| {
+            Body::Resized(Resized {
+                cols: size.cols.into(),
+                rows: size.rows.into(),
+                generation,
+                sequence,
+            })
+        });
         // A program that asked for in-band size reports (mode 2048) gets one.
         self.pass_on_effects();
         Ok(())

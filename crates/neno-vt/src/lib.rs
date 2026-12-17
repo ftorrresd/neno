@@ -11,6 +11,7 @@
 mod alloc;
 mod effects;
 mod ffi;
+mod sync;
 
 // Drawing and input for the Client (renderer and keyboard), kept in their
 // own files.
@@ -32,6 +33,7 @@ use std::sync::OnceLock;
 use alloc::rust_allocator;
 use effects::Effects;
 pub use effects::{Appearance, CellSize, ClipboardContent, ClipboardLocation, ClipboardWrite};
+pub use sync::SemanticDigest;
 
 /// The version of the linked libghostty-vt, such as `1.1.0`.
 pub fn library_version() -> &'static str {
@@ -215,6 +217,22 @@ impl Terminal {
         // `raw` is a valid place for the handle.
         check(unsafe { ffi::ghostty_terminal_new(rust_allocator(), &mut raw, cols, rows) })?;
         let raw = NonNull::new(raw).ok_or(Error::OutOfMemory)?;
+        let terminal = Terminal::adopt(raw)?;
+        terminal.set_size_option(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, usize::MAX)?;
+        terminal.set_size_option(
+            ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
+            options.scrollback_lines,
+        )?;
+        terminal.set_size_option(
+            ffi::GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES,
+            options.continuation_max_bytes,
+        )?;
+        Ok(terminal)
+    }
+
+    /// Takes ownership of a live terminal handle allocated with the static
+    /// allocator and gives it its [`Effects`], with side effects off.
+    fn adopt(raw: NonNull<ffi::GhosttyTerminalImpl>) -> Result<Terminal, Error> {
         let effects = NonNull::from(Box::leak(Box::<Effects>::default()));
         let terminal = Terminal { raw, effects };
         // SAFETY: the handle is live, and USERDATA takes the pointer itself;
@@ -226,15 +244,6 @@ impl Terminal {
                 terminal.effects.as_ptr().cast_const().cast(),
             )
         })?;
-        terminal.set_size_option(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, usize::MAX)?;
-        terminal.set_size_option(
-            ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
-            options.scrollback_lines,
-        )?;
-        terminal.set_size_option(
-            ffi::GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES,
-            options.continuation_max_bytes,
-        )?;
         Ok(terminal)
     }
 
