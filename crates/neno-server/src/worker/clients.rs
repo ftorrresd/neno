@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neno_proto::{
-    Attached, Body, Detached, Digest, Envelope, ErrorCode, Hello, PROTOCOL_REVISION,
+    Attached, Body, Detached, Digest, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, Pong,
     PresentationFacts, ProtocolError, SessionChanged, SessionInfo, decode_payload, encode_frame,
     frame_len,
 };
@@ -449,6 +449,11 @@ impl SessionState {
                 self.terminate_requests.push((id, request_id));
                 Ok(())
             }
+            (_, Body::Ping(_)) => {
+                self.clients
+                    .send(id, Envelope::request(request_id, Body::Pong(Pong {})));
+                Ok(())
+            }
             (_, Body::Error(error)) => {
                 log(format_args!(
                     "a connection reported error {}: {}",
@@ -470,7 +475,8 @@ impl SessionState {
                 | Body::Digest(_)
                 | Body::SessionInfo(_)
                 | Body::SessionChanged(_)
-                | Body::ControlChanged(_),
+                | Body::ControlChanged(_)
+                | Body::Pong(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
             (
                 _,

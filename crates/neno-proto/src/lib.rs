@@ -46,7 +46,7 @@ pub use messages::{
     Appearance, Attach, Attached, Body, ClipboardContent, ClipboardLocation, ClipboardWrite,
     Compression, ControlChanged, CreateSession, DescribeSession, Detach, Detached, Digest,
     Envelope, Error, ErrorCode, GetDigest, GetStorage, Hello, Input, ListSessions,
-    MAX_CLIENT_NAME_LEN, MAX_SESSION_NAME_LEN, Output, PresentationFacts, PromptState,
+    MAX_CLIENT_NAME_LEN, MAX_SESSION_NAME_LEN, Output, Ping, Pong, PresentationFacts, PromptState,
     RenameSession, Resize, Resized, SessionChanged, SessionCreated, SessionEnded, SessionInfo,
     SessionList, SessionState, SessionSummary, SnapshotBegin, SnapshotChunk, SnapshotEnd, Storage,
     SyncMethod, TakeControl, Terminate,

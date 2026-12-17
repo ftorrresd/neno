@@ -38,6 +38,8 @@
 //!     SessionCreated session_created = 63;
 //!     GetStorage get_storage = 64;
 //!     Storage storage = 65;
+//!     Ping ping = 100;
+//!     Pong pong = 101;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -119,6 +121,8 @@
 //! message SessionCreated { SessionSummary session = 1; }
 //! message GetStorage {}
 //! message Storage { uint64 used = 1; uint64 quota = 2; }
+//! message Ping {}
+//! message Pong {}
 //! ```
 //!
 //! # Events and sync
@@ -202,7 +206,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 100, 101"
     )]
     pub body: Option<Body>,
 }
@@ -316,6 +320,13 @@ pub enum Body {
     /// Bridge to Client: the reply to [`GetStorage`].
     #[prost(message, tag = "65")]
     Storage(Storage),
+
+    /// Client to bridge: the Client's heartbeat. The reply is a [`Pong`].
+    #[prost(message, tag = "100")]
+    Ping(Ping),
+    /// Bridge to Client: the reply to [`Ping`].
+    #[prost(message, tag = "101")]
+    Pong(Pong),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -940,3 +951,13 @@ pub struct Storage {
     #[prost(uint64, tag = "2")]
     pub quota: u64,
 }
+
+/// The Client's heartbeat on a bridge channel: a link that carries no
+/// [`Pong`] back in time is dead. Answered on any channel that isn't a
+/// terminal channel yet ([`crate::capability::PING`]).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Ping {}
+
+/// The reply to [`Ping`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Pong {}

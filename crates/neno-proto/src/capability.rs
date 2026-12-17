@@ -18,5 +18,9 @@ pub const RECOVER: &str = "recover";
 /// is used up.
 pub const STORAGE: &str = "storage";
 
+/// `Ping` is answered with `Pong` on a channel that isn't a terminal
+/// channel: the Client's heartbeat.
+pub const PING: &str = "ping";
+
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE];
+pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, PING];
