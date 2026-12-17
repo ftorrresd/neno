@@ -10,6 +10,7 @@
 
 mod alloc;
 mod ffi;
+mod sync;
 
 use std::ffi::c_void;
 use std::fmt;
@@ -17,6 +18,7 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use alloc::rust_allocator;
+pub use sync::SemanticDigest;
 
 /// The version of the linked libghostty-vt, such as `1.1.0`.
 pub fn library_version() -> &'static str {
