@@ -6,6 +6,10 @@
 mod compat;
 mod elf;
 mod fuzz;
+mod licenses;
+mod package;
+mod smoke;
+mod toolchains;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -40,9 +44,27 @@ commands:
                                    the PNG diff)
   fuzz [--seconds N] [TARGET...]   run the fuzz targets (all, or those named) for
                                    N seconds each (default 60); installs cargo-fuzz
+  licenses [--release-id ID]       print the LICENSES file a release would carry
+                                   (checks that every crate can be shipped and
+                                   licenses/ is complete)
+  package [--release-id ID] [--out DIR]
+                                   build a release (default ID <version>-dev) into
+                                   target/package/ID in the AlmaLinux 9 builder
+                                   image (needs podman), then check-release it
+  check-release DIR                the packaging checks of a release: hashes,
+                                   manifest, the embedded neno-server, release IDs,
+                                   licence notices, ELF audits
+  smoke DIR                        run a release under Xvfb and headless Weston
+                                   (AlmaLinux 9 image) and trace every library it
+                                   loads; the record goes to DIR.smoke/dlopen.txt
   ci test                          cargo test --workspace (no containers, no display)
+  audit-elf (--client|--server) FILE [--debug FILE] [--all]
+                                   the release ELF audit of one executable (with
+                                   its debug file when stripped); --all also lists
+                                   the code allowed beyond the x86-64 baseline
   ci static-server [--release-id ID]
-                                   build neno-server and audit that it is fully static
+                                   build neno-server and audit it (fully static,
+                                   x86-64 baseline)
   ci hosts [--server-bin PATH] [--distro NAME]...
                                    run the container Host tests: neno-server on
                                    every Host image, and the Client core over SSH
@@ -58,6 +80,7 @@ commands:
                                    from its tag; --release names revisions to use
                                    instead of the tags
   ci fuzz [--seconds N]            run every fuzz target for N seconds (default 60)
+  ci release [--release-id ID]     package, check-release and smoke a release
 ";
 
 fn main() -> ExitCode {
@@ -77,6 +100,12 @@ fn main() -> ExitCode {
         ["ci", "compat", rest @ ..] => compat::ci_compat(rest),
         ["fuzz", rest @ ..] => fuzz::fuzz(rest),
         ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
+        ["audit-elf", rest @ ..] => audit_elf(rest),
+        ["licenses", rest @ ..] => print_licenses(release_id(rest)),
+        ["package", rest @ ..] => package::package(rest).map(|dir| println!("{}", dir.display())),
+        ["check-release", dir] => package::check_release(Path::new(dir)),
+        ["smoke", dir] => smoke::smoke(Path::new(dir)),
+        ["ci", "release", rest @ ..] => package::package(rest).and_then(|dir| smoke::smoke(&dir)),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -218,10 +247,10 @@ fn ci_test() -> Result<(), String> {
 fn ci_static_server(release_id: Option<&str>) -> Result<(), String> {
     let server = build_server(release_id)?;
     let bytes = std::fs::read(&server).map_err(|e| format!("{}: {e}", server.display()))?;
-    let problems = elf::static_problems(&bytes);
+    let problems = elf::audit(elf::Role::Server, &bytes, None, elf::DISPATCHED)?;
     if !problems.is_empty() {
         return Err(format!(
-            "{} is not fully static:\n  {}",
+            "{} fails the ELF audit:\n  {}",
             server.display(),
             problems.join("\n  ")
         ));
@@ -241,12 +270,60 @@ fn ci_static_server(release_id: Option<&str>) -> Result<(), String> {
         ));
     }
     println!(
-        "{}: fully static, mimalloc, {:.1} MiB\n{}",
+        "{}: fully static, x86-64 baseline, mimalloc, {:.1} MiB\n{}",
         server.display(),
         bytes.len() as f64 / (1024.0 * 1024.0),
         String::from_utf8_lossy(&output.stdout).trim_end()
     );
     Ok(())
+}
+
+/// `cargo xtask licenses [--release-id ID]`: the `LICENSES` file a release
+/// would carry, after the same checks.
+fn print_licenses(release_id: Option<&str>) -> Result<(), String> {
+    let inventory = licenses::inventory()?;
+    licenses::check_licenses_dir(&inventory.components)?;
+    let id = release_id.map_or_else(
+        || format!("{}-dev", env!("CARGO_PKG_VERSION")),
+        str::to_owned,
+    );
+    let text = licenses::notices(&inventory, &id)?;
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    Ok(())
+}
+
+/// `cargo xtask audit-elf (--client|--server) FILE [--debug FILE] [--all]`.
+fn audit_elf(args: &[&str]) -> Result<(), String> {
+    let (role, exe) = match args {
+        ["--client", exe, ..] => (elf::Role::Client, *exe),
+        ["--server", exe, ..] => (elf::Role::Server, *exe),
+        _ => return Err(USAGE.to_owned()),
+    };
+    let read = |path: &str| std::fs::read(path).map_err(|e| format!("{path}: {e}"));
+    let bytes = read(exe)?;
+    let debug = option_value(args, "--debug")
+        .first()
+        .map(|path| read(path))
+        .transpose()?;
+    if args.contains(&"--all") {
+        for finding in elf::instructions_beyond_baseline(&bytes, debug.as_deref())? {
+            match elf::DISPATCHED
+                .iter()
+                .find(|d| d.matches(&finding.function))
+            {
+                Some(dispatched) => println!("allowed: {finding} ({})", dispatched.why),
+                None => println!("{finding}"),
+            }
+        }
+    }
+    let problems = elf::audit(role, &bytes, debug.as_deref(), elf::DISPATCHED)?;
+    if problems.is_empty() {
+        println!("{exe}: passed the ELF audit");
+        Ok(())
+    } else {
+        Err(format!("{exe}:\n  {}", problems.join("\n  ")))
+    }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

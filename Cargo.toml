@@ -29,3 +29,12 @@ pbkdf2.opt-level = 3
 rsa.opt-level = 3
 sha1.opt-level = 3
 sha2.opt-level = 3
+# The release ELF audits decode every instruction of the release binaries.
+iced-x86.opt-level = 3
+object.opt-level = 3
+
+# Build scripts are unoptimised in release builds too; these ones compress
+# and hash the embedded neno-server and the licence notices.
+[profile.release.package]
+miniz_oxide.opt-level = 3
+sha2.opt-level = 3

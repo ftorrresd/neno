@@ -1261,6 +1261,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iced-x86"
+version = "1.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c23ad4d19dca41180e835ef6fbd2c1ee655777eca086ad80dd517e0513322879"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1472,6 +1481,12 @@ dependencies = [
  "bitflags",
  "serde",
 ]
+
+[[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
@@ -1701,6 +1716,7 @@ name = "neno"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "miniz_oxide 0.9.1",
  "neno-client-core",
  "neno-commands",
  "neno-platform",
@@ -1710,6 +1726,7 @@ dependencies = [
  "neno-theme",
  "neno-vt",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]
@@ -1721,6 +1738,7 @@ dependencies = [
  "hmac",
  "jsonschema",
  "log",
+ "miniz_oxide 0.9.1",
  "neno-commands",
  "neno-proto",
  "neno-test-hosts",
@@ -2045,6 +2063,15 @@ dependencies = [
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",
+]
+
+[[package]]
+name = "object"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -2717,6 +2744,12 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-time",
 ]
+
+[[package]]
+name = "rustc-demangle"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"
@@ -4286,7 +4319,13 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "iced-x86",
  "neno-proto",
+ "object",
+ "rustc-demangle",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

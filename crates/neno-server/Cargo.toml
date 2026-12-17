@@ -27,6 +27,10 @@ tokio = { version = "1", features = ["rt", "net", "io-util", "io-std", "process"
 [lints]
 workspace = true
 
+[build-dependencies]
+# The licence notices are built in compressed (NENO_LICENSES).
+miniz_oxide = "0.9"
+
 [dev-dependencies]
 neno-client-core = { path = "../neno-client-core" }
 neno-test-hosts = { path = "../neno-test-hosts" }
