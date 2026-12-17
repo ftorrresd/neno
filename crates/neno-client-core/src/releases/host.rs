@@ -437,6 +437,27 @@ impl HostSessions {
         Ok(())
     }
 
+    /// The bridge a Session attached through a Connection attaches again
+    /// through after its channel dropped: the one [`HostSessions::attach`]
+    /// would take, so a Session Moved or Recovered onto another Release
+    /// meanwhile is found there. If that fails (the Session Ended, say),
+    /// the bridge of the Release new Sessions use, else that of the Release
+    /// it ran on (`last_release`), whose refusal says what happened.
+    pub(crate) async fn relink_bridge(
+        &self,
+        session_id: &str,
+        last_release: Option<&str>,
+    ) -> Result<Arc<Bridge>, ReleaseError> {
+        match self.attach_bridge(session_id).await {
+            Ok(route) => return Ok(route.bridge),
+            Err(_) => self.forget(session_id),
+        }
+        match (self.bridge().await, last_release) {
+            (Err(_), Some(release)) => self.bridge_of(release).await,
+            (bridge, _) => bridge,
+        }
+    }
+
     /// The Move this Client can offer for `session`: onto the Release new
     /// Sessions use, if that is newer than the Session's. `None` for a
     /// Session that runs on that Release already (or a newer one), and for
@@ -458,8 +479,9 @@ impl HostSessions {
     /// the [`MoveOffer`]: the programs running in it are ended, and it is
     /// Recovered on that Release with its screen, scrollback, working
     /// directory and command history. Returns the Session as it is now.
-    /// Clients attached to it see their connection close; attaching again
-    /// shows it on the new Release. Afterwards the old Release is deleted
+    /// Clients attached to it see their channel drop: one attached through
+    /// a [`crate::connection::Connection`] attaches again by itself (on
+    /// the new Release), others close and attaching again shows it there. Afterwards the old Release is deleted
     /// if no Session uses it any more.
     pub async fn move_session(
         &self,
