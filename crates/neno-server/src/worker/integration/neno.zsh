@@ -71,7 +71,8 @@ __neno_precmd() {
                 # Session's history still keeps the commands.
                 builtin local SAVEHIST=$((__neno_histsize > 0 ? __neno_histsize : 1))
             else
-                __neno_userfile=${__neno_histfile:a}
+                # Relative to $PWD, as zsh takes it; the worker knows $PWD.
+                __neno_userfile=$__neno_histfile
             fi
             builtin fc -AI "$__neno_entries" 2>/dev/null
         fi
@@ -106,18 +107,23 @@ __neno_precmd() {
 __neno_histat() {
     builtin emulate -L zsh
     builtin local -a __neno_st
+    builtin local __neno_file=$1
     __neno_hist_stat=()
+    if [[ -z $__neno_file ]]; then
+        return
+    elif [[ $__neno_file != /* ]]; then
+        # Not ${1:a}, which costs more than all the rest.
+        __neno_file=$PWD/$__neno_file
+    fi
     if ((!$+builtins[zstat])); then
         # Only zstat: a `stat` builtin would hide the user's stat command.
         builtin zmodload -F zsh/stat b:zstat 2>/dev/null
     fi
-    if [[ -z $1 ]]; then
-        return
-    elif builtin zstat -A __neno_st -- "$1" 2>/dev/null; then
-        __neno_hist_stat=("$__neno_st[2]" "$__neno_st[8]" "${1:a}")
+    if builtin zstat -A __neno_st -- "$__neno_file" 2>/dev/null; then
+        __neno_hist_stat=("$__neno_st[2]" "$__neno_st[8]" "$__neno_file")
     else
         # Not there yet: zsh creates it when it first writes.
-        __neno_hist_stat=(none 0 "${1:a}")
+        __neno_hist_stat=(none 0 "$__neno_file")
     fi
 }
 
@@ -136,8 +142,11 @@ __neno_addhistory() {
 # share_history or inc_append_history, before it does with
 # inc_append_history_time.
 __neno_preexec() {
-    __neno_histat "${HISTFILE-}"
-    __neno_hist_run=("${__neno_hist_stat[@]}")
+    if [[ ${options[sharehistory]-} == on || ${options[incappendhistory]-} == on ||
+        ${options[incappendhistorytime]-} == on ]]; then
+        __neno_histat "${HISTFILE-}"
+        __neno_hist_run=("${__neno_hist_stat[@]}")
+    fi
 }
 
 # The `neno` command. It runs the Session's own Release of neno-server, so

@@ -17,7 +17,9 @@ pub fn dump_state(name: &str) -> String {
 /// program runs or how it was started.
 const DYNAMIC: &[&str] = &[
     "0",
+    "'$'",
     "_",
+    "ERRNO",
     "argv",
     "EPOCHREALTIME",
     "EPOCHSECONDS",
@@ -46,10 +48,18 @@ const HOOKS: &[&str] = &[
 
 /// The variable or function an entry of a dump is about.
 fn entry_name(entry: &str) -> Option<&str> {
-    let rest = entry
+    let Some(rest) = entry
         .strip_prefix("typeset ")
         .or_else(|| entry.strip_prefix("export "))
-        .or_else(|| entry.strip_prefix("function "))?;
+        .or_else(|| entry.strip_prefix("function "))
+    else {
+        // zsh 5.0 gives an array's value on a line of its own: `name=(...)`.
+        let (name, _) = entry.split_once("=(")?;
+        return name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            .then_some(name);
+    };
     // Flags, such as `-i10`, come first.
     let word = rest.split(' ').find(|word| !word.starts_with('-'))?;
     Some(word.split('=').next().unwrap_or(word))
@@ -87,4 +97,19 @@ pub fn assert_same_state(neno_dump: &str, plain_dump: &str) {
         "neno's zsh differs from a plain login zsh:\nonly in neno's: {neno_only:#?}\n\
          only in the plain one: {plain_only:#?}"
     );
+}
+
+/// A command line that runs neno's hooks as zsh runs them around a
+/// command, a thousand times, three times over, and prints `took=` and the
+/// seconds the fastest thousand took (the others may have shared the
+/// machine with other work). Each round reports a prompt.
+pub const TIME_HOOKS: &str = "zmodload zsh/datetime; typeset -F best=1e9 d; \
+    repeat 3 { s=$EPOCHREALTIME; repeat 1000 { __neno_addhistory x; __neno_preexec x x x; \
+    __neno_precmd }; (( d = EPOCHREALTIME - s, best = d < best ? d : best )) }; \
+    print took=$best";
+
+/// The time one round of [`TIME_HOOKS`] took, from the line it printed.
+pub fn per_prompt(line: &str) -> Option<std::time::Duration> {
+    let seconds: f64 = line.strip_prefix("took=")?.parse().ok()?;
+    Some(std::time::Duration::from_secs_f64(seconds / 1000.0))
 }

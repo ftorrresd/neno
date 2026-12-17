@@ -614,16 +614,13 @@ fn the_prompt_hook_costs_little() {
     }
 }
 
-/// Runs neno's hooks as zsh runs them around a command, a thousand times,
-/// and returns the time each round takes. Each round reports a prompt.
+/// What neno's hooks cost per prompt.
 fn time_prompt_hooks(attacher: &mut Attacher) -> Duration {
-    attacher.type_bytes(
-        b"zmodload zsh/datetime; s=$EPOCHREALTIME; repeat 1000 { \
-          __neno_addhistory x; __neno_preexec x x x; __neno_precmd }; \
-          print \"took=$(( EPOCHREALTIME - s ))\"\n",
-    );
-    let line = attacher.wait_for_line("the time taken", |line| line.starts_with("took="));
-    Duration::from_secs_f64(line["took=".len()..].parse::<f64>().unwrap() / 1000.0)
+    attacher.type_bytes(format!("{}\n", common::zsh::TIME_HOOKS).as_bytes());
+    let line = attacher.wait_for_line("the time taken", |line| {
+        common::zsh::per_prompt(line).is_some()
+    });
+    common::zsh::per_prompt(&line).unwrap()
 }
 
 #[test]
