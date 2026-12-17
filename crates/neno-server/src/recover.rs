@@ -11,6 +11,12 @@
 //! and brings back the saved screen and scrollback under a banner, the
 //! Session's command history, and the last working directory (the home
 //! directory if that is gone). See the worker's `recovery` module.
+//!
+//! Whichever bridge Recovers a Session, the Session runs on that bridge's
+//! Release afterwards: Clients attach Interrupted Sessions through the
+//! bridge of the newest Release installed, so a reboot brings Sessions onto
+//! it (ADR 0009). A screen another Release saved is exported by that
+//! Release's binary.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -54,7 +60,7 @@ pub fn recover_session(
     if record.worker.is_running() {
         return Ok(());
     }
-    create::recover_worker(layout, session, &record, size)
+    create::recover_worker(layout, session, &record, size, false)
 }
 
 /// Takes the Session's recovery lock, waiting up to [`LOCK_WAIT`]. Dropping

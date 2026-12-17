@@ -8,6 +8,7 @@ mod export;
 mod identity;
 mod in_session;
 mod layout;
+mod moving;
 mod query_filter;
 mod record;
 mod recover;
@@ -76,6 +77,9 @@ enum Command {
         /// Recover the Interrupted Session whose directory this is.
         #[arg(long)]
         recover: bool,
+        /// The Recovery Moves the Session onto this Release.
+        #[arg(long, requires = "recover")]
+        moved: bool,
     },
     /// Serve a Client on stdin and stdout: list, create and attach this
     /// machine's Sessions. Clients start it over SSH.
@@ -215,6 +219,7 @@ fn main() -> ExitCode {
             storage_quota,
             snapshot_interval_ms,
             recover,
+            moved,
         } => worker::run(WorkerArgs {
             session,
             cols,
@@ -226,6 +231,7 @@ fn main() -> ExitCode {
                 snapshot_interval: Duration::from_millis(snapshot_interval_ms),
             },
             recover,
+            moved,
         }),
         Command::Bridge {
             stdio: _,
