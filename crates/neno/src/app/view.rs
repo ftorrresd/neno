@@ -1,8 +1,18 @@
-//! What a window draws: the active Tab's replica terminal, or a notice
-//! (connecting, failures) while there is no Session to show.
+//! What a window draws: neno's own title bar with the Tabs in it, banners
+//! and overlays ([`WindowUi`]), over the active Tab's replica terminal or
+//! a notice (connecting, failures) while there is no Session to show.
+//!
+//! The terminal is drawn into a frame of its own, the size of the area the
+//! widgets leave it, and copied into the window's frame below the title bar
+//! and banners; the widgets are drawn over that. Only what changed is
+//! presented: the terminal's damaged rows, the title bar and banners when
+//! the widgets changed, and the whole window while an overlay or toasts
+//! cover the terminal.
 
+use neno_render::ui::WindowUi;
 use neno_render::{
-    CellSize, EMBEDDED_FAMILY, FontSettings, Fonts, GridSize, TerminalRenderer, UiState,
+    CellSize, Damage, EMBEDDED_FAMILY, FontSettings, Fonts, Frame, GridSize, Rect,
+    TerminalRenderer, UiState,
 };
 use neno_vt::{RenderState, Terminal};
 
@@ -24,7 +34,7 @@ enum Shown {
     Tab(u64),
 }
 
-/// A window's renderer and the state it draws from.
+/// A window's renderer, its widgets, and the state it draws from.
 pub(crate) struct View {
     renderer: TerminalRenderer,
     state: RenderState,
@@ -34,10 +44,17 @@ pub(crate) struct View {
     shown: Shown,
     /// Where the input method composes: the cursor cell.
     ime_cursor: Option<(u32, u32, u32, u32)>,
+    /// The title bar, banners, toasts and overlays.
+    ui: WindowUi,
+    /// The window's frame: the terminal's frame below the widgets.
+    frame: Frame,
+    /// The last frame had widgets over the terminal (an overlay, toasts).
+    covered: bool,
 }
 
 impl View {
-    pub fn new(fonts: Fonts, look: &Look, scale: f64, size: (u32, u32)) -> View {
+    /// The view of a window of `size` physical pixels on `host`.
+    pub fn new(fonts: Fonts, look: &Look, scale: f64, size: (u32, u32), host: &str) -> View {
         let font = usable_font(&fonts, &look.font);
         let renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
             // Only fonts without the embedded family get here.
@@ -45,7 +62,10 @@ impl View {
             TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), scale)
                 .expect("the embedded font loads")
         });
-        let grid = renderer.grid_size(size.0, size.1);
+        let mut ui = WindowUi::new(Fonts::embedded(), scale, look.theme.chrome(), host);
+        ui.set_size(size.0, size.1);
+        let area = ui.terminal_area();
+        let grid = renderer.grid_size(area.width, area.height);
         let mut notice = Terminal::new(grid.cols, grid.rows).expect("a terminal");
         let _ = notice.set_default_colors(&look.default_colors());
         View {
@@ -56,12 +76,28 @@ impl View {
             focused: true,
             shown: Shown::Nothing,
             ime_cursor: None,
+            ui,
+            frame: Frame::new(0, 0),
+            covered: false,
         }
     }
 
-    /// The grid that fits a surface of `size` physical pixels.
-    pub fn grid(&self, size: (u32, u32)) -> GridSize {
-        self.renderer.grid_size(size.0, size.1)
+    /// The widgets.
+    pub fn ui(&self) -> &WindowUi {
+        &self.ui
+    }
+
+    /// The widgets, to change them.
+    pub fn ui_mut(&mut self) -> &mut WindowUi {
+        &mut self.ui
+    }
+
+    /// Fits the widgets to a window of `size` physical pixels and returns
+    /// the grid that fits the terminal's area below them.
+    pub fn fit(&mut self, size: (u32, u32)) -> GridSize {
+        self.ui.set_size(size.0, size.1);
+        let area = self.ui.terminal_area();
+        self.renderer.grid_size(area.width, area.height)
     }
 
     pub fn cell_size(&self) -> CellSize {
@@ -70,6 +106,7 @@ impl View {
 
     pub fn set_scale(&mut self, scale: f64) {
         self.renderer.set_scale(scale);
+        self.ui.set_scale(scale);
     }
 
     /// Draws with `font` from now on (the next frame in full); the cell
@@ -83,6 +120,7 @@ impl View {
 
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+        self.ui.set_focused(focused);
     }
 
     /// Draws everything again next time (the terminal shown was replaced).
@@ -92,8 +130,10 @@ impl View {
 
     /// Shows `text` while there is no Session to show; lines end in `\n`.
     pub fn set_notice(&mut self, text: &str) {
-        self.notice_text = text.to_owned();
-        self.write_notice();
+        if text != self.notice_text {
+            self.notice_text = text.to_owned();
+            self.write_notice();
+        }
     }
 
     /// Fits the notice to a new grid.
@@ -116,7 +156,7 @@ impl View {
         self.notice.screen_text().unwrap_or_default()
     }
 
-    /// Draws `source` and presents what changed.
+    /// Draws `source` below the widgets and presents what changed.
     pub fn draw(&mut self, surface: &mut dyn Surface, source: Source<'_>) -> Result<(), String> {
         let (shown, terminal) = match source {
             Source::Notice => (Shown::Notice, &mut self.notice),
@@ -130,16 +170,50 @@ impl View {
             .update(terminal)
             .map_err(|error| error.to_string())?;
         let (width, height) = surface.size();
+        self.ui.set_size(width, height);
+        let area = self.ui.terminal_area();
         let ui = UiState {
-            width,
-            height,
+            width: area.width,
+            height: area.height,
             focused: self.focused,
             // A steady cursor: blinking needs a timer (ticket 22), and an
             // idle window must not wake.
             cursor_blink_on: true,
         };
-        let damage = self.renderer.render(&ui, &mut self.state);
-        surface.present(self.renderer.frame(), &damage)?;
+        let terminal_damage = self.renderer.render(&ui, &mut self.state);
+        let resized = (self.frame.width(), self.frame.height()) != (width, height);
+        if resized {
+            self.frame = Frame::new(width, height);
+        }
+        let covering = self.ui.overlay().is_some() || self.ui.toasts().visible().next().is_some();
+        let widgets = self.ui.is_dirty();
+        let changed = widgets || !terminal_damage.is_empty();
+        let damage = if resized
+            || terminal_damage.is_full()
+            || ((covering || self.covered) && changed)
+        {
+            // Widgets over the terminal (or that were over it): put the
+            // whole window together again.
+            self.frame.blit(self.renderer.frame(), area.x, area.y);
+            self.ui.draw(&mut self.frame);
+            Damage::full(width, height)
+        } else {
+            let mut rects: Vec<Rect> = Vec::new();
+            for rect in terminal_damage.rects() {
+                let (x, y) = (area.x + rect.x, area.y + rect.y);
+                self.frame.blit_rect(self.renderer.frame(), *rect, x, y);
+                rects.push(Rect::new(x, y, rect.width, rect.height));
+            }
+            if widgets {
+                // Without an overlay or toasts, the widgets are the title
+                // bar and banners above the terminal.
+                self.ui.draw(&mut self.frame);
+                rects.push(Rect::new(0, 0, width, area.y));
+            }
+            Damage::of(rects)
+        };
+        self.covered = covering;
+        surface.present(&self.frame, &damage)?;
         let cursor = self.cursor_cell();
         if cursor.is_some() && cursor != self.ime_cursor {
             self.ime_cursor = cursor;
@@ -150,25 +224,30 @@ impl View {
         Ok(())
     }
 
-    /// The cursor's cell in physical pixels, as last drawn.
-    fn cursor_cell(&self) -> Option<(u32, u32, u32, u32)> {
+    /// The cursor's cell in physical pixels in the window, as last drawn.
+    pub fn cursor_cell(&self) -> Option<(u32, u32, u32, u32)> {
         let position = self.state.cursor().position?;
-        let cell = self.renderer.cell_size();
-        let padding = self.renderer.padding();
-        Some((
-            padding + u32::from(position.x) * cell.width,
-            padding + u32::from(position.y) * cell.height,
-            cell.width,
-            cell.height,
-        ))
+        let (x, y, width, height) = self.cell_at(position.x, position.y);
+        Some((x, y, width, height))
     }
 
     /// Where input methods compose before anything is drawn: the first
     /// cell.
     pub fn first_cell(&self) -> (u32, u32, u32, u32) {
+        self.cell_at(0, 0)
+    }
+
+    /// Cell `(col, row)` of the terminal in physical pixels in the window.
+    fn cell_at(&self, col: u16, row: u16) -> (u32, u32, u32, u32) {
         let cell = self.renderer.cell_size();
         let padding = self.renderer.padding();
-        (padding, padding, cell.width, cell.height)
+        let area = self.ui.terminal_area();
+        (
+            area.x + padding + u32::from(col) * cell.width,
+            area.y + padding + u32::from(row) * cell.height,
+            cell.width,
+            cell.height,
+        )
     }
 }
 

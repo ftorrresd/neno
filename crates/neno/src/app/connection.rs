@@ -1,14 +1,30 @@
 //! A Connection: the one window open to a Host, and its Tabs.
+//!
+//! The window draws its own title bar (ADR 0015) with the Tabs in it, and
+//! banners below it ([`neno_render::ui::WindowUi`], owned by the
+//! [`View`]). The Tabs are `tabs`, left to right, each showing one
+//! Session; `active` is the one shown. The title bar's Tab strip is
+//! rebuilt from them whenever a Tab opens, closes, switches or changes its
+//! label ([`Connection::show_tabs`]).
+//!
+//! - `tabs.rs`: opening, switching and closing Tabs (closing Detaches),
+//!   renaming a Tab's Session, and the new-tab menu.
+//! - `title_bar.rs`: pointer events on the title bar and banners, what the
+//!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
+//!   while a dialog or menu is open, banners, and the input method.
+
+mod tabs;
+mod title_bar;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use neno_client_core::bridge::{AttachOptions, NewSession};
 use neno_client_core::config::Host;
-use neno_commands::{Availability, CommandId, Context, TabContext};
+use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::Event;
 use neno_proto::PresentationFacts;
+use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_vt::{DefaultColors, KeyEncoder};
 
@@ -19,6 +35,7 @@ use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
+use tabs::NewTabMenu;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -33,7 +50,7 @@ pub enum Next {
     /// Keep it open.
     Open,
     /// Close it ([`Connection::close`]): the user asked, or its last
-    /// Session Ended.
+    /// Tab closed.
     Close,
 }
 
@@ -52,13 +69,19 @@ pub struct Connection {
     core: CoreHandle,
     inbox: Arc<Inbox>,
     link: Link,
+    /// The Tabs, left to right.
     tabs: Vec<Tab>,
+    /// The Tab shown.
     active: Option<u64>,
     next_tab: u64,
+    /// What the window shows while it has no Tab: connecting, or why it
+    /// couldn't.
+    notice: String,
     view: View,
     look: Look,
     colors: DefaultColors,
-    /// The grid that fits the window: every Session in it takes this size.
+    /// The grid that fits the terminal area: every Session in the window
+    /// takes this size.
     grid: GridSize,
     /// The cell size the Sessions' presentation facts give.
     cell: CellSize,
@@ -69,6 +92,18 @@ pub struct Connection {
     router: KeyRouter,
     /// Why the config file as saved isn't in effect.
     config_problem: Option<String>,
+    /// The Tab whose Session the open rename dialog renames.
+    renaming: Option<u64>,
+    /// The open new-tab menu.
+    menu: Option<NewTabMenu>,
+    /// How many new-tab menus were opened (to drop a late Session list).
+    menus: u64,
+    /// The banners shown for failures, numbered from here.
+    next_banner: u64,
+    /// The pointer shape shown.
+    cursor: Option<CursorShape>,
+    /// The text field the input method composes for, if not the terminal.
+    ime_field: Option<ImeRequest>,
 }
 
 impl Connection {
@@ -82,8 +117,14 @@ impl Connection {
         surface: &mut dyn Surface,
     ) -> Connection {
         let core = core.handle();
-        let view = View::new(fonts, look, surface.scale_factor(), surface.size());
-        let grid = view.grid(surface.size());
+        let mut view = View::new(
+            fonts,
+            look,
+            surface.scale_factor(),
+            surface.size(),
+            &host.name,
+        );
+        let grid = view.fit(surface.size());
         let cell = view.cell_size();
         let mut connection = Connection {
             inbox: Inbox::new(core.wake.clone()),
@@ -92,6 +133,7 @@ impl Connection {
             tabs: Vec::new(),
             active: None,
             next_tab: 1,
+            notice: format!("Connecting to {}…", host.name),
             colors: look.default_colors(),
             look: look.clone(),
             grid,
@@ -102,12 +144,16 @@ impl Connection {
             commands: Commands::default(),
             router: KeyRouter::default(),
             config_problem: None,
+            renaming: None,
+            menu: None,
+            menus: 0,
+            next_banner: title_bar::FIRST_FAILURE_BANNER,
+            cursor: None,
+            ime_field: None,
             host,
         };
         connection.view.fit_notice(grid);
-        connection
-            .view
-            .set_notice(&format!("Connecting to {}…", connection.host.name));
+        connection.show_notice();
         connection.show_title(surface);
         surface.enable_ime(connection.view.first_cell());
         surface.request_redraw();
@@ -121,9 +167,9 @@ impl Connection {
     }
 
     /// Takes the configuration in effect: the commands and the keys bound
-    /// to them, and the font. While the config file as saved can't be used, the window
-    /// says so in its title (`neno config check` shows why); the last good
-    /// configuration stays in effect.
+    /// to them, and the font. While the config file as saved can't be
+    /// used, a banner and the window's title say so (`neno config check`
+    /// shows why); the last good configuration stays in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
         self.set_font(&Look::from_config(config.config()).font, surface);
@@ -131,12 +177,24 @@ impl Connection {
         if problem != self.config_problem {
             self.config_problem = problem;
             self.show_title(surface);
+            self.show_config_problem(surface);
         }
     }
 
     /// Why the config file as saved isn't in effect, if it isn't.
     pub fn config_problem(&self) -> Option<&str> {
         self.config_problem.as_deref()
+    }
+
+    /// The window's widgets: the title bar with the Tabs, banners and any
+    /// open dialog or menu.
+    pub fn ui(&self) -> &WindowUi {
+        self.view.ui()
+    }
+
+    /// Where the window's widgets and terminal are, in physical pixels.
+    pub fn layout(&mut self) -> WindowLayout {
+        self.view.ui_mut().layout()
     }
 
     /// The text the window shows: the active Tab's screen and scrollback,
@@ -155,45 +213,53 @@ impl Connection {
 
     /// Handles an event from the window.
     pub fn event(&mut self, event: Event, surface: &mut dyn Surface) -> Next {
-        match event {
-            Event::Resized { width, height } => self.resized((width, height), surface),
+        let next = match event {
+            Event::Resized { width, height } => {
+                let maximized = surface.is_maximized();
+                if self.view.ui().title_bar().maximized() != maximized {
+                    self.view.ui_mut().title_bar_mut().set_maximized(maximized);
+                }
+                self.resized((width, height), surface);
+                Next::Open
+            }
             Event::ScaleChanged(scale) => {
                 // A `Resized` follows, which fits the grid.
                 self.view.set_scale(scale);
                 surface.request_redraw();
+                Next::Open
             }
-            Event::Redraw => self.draw(surface),
-            Event::Key(key) => match self.router.route(&key, &self.commands) {
-                KeyTarget::Command(id) => self.run_command(&id, surface),
-                KeyTarget::Taken => {}
-                KeyTarget::Terminal => {
-                    let Connection {
-                        tabs,
-                        active,
-                        encoder,
-                        keys,
-                        ..
-                    } = self;
-                    if let Some(tab) = tabs.iter_mut().find(|tab| Some(tab.id) == *active) {
-                        tab.key(&key, encoder, keys);
-                    }
+            Event::Redraw => {
+                self.draw(surface);
+                Next::Open
+            }
+            Event::Key(key) => self.key(key, surface),
+            Event::ImePreedit { text, cursor } => {
+                // Composing in the terminal is drawn with ticket 23.
+                if self.view.ui_mut().preedit(&text, cursor) {
+                    surface.request_redraw();
                 }
-            },
+                Next::Open
+            }
             Event::ImeCommit(text) => {
-                if let Some(tab) = self.active_tab_mut() {
+                if self.view.ui_mut().text(&text) {
+                    surface.request_redraw();
+                } else if let Some(tab) = self.active_tab_mut() {
                     tab.input(text.as_bytes());
                 }
+                Next::Open
             }
             Event::Focused(focused) => {
-                // The cursor turns into an outline without focus.
+                // The cursor turns into an outline without focus, and the
+                // title bar dims.
                 self.view.set_focused(focused);
                 surface.request_redraw();
+                Next::Open
             }
-            Event::CloseRequested => return Next::Close,
-            // Composing text is drawn with ticket 23.
-            _ => {}
-        }
-        Next::Open
+            Event::CloseRequested => Next::Close,
+            _ => Next::Open,
+        };
+        self.sync_ime(surface);
+        next
     }
 
     /// Draws with `font` from now on (a family that isn't installed is
@@ -218,7 +284,7 @@ impl Connection {
                         eprintln!("neno: {}: {warning}", self.host.name);
                     }
                     self.link = Link::Connected(Arc::new(reached.link));
-                    self.open_tab(surface);
+                    self.open_new_tab(surface);
                 }
                 Message::Connected(Err(error)) => {
                     self.link = Link::Failed;
@@ -228,26 +294,12 @@ impl Connection {
                 Message::Attached {
                     tab,
                     result: Ok(session),
-                } => {
-                    let (grid, colors) = (self.grid, self.colors.clone());
-                    match self.tabs.iter_mut().find(|t| t.id == tab) {
-                        Some(tab) => {
-                            tab.adopt(session, grid, &colors);
-                            self.view.invalidate();
-                            surface.request_redraw();
-                        }
-                        // Its Tab is gone: leave the Session detached.
-                        None => self.detach_later(session),
-                    }
-                }
+                } => self.attached(tab, session, surface),
                 Message::Attached {
                     tab,
                     result: Err(error),
-                } => {
-                    self.tabs.retain(|t| t.id != tab);
-                    let what = format!("Could not start a Session on {}", self.host.name);
-                    self.show_failure(&what, &error, surface);
-                }
+                } => self.attach_failed(tab, &error, surface),
+                Message::Sessions { menu, result } => self.listed(menu, result, surface),
             }
         }
         self.read_sessions(surface)
@@ -285,39 +337,77 @@ impl Connection {
         Closing { done }
     }
 
-    /// Runs a command, if it can run in the window's state now. A key
-    /// bound to it is the window's either way.
-    fn run_command(&mut self, id: &CommandId, surface: &mut dyn Surface) {
-        let Some(command) = self.commands.registry().get(id.as_str()) else {
-            return;
-        };
-        if command.availability(&self.command_context()) != Availability::Enabled {
-            return;
+    /// A key: the open dialog or menu's, a command's, or the terminal's.
+    fn key(&mut self, key: neno_vt::KeyEvent, surface: &mut dyn Surface) -> Next {
+        if self.view.ui().overlay().is_some() {
+            return self.overlay_key(&key, surface);
         }
-        // Each command's ticket runs it here: Tabs (MVP 25), the clipboard
-        // (24), the host picker (26), the palette and its value steps
-        // (command-palette 02 and 04), Control (29), Update and Move (30),
-        // Terminate and the config file's location (31), Transfers (35),
-        // Themes (themes 06) and Recipes (recipes 05 and 07).
-        let _ = surface;
+        match self.router.route(&key, &self.commands) {
+            KeyTarget::Command(id) => return self.run_command(&id, surface),
+            KeyTarget::Taken => {}
+            KeyTarget::Terminal => {
+                let Connection {
+                    tabs,
+                    active,
+                    encoder,
+                    keys,
+                    ..
+                } = self;
+                if let Some(tab) = tabs.iter_mut().find(|tab| Some(tab.id) == *active) {
+                    tab.key(&key, encoder, keys);
+                }
+            }
+        }
+        Next::Open
     }
 
-    /// The window's state, as commands see it.
+    /// Runs a command, if it can run in the window's state now. A key
+    /// bound to it is the window's either way.
+    fn run_command(&mut self, id: &CommandId, surface: &mut dyn Surface) -> Next {
+        let Some(command) = self.commands.registry().get(id.as_str()) else {
+            return Next::Open;
+        };
+        if command.availability(&self.command_context()) != Availability::Enabled {
+            return Next::Open;
+        }
+        // Each command's ticket runs it here: the clipboard (24), the host
+        // picker (26), the palette and its value steps (command-palette 02
+        // and 04), Control (29), Update and Move (30), Terminate and the
+        // config file's location (31), Transfers (35), Themes (themes 06)
+        // and Recipes (recipes 05 and 07).
+        match id.as_str() {
+            ids::TAB_NEW => self.open_new_tab(surface),
+            ids::TAB_CLOSE => {
+                if let Some(active) = self.active {
+                    return self.close_tab(active, surface);
+                }
+            }
+            ids::TAB_NEXT => self.cycle_tabs(1, surface),
+            ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
+            ids::SESSION_RENAME => {
+                if let Some(active) = self.active {
+                    self.start_rename(active, surface);
+                }
+            }
+            _ => {}
+        }
+        Next::Open
+    }
+
+    /// The window's state, as commands see it. A Tab counts while its
+    /// Session is still starting, so that it can be switched away from
+    /// and closed.
     fn command_context(&self) -> Context {
-        let attached = self
-            .active_tab()
-            .and_then(|tab| tab.session())
-            .is_some_and(|session| session.is_attached());
         Context {
             host_connected: matches!(self.link, Link::Connected(_)),
             // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
             // in the rest.
-            tab: attached.then(TabContext::default),
+            tab: self.active_tab().map(|_| TabContext::default()),
         }
     }
 
-    /// The window title: the Host, and whether the config file has a
-    /// problem.
+    /// The window title (for the taskbar; neno draws its own title bar):
+    /// the Host, and whether the config file has a problem.
     fn show_title(&self, surface: &mut dyn Surface) {
         let mut title = format!("{} — neno", self.host.name);
         if self.config_problem.is_some() {
@@ -347,44 +437,6 @@ impl Connection {
         }
     }
 
-    /// Opens a Tab on a new Session.
-    fn open_tab(&mut self, surface: &mut dyn Surface) {
-        let Link::Connected(link) = &self.link else {
-            return;
-        };
-        let link = link.clone();
-        let id = self.next_tab;
-        self.next_tab += 1;
-        self.tabs.push(Tab::new(id));
-        self.active.get_or_insert(id);
-        self.view
-            .set_notice(&format!("Starting a new Session on {}…", self.host.name));
-        surface.request_redraw();
-
-        let grid = self.grid;
-        let options = AttachOptions {
-            cols: grid.cols,
-            rows: grid.rows,
-            presentation: Some(self.presentation()),
-            on_activity: Some(self.inbox.wake()),
-        };
-        let inbox = self.inbox.clone();
-        self.core.runtime.spawn(async move {
-            let result = async {
-                let new = NewSession {
-                    cols: grid.cols,
-                    rows: grid.rows,
-                    name: None,
-                };
-                let created = link.create_session(&new).await?;
-                link.attach(&created.session_id, options).await
-            }
-            .await
-            .map(Box::new);
-            inbox.post(Message::Attached { tab: id, result });
-        });
-    }
-
     fn detach_later(&self, mut session: Box<neno_client_core::bridge::AttachedSession>) {
         self.core.runtime.spawn(async move {
             let _ = session.detach(DETACH_TIMEOUT).await;
@@ -395,8 +447,10 @@ impl Connection {
         self.look.presentation(self.cell)
     }
 
+    /// Fits the window's grid to its size and widgets: after a resize, a
+    /// new font, or a banner coming or going.
     fn resized(&mut self, size: (u32, u32), surface: &mut dyn Surface) {
-        let grid = self.view.grid(size);
+        let grid = self.view.fit(size);
         if grid != self.grid {
             self.grid = grid;
             self.view.fit_notice(grid);
@@ -416,6 +470,7 @@ impl Connection {
     }
 
     fn draw(&mut self, surface: &mut dyn Surface) {
+        self.show_notice();
         let Connection {
             view, tabs, active, ..
         } = self;
@@ -441,8 +496,9 @@ impl Connection {
         let deadline = Instant::now() + READ_BUDGET;
         let mut redraw = false;
         let mut more = false;
+        let mut labels = false;
         let mut ended = Vec::new();
-        let mut lost = None;
+        let mut lost = Vec::new();
         for tab in &mut self.tabs {
             let changes = tab.read_events(deadline, &self.colors);
             let active = Some(tab.id) == self.active;
@@ -451,39 +507,39 @@ impl Connection {
             }
             redraw |= active && (changes.screen || changes.caught_up);
             more |= changes.more;
+            labels |= changes.label;
             if changes.ended {
                 ended.push(tab.id);
-            } else if let Some(reason) = changes.lost
-                && active
-            {
-                lost = Some(reason);
+            } else if let Some(reason) = changes.lost {
+                lost.push((tab.id, reason));
             }
         }
         if more {
             // Read the rest after the next frame.
             (self.inbox.wake())();
         }
-        if let Some(reason) = lost {
-            self.show_failure(
-                &format!("The connection to {} was lost", self.host.name),
-                &format!(
-                    "{reason}\n\nThe Session keeps running on {}. Reconnecting comes \
-                     with a later version of neno: close this window and connect again.",
-                    self.host.name
-                ),
-                surface,
+        for (tab, reason) in lost {
+            let what = format!("The connection to {} was lost", self.host.name);
+            let detail = format!(
+                "{reason}\n\nThe Session keeps running on {}. Reconnecting comes \
+                 with a later version of neno: close this window and connect again.",
+                self.host.name
             );
-        }
-        if !ended.is_empty() {
-            self.tabs.retain(|tab| !ended.contains(&tab.id));
-            if self.active.is_some_and(|id| ended.contains(&id)) {
-                self.active = self.tabs.first().map(|tab| tab.id);
-                self.view.invalidate();
-                redraw = true;
+            eprintln!("neno: {what}: {detail}");
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                tab.notice = format!("{what}:\n\n{detail}");
             }
-            if self.tabs.is_empty() {
+            redraw |= Some(tab) == self.active;
+        }
+        // A Session that Ended takes its Tab with it.
+        for tab in ended {
+            if self.remove_tab(tab, surface) == Next::Close {
                 return Next::Close;
             }
+        }
+        if labels {
+            self.show_tabs();
+            redraw = true;
         }
         if redraw {
             surface.request_redraw();
@@ -491,11 +547,23 @@ impl Connection {
         Next::Open
     }
 
+    /// Shows a failure that leaves the window without a Session to show.
     fn show_failure(&mut self, what: &str, detail: &str, surface: &mut dyn Surface) {
         eprintln!("neno: {what}: {detail}");
-        self.view.set_notice(&format!("{what}:\n\n{detail}"));
+        self.notice = format!("{what}:\n\n{detail}");
+        self.show_notice();
         self.view.invalidate();
         surface.request_redraw();
+    }
+
+    /// Puts the notice for what is shown now in the view: the active
+    /// Tab's while its Session isn't attached, else the window's.
+    fn show_notice(&mut self) {
+        let text = match self.active_tab() {
+            Some(tab) => tab.notice.clone(),
+            None => self.notice.clone(),
+        };
+        self.view.set_notice(&text);
     }
 
     fn active_tab(&self) -> Option<&Tab> {

@@ -77,6 +77,8 @@ impl Client {
         let core = self.core.as_ref().expect("the Client has started");
         let options = WindowOptions {
             title: format!("{} — neno", host.name),
+            // neno draws its own title bar, with the Tabs in it.
+            decorations: false,
             ..WindowOptions::default()
         };
         let id = platform.open_window(&options)?;

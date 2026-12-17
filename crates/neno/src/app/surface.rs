@@ -1,5 +1,6 @@
 //! What a window's state needs from the window on screen.
 
+use neno_render::ui::{CursorShape, ResizeDirection};
 use neno_render::{Damage, Frame};
 
 /// A window's drawing surface, as [`super::Connection`] uses it: the
@@ -33,6 +34,42 @@ pub trait Surface {
     fn set_ime_cursor(&mut self, cursor: (u32, u32, u32, u32)) {
         let _ = cursor;
     }
+
+    /// Turns input methods off (a password field has focus).
+    fn disable_ime(&mut self) {}
+
+    /// Starts moving the window with the pointer (from the title bar),
+    /// while the button is still down.
+    fn drag_window(&mut self) {}
+
+    /// Starts resizing the window from an edge or corner, while the button
+    /// is still down.
+    fn drag_resize_window(&mut self, direction: ResizeDirection) {
+        let _ = direction;
+    }
+
+    /// Shows the desktop's window menu at `(x, y)` (physical pixels).
+    fn show_window_menu(&mut self, x: f64, y: f64) {
+        let _ = (x, y);
+    }
+
+    /// Minimises the window.
+    fn minimize(&mut self) {}
+
+    /// Maximises the window, or restores it.
+    fn set_maximized(&mut self, maximized: bool) {
+        let _ = maximized;
+    }
+
+    /// Whether the window is maximised.
+    fn is_maximized(&self) -> bool {
+        false
+    }
+
+    /// Shows this pointer shape over the window.
+    fn set_cursor(&mut self, shape: CursorShape) {
+        let _ = shape;
+    }
 }
 
 impl Surface for neno_platform::Window {
@@ -62,5 +99,37 @@ impl Surface for neno_platform::Window {
 
     fn set_ime_cursor(&mut self, cursor: (u32, u32, u32, u32)) {
         neno_platform::Window::set_ime_cursor(self, cursor);
+    }
+
+    fn disable_ime(&mut self) {
+        neno_platform::Window::disable_ime(self);
+    }
+
+    fn drag_window(&mut self) {
+        neno_platform::Window::drag_window(self);
+    }
+
+    fn drag_resize_window(&mut self, direction: ResizeDirection) {
+        neno_platform::Window::drag_resize_window(self, direction);
+    }
+
+    fn show_window_menu(&mut self, x: f64, y: f64) {
+        neno_platform::Window::show_window_menu(self, x, y);
+    }
+
+    fn minimize(&mut self) {
+        neno_platform::Window::minimize(self);
+    }
+
+    fn set_maximized(&mut self, maximized: bool) {
+        neno_platform::Window::set_maximized(self, maximized);
+    }
+
+    fn is_maximized(&self) -> bool {
+        neno_platform::Window::is_maximized(self)
+    }
+
+    fn set_cursor(&mut self, shape: CursorShape) {
+        neno_platform::Window::set_cursor(self, shape);
     }
 }

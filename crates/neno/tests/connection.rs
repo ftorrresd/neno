@@ -280,17 +280,20 @@ impl Window {
     }
 }
 
+/// The height of neno's own title bar at scale 1.
+const TITLE_BAR: u32 = 38;
+
 /// What fits in a window of `width × height` pixels at scale 1 with the
-/// default font: the renderer's own rule.
+/// default font, below the title bar: the renderer's own rule.
 fn grid(width: u32, height: u32) -> GridSize {
     grid_in(&FontSettings::default(), width, height)
 }
 
-/// What fits with the embedded font at `font`'s size.
+/// What fits below the title bar with the embedded font at `font`'s size.
 fn grid_in(font: &FontSettings, width: u32, height: u32) -> GridSize {
     TerminalRenderer::new(Fonts::embedded(), font, 1.0)
         .unwrap()
-        .grid_size(width, height)
+        .grid_size(width, height - TITLE_BAR)
 }
 
 /// The Look of a window with this config file.
@@ -451,15 +454,17 @@ fn the_session_is_drawn_in_the_windows_theme() {
     window.pump(Duration::from_millis(200));
 
     // Catppuccin Latte's background (the Session's worker starts out in
-    // Tokyo Night's), in the padding and behind the text.
+    // Tokyo Night's), in the padding and behind the text, below the title
+    // bar.
     const LATTE_BACKGROUND: u32 = 0xeff1f5;
     let screen = &window.surface.screen;
+    let terminal = &screen[(TITLE_BAR * 640) as usize..];
     assert_eq!(
-        format!("{:06x}", screen[0]),
+        format!("{:06x}", terminal[0]),
         format!("{LATTE_BACKGROUND:06x}")
     );
     assert_eq!(screen[screen.len() - 1], LATTE_BACKGROUND);
-    let text = screen
+    let text = terminal
         .iter()
         .filter(|&&pixel| pixel != LATTE_BACKGROUND)
         .count();
@@ -512,9 +517,9 @@ impl ConfigFile {
 
 /// What the program in the Session gets for each key when no command has
 /// it, in hex: the legacy encoding of a terminal in its default modes,
-/// which sends Ctrl+Shift+letter as `CSI 116;6u` (fixterms).
+/// which sends Ctrl+Shift+letter as `CSI 99;6u` (fixterms).
 const CTRL_P: &str = "10";
-const CTRL_SHIFT_T: &str = "1b5b3131363b3675";
+const CTRL_SHIFT_C: &str = "1b5b39393b3675";
 const X: &str = "78";
 
 #[test]
@@ -526,15 +531,16 @@ fn keys_bound_to_commands_never_reach_the_session_and_other_keys_do() {
 
     // Ctrl+P is the previous command in bash and more: no command has it.
     assert_eq!(window.record_key(1, &[ctrl('p')]), CTRL_P);
-    // Ctrl+Shift+T is tab.new's: the program gets only the key after it.
-    let new_tab = ctrl_shift('t');
-    let keys = [new_tab.clone(), release(&new_tab), typing("x")[0].clone()];
+    // Ctrl+Shift+C is clipboard.copy's: the program gets only the key
+    // after it.
+    let copy = ctrl_shift('c');
+    let keys = [copy.clone(), release(&copy), typing("x")[0].clone()];
     assert_eq!(window.record_key(2, &keys), X);
 }
 
 #[test]
 fn after_unbinding_a_command_its_key_reaches_the_session() {
-    let mut config = ConfigFile::new("[keys]\n\"tab.new\" = \"Ctrl+P\"\n");
+    let mut config = ConfigFile::new("[keys]\n\"clipboard.copy\" = \"Ctrl+P\"\n");
     let mut window = Window::open(640, 400);
     window.configure(&config.config);
     window.wait_for_prompt();
@@ -542,25 +548,29 @@ fn after_unbinding_a_command_its_key_reaches_the_session() {
         window.record_key(1, &[ctrl('p'), typing("x")[0].clone()]),
         X
     );
-    assert_eq!(window.record_key(2, &[ctrl_shift('t')]), CTRL_SHIFT_T);
+    assert_eq!(window.record_key(2, &[ctrl_shift('c')]), CTRL_SHIFT_C);
 
-    assert_eq!(config.save("[keys]\n\"tab.new\" = []\n"), Reload::Applied);
+    assert_eq!(
+        config.save("[keys]\n\"clipboard.copy\" = []\n"),
+        Reload::Applied
+    );
     window.configure(&config.config);
 
     assert_eq!(window.record_key(3, &[ctrl('p')]), CTRL_P);
-    assert_eq!(window.record_key(4, &[ctrl_shift('t')]), CTRL_SHIFT_T);
+    assert_eq!(window.record_key(4, &[ctrl_shift('c')]), CTRL_SHIFT_C);
 }
 
 #[test]
 fn a_bad_keys_table_keeps_the_last_good_bindings_and_the_window_shows_why() {
-    let mut config = ConfigFile::new("[keys]\n\"tab.new\" = []\n");
+    let mut config = ConfigFile::new("[keys]\n\"clipboard.copy\" = []\n");
     let mut window = Window::open(640, 400);
     window.configure(&config.config);
     window.wait_for_prompt();
     let title = window.surface.title.clone();
     assert_eq!(title, "lab — neno");
 
-    let saved = config.save("[keys]\n\"tab.new\" = [\"Ctrl+Shift+T\"]\n\"tab.nwe\" = []\n");
+    let saved =
+        config.save("[keys]\n\"clipboard.copy\" = [\"Ctrl+Shift+C\"]\n\"tab.nwe\" = []\n");
     assert_eq!(saved, Reload::Rejected);
     window.configure(&config.config);
 
@@ -574,18 +584,18 @@ fn a_bad_keys_table_keeps_the_last_good_bindings_and_the_window_shows_why() {
         "{}",
         window.surface.title
     );
-    // The last good table still frees Ctrl+Shift+T.
-    assert_eq!(window.record_key(1, &[ctrl_shift('t')]), CTRL_SHIFT_T);
+    // The last good table still frees Ctrl+Shift+C.
+    assert_eq!(window.record_key(1, &[ctrl_shift('c')]), CTRL_SHIFT_C);
 
     assert_eq!(
-        config.save("[keys]\n\"tab.new\" = \"Ctrl+Shift+T\"\n"),
+        config.save("[keys]\n\"clipboard.copy\" = \"Ctrl+Shift+C\"\n"),
         Reload::Applied
     );
     window.configure(&config.config);
     assert_eq!(window.connection().config_problem(), None);
     assert_eq!(window.surface.title, title);
-    let new_tab = ctrl_shift('t');
-    assert_eq!(window.record_key(2, &[new_tab, typing("x")[0].clone()]), X);
+    let copy = ctrl_shift('c');
+    assert_eq!(window.record_key(2, &[copy, typing("x")[0].clone()]), X);
 }
 
 #[test]
