@@ -412,13 +412,15 @@ impl SessionState {
             (Stage::Attached, Body::PresentationFacts(facts)) => {
                 self.present(id, request_id, &facts)
             }
+            (Stage::Attached, Body::RunCommands(run)) => self.run_commands(id, request_id, run),
             (
                 _,
                 Body::Input(_)
                 | Body::Resize(_)
                 | Body::Detach(_)
                 | Body::PresentationFacts(_)
-                | Body::TakeControl(_),
+                | Body::TakeControl(_)
+                | Body::RunCommands(_),
             ) => Err(unexpected(request_id, "attach first")),
             (_, Body::GetDigest(_)) => self
                 .terminal
@@ -477,7 +479,8 @@ impl SessionState {
                 | Body::SessionChanged(_)
                 | Body::ControlChanged(_)
                 | Body::Pong(_)
-                | Body::Alert(_),
+                | Body::Alert(_)
+                | Body::CommandsRunning(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
             (
                 _,

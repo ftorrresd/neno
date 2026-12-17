@@ -58,6 +58,8 @@
 //!     Diagnose diagnose = 130;
 //!     Diagnosis diagnosis = 131;
 //!     Alert alert = 140;
+//!     RunCommands run_commands = 141;
+//!     CommandsRunning commands_running = 142;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -185,6 +187,8 @@
 //! }
 //! message Alert { string title = 1; string body = 2; CommandFailed command_failed = 3; }
 //! message CommandFailed { string command = 1; int32 exit_status = 2; }
+//! message RunCommands { repeated string commands = 1; uint64 control_token = 50; }
+//! message CommandsRunning {}
 //! ```
 //!
 //! # Events and sync
@@ -214,6 +218,15 @@
 //! While nothing is attached, the worker remembers it: listings show it
 //! ([`SessionSummary::alerts`]) and the next attach gets it after its
 //! catch-up.
+//!
+//! [`RunCommands`] asks an attached Session to run commands again ("Run
+//! Recipe commands again"), under the same rules: the worker types them at
+//! the next prompt that is ready for input (at once if the shell is at one
+//! and nothing runs), one at a time, stopping at the first that fails. Only
+//! the attacher in Control may ask ([`ErrorCode::NotInControl`]), only in a
+//! Session a Recipe created ([`ErrorCode::NoRecipe`]), and not while a run
+//! is still in progress ([`ErrorCode::RunInProgress`]). The reply is
+//! [`CommandsRunning`]. Recovery never runs commands by itself.
 //!
 //! # Control
 //!
@@ -320,7 +333,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140, 141, 142"
     )]
     pub body: Option<Body>,
 }
@@ -509,6 +522,14 @@ pub enum Body {
     /// attached and sent to the next attacher after its catch-up.
     #[prost(message, tag = "140")]
     Alert(Alert),
+    /// Attacher to worker: run these commands in the Session again. The
+    /// reply is [`CommandsRunning`].
+    #[prost(message, tag = "141")]
+    RunCommands(RunCommands),
+    /// Worker to attacher: the reply to [`RunCommands`]; the runner has the
+    /// commands.
+    #[prost(message, tag = "142")]
+    CommandsRunning(CommandsRunning),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -584,6 +605,12 @@ pub enum ErrorCode {
     /// The Session runs on another `neno-server` Release than the bridge
     /// asked: attach it through that Release's bridge (ADR 0009).
     OtherRelease = 110,
+    /// The Session's commands are still being run: a request to run
+    /// commands waits until that run has finished, failed or given up.
+    RunInProgress = 140,
+    /// The Session wasn't created by a Recipe, so it has no commands to run
+    /// again.
+    NoRecipe = 141,
 }
 
 /// The first message each side sends.
@@ -1520,3 +1547,19 @@ pub struct CommandFailed {
     #[prost(int32, tag = "2")]
     pub exit_status: i32,
 }
+
+/// Run commands in the Session again, as a Recipe's Tab created it with
+/// ("Run Recipe commands again"). Checked like [`CreateSession::commands`].
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct RunCommands {
+    /// The commands, in order. At least one.
+    #[prost(string, repeated, tag = "1")]
+    pub commands: Vec<String>,
+    /// The sender's token of its grant of Control.
+    #[prost(uint64, tag = "50")]
+    pub control_token: u64,
+}
+
+/// The reply to [`RunCommands`]: the worker's runner has the commands.
+#[derive(Clone, Copy, PartialEq, Eq, ::prost::Message)]
+pub struct CommandsRunning {}

@@ -79,6 +79,8 @@ pub fn boot_id() -> io::Result<String> {
 pub struct Stat {
     /// Field 3: `R`, `S`, `Z` (zombie) and so on.
     pub state: char,
+    /// Field 5: the ID of the process's process group.
+    pub pgrp: u32,
     /// Field 6: the ID of the process's session (`setsid`), which is the PID
     /// of the session's leader.
     pub session: u32,
@@ -98,13 +100,15 @@ pub fn read_stat(pid: u32) -> io::Result<Stat> {
 fn parse_stat(stat: &str) -> Option<Stat> {
     let after_comm = &stat[stat.rfind(')')? + 1..];
     let mut fields = after_comm.split_ascii_whitespace();
-    // Field 3 is the state, field 6 the session and field 22 the start
-    // time.
+    // Field 3 is the state, field 5 the process group, field 6 the session
+    // and field 22 the start time.
     let state = fields.next()?.chars().next()?;
-    let session = fields.nth(6 - 4)?.parse().ok()?;
+    let pgrp = fields.nth(5 - 4)?.parse().ok()?;
+    let session = fields.next()?.parse().ok()?;
     let start_time = fields.nth(22 - 7)?.parse().ok()?;
     Some(Stat {
         state,
+        pgrp,
         session,
         start_time,
     })
@@ -116,11 +120,12 @@ mod tests {
 
     #[test]
     fn the_start_time_is_found_after_a_command_name_with_parentheses() {
-        let stat = "4242 (a) b (c)) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000000 200 18446744073709551615";
+        let stat = "4242 (a) b (c)) S 1 4241 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000000 200 18446744073709551615";
 
         let stat = parse_stat(stat).unwrap();
 
         assert_eq!(stat.state, 'S');
+        assert_eq!(stat.pgrp, 4241);
         assert_eq!(stat.session, 4242);
         assert_eq!(stat.start_time, 987_654);
     }

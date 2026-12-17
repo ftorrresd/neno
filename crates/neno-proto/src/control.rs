@@ -2,7 +2,7 @@
 //! it is attached to, and the fences on what it types. The protocol's side
 //! is described under "Control" in `messages.rs`.
 
-use crate::{Attached, ControlChanged, Input, Resize};
+use crate::{Attached, ControlChanged, Input, Resize, RunCommands};
 
 /// What an attacher knows about Control of one Session, and the fences its
 /// [`Input`] carries: the Client's ID, the token of its grant of Control,
@@ -103,6 +103,15 @@ impl Control {
         Resize {
             cols,
             rows,
+            control_token: self.token,
+        }
+    }
+
+    /// A request to run `commands` in the Session again. The worker refuses
+    /// it unless this attacher holds Control when it arrives.
+    pub fn run_commands(&self, commands: Vec<String>) -> RunCommands {
+        RunCommands {
+            commands,
             control_token: self.token,
         }
     }
