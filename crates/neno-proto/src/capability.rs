@@ -22,5 +22,9 @@ pub const STORAGE: &str = "storage";
 /// channel: the Client's heartbeat.
 pub const PING: &str = "ping";
 
+/// `RemoveUnusedReleases`, and attaching refused with `OtherRelease` for a
+/// running Session of another Release (ADR 0009).
+pub const RELEASES: &str = "releases";
+
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, PING];
+pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, PING, RELEASES];

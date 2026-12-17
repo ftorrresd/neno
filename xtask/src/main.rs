@@ -11,21 +11,31 @@ use std::process::{Command, ExitCode};
 
 const SERVER_TARGET: &str = "x86_64-unknown-linux-musl";
 
+/// The Release ID of the older `neno-server` that `ci hosts` builds for the
+/// tests of Releases side by side (ticket 17): the same tree with another
+/// identity, older than the default `<version>-dev` and within the
+/// Client's floor (`0.1.0-0`).
+const OLDER_RELEASE_ID: &str = "0.1.0-0.older";
+
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  build-server [--release-id ID]   build the static neno-server (release, musl)
+  build-server [--release-id ID]   build the static neno-server (release, musl);
+                                   with an ID, in a target directory of its own
+                                   (target/release-ids/ID), so Releases coexist
   golden [--update]                check the renderer's golden images; --update
                                    rewrites them (review the PNG diff)
   ci test                          cargo test --workspace (no containers, no display)
   ci static-server [--release-id ID]
                                    build neno-server and audit that it is fully static
-  ci hosts [--server-bin PATH] [--distro NAME]...
+  ci hosts [--server-bin PATH] [--older-server-bin PATH] [--distro NAME]...
                                    run the container Host tests: neno-server on
                                    every Host image, and the Client core over SSH
                                    (builds the images; needs podman). --distro
-                                   keeps only the tests named after that distro
+                                   keeps only the tests named after that distro.
+                                   Also builds an older Release (ID 0.1.0-0.older)
+                                   for the tests of Releases side by side
 ";
 
 fn main() -> ExitCode {
@@ -107,9 +117,16 @@ fn golden(update: bool) -> Result<(), String> {
     run(&mut command)
 }
 
-/// Builds the static `neno-server` and returns its path.
+/// Builds the static `neno-server` and returns its path. A build with a
+/// Release ID of its own goes to `target/release-ids/<ID>`, so builds of
+/// different Releases don't overwrite each other.
 fn build_server(release_id: Option<&str>) -> Result<PathBuf, String> {
     let mut command = cargo();
+    let mut target_dir = target_dir();
+    if let Some(id) = release_id {
+        target_dir = target_dir.join("release-ids").join(id);
+        command.env("CARGO_TARGET_DIR", &target_dir);
+    }
     command.args([
         "build",
         "--release",
@@ -122,7 +139,7 @@ fn build_server(release_id: Option<&str>) -> Result<PathBuf, String> {
         command.env("NENO_RELEASE_ID", id);
     }
     run(&mut command)?;
-    Ok(target_dir().join(SERVER_TARGET).join("release/neno-server"))
+    Ok(target_dir.join(SERVER_TARGET).join("release/neno-server"))
 }
 
 fn target_dir() -> PathBuf {
@@ -185,25 +202,35 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-server", "hosts_session"),
     ("neno-client-core", "auth"),
     ("neno-client-core", "sessions"),
+    ("neno-client-core", "releases"),
     ("neno-client-core", "reconnect"),
 ];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static
-/// `neno-server`.
+/// `neno-server` (`NENO_SERVER_BIN`), with an older Release of it beside
+/// (`NENO_OLDER_SERVER_BIN`).
 fn ci_hosts(args: &[&str]) -> Result<(), String> {
     let server = match option_value(args, "--server-bin").first() {
         Some(path) => PathBuf::from(path),
         None => build_server(None)?,
     };
-    let server = server
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", server.display()))?;
+    let older = match option_value(args, "--older-server-bin").first() {
+        Some(path) => PathBuf::from(path),
+        None => build_server(Some(OLDER_RELEASE_ID))?,
+    };
+    let canonical = |path: PathBuf| {
+        path.canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let server = canonical(server)?;
+    let older = canonical(older)?;
     for (package, test) in CONTAINER_TESTS {
         let mut command = cargo();
         command
             .args(["test", "--package", package, "--test", test, "--"])
             .env("NENO_CONTAINER_TESTS", "1")
-            .env("NENO_SERVER_BIN", &server);
+            .env("NENO_SERVER_BIN", &server)
+            .env("NENO_OLDER_SERVER_BIN", &older);
         // Per-distro tests are named after the distro, with `_` for `-` and `.`.
         for distro in option_value(args, "--distro") {
             command.arg(distro.replace(['-', '.'], "_"));

@@ -1,0 +1,539 @@
+//! Releases side by side on the container Hosts (Seam 1, ADR 0009): a
+//! newer Client offers to Update an older `neno-server`, Sessions keep the
+//! Release that started them and are served by its bridge, an older Client
+//! keeps using its own Release, a Host below the Client's floor must be
+//! Updated, and Releases no Session uses are deleted.
+//!
+//! Two Releases built from the current tree with different identities:
+//! `NENO_OLDER_SERVER_BIN` (older) and `NENO_SERVER_BIN` (newer). Gated:
+//! runs only with `NENO_CONTAINER_TESTS=1`; `cargo xtask ci hosts` builds
+//! both and sets all three. Each test's name ends with the distro it runs
+//! on (see AGENTS.md). Needs `ssh-keygen`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use neno_client_core::bridge::{
+    AttachOptions, AttachedSession, BridgeError, BridgeOptions, ClientIdentity, NewSession,
+    SessionSummary,
+};
+use neno_client_core::config::Host as ConfigHost;
+use neno_client_core::install::{InstallOptions, InstallOutcome, ServerRelease};
+use neno_client_core::releases::{
+    Availability, ClientRelease, HostSessions, HostSessionsOptions, OLDEST_SUPPORTED_SERVER,
+    ReleaseError, UpdateDecision,
+};
+use neno_client_core::ssh::{
+    BoxFuture, HostKeyDecision, LocalAccount, NewHostKey, Prompter, SshConfig,
+};
+use neno_proto::ErrorCode;
+use neno_test_hosts::{Distro, Host, TEST_USER};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Trusts every host key; asks nothing else.
+struct Trusting;
+
+impl Prompter for Trusting {
+    fn confirm_new_host_key<'a>(&'a self, _key: &'a NewHostKey) -> BoxFuture<'a, HostKeyDecision> {
+        Box::pin(async { HostKeyDecision::Trust })
+    }
+}
+
+/// A Release built from this tree: its binary, read once.
+fn release_from(path: &Path) -> ServerRelease {
+    let output = Command::new(path).arg("version").output().expect("run it");
+    let identity = String::from_utf8(output.stdout).unwrap();
+    let release_id = identity
+        .lines()
+        .find_map(|line| line.strip_prefix("release-id: "))
+        .expect("a release-id line")
+        .to_owned();
+    ServerRelease::from_binary(release_id, std::fs::read(path).unwrap()).expect("a Release")
+}
+
+/// A started Host whose account is `lab` in a fresh `~/.ssh/config`, and
+/// the two Releases.
+struct Fixture {
+    host: Host,
+    home: tempfile::TempDir,
+    older: ServerRelease,
+    newer: ServerRelease,
+}
+
+impl Fixture {
+    fn start(distro: Distro) -> Option<Fixture> {
+        if !neno_test_hosts::enabled() {
+            eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+            return None;
+        }
+        let older = release_from(&neno_test_hosts::older_server_bin());
+        let newer = release_from(&neno_test_hosts::server_bin());
+        assert!(
+            neno_proto::release::compare(older.release_id(), newer.release_id()).is_lt(),
+            "NENO_OLDER_SERVER_BIN ({}) must be older than NENO_SERVER_BIN ({})",
+            older.release_id(),
+            newer.release_id()
+        );
+        let host = Host::start(distro).expect("start the Host");
+        let home = tempfile::tempdir().unwrap();
+        let ssh = home.path().join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        let key = ssh.join("id_lab");
+        let status = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .expect("run ssh-keygen");
+        assert!(status.success());
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        host.authorize_key(TEST_USER, public.trim())
+            .expect("authorize the key");
+        std::fs::write(
+            ssh.join("config"),
+            format!(
+                "Host lab\n    HostName 127.0.0.1\n    Port {}\n    User {TEST_USER}\n\
+                 \x20   IdentityFile ~/.ssh/id_lab\n    IdentitiesOnly yes\n    IdentityAgent none\n",
+                host.ssh_addr().port()
+            ),
+        )
+        .unwrap();
+        Some(Fixture {
+            host,
+            home,
+            older,
+            newer,
+        })
+    }
+
+    /// A Client of the older Release.
+    fn older_client(&self) -> ClientRelease {
+        ClientRelease::new(self.older.clone(), OLDEST_SUPPORTED_SERVER).unwrap()
+    }
+
+    /// A Client of the newer Release that supports the older one.
+    fn newer_client(&self) -> ClientRelease {
+        ClientRelease::new(self.newer.clone(), OLDEST_SUPPORTED_SERVER).unwrap()
+    }
+
+    /// A Client of the newer Release that no longer supports the older one.
+    fn newer_client_with_raised_floor(&self) -> ClientRelease {
+        ClientRelease::new(self.newer.clone(), self.newer.release_id()).unwrap()
+    }
+
+    /// Where this desktop keeps its answers to Update questions.
+    fn answers(&self) -> PathBuf {
+        self.home.path().join(".local/state/neno/updates.json")
+    }
+
+    /// Connects to `lab` over a new SSH connection and opens its Sessions
+    /// as `client` would.
+    async fn open(&self, client: ClientRelease) -> HostSessions {
+        let ssh_config = SshConfig {
+            path: self.home.path().join(".ssh/config"),
+            local: LocalAccount {
+                user: "alice".to_owned(),
+                home: self.home.path().to_owned(),
+                uid: 1000,
+                host_name: "desk.example.org".to_owned(),
+            },
+            neno_known_hosts: self.home.path().join("neno/known_hosts"),
+        };
+        let resolved = ConfigHost::alias("lab").resolve(&ssh_config).unwrap();
+        let connection = neno_client_core::ssh::connect(&resolved.target, Arc::new(Trusting))
+            .await
+            .expect("log in");
+        let options = HostSessionsOptions {
+            client,
+            install: InstallOptions::default(),
+            bridge: BridgeOptions {
+                client: ClientIdentity::new("desk"),
+                request_timeout: TIMEOUT,
+                ..BridgeOptions::default()
+            },
+            answers: Some(self.answers()),
+        };
+        HostSessions::open(Arc::new(connection), "lab", options)
+            .await
+            .expect("open the Host's Sessions")
+    }
+
+    /// Runs a shell script on the Host as `user` and returns its stdout.
+    fn sh(&self, user: &str, script: &str) -> String {
+        let output = self.host.exec(user, &["sh", "-c", script]).expect("exec");
+        assert!(output.status.success(), "{script}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// The Release directories on the Host.
+    fn releases_on_host(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .sh(TEST_USER, "ls ~/.local/share/neno/releases")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// The command lines of the Host's `bridge` processes.
+    fn bridges_on_host(&self) -> Vec<String> {
+        self.sh(
+            "root",
+            "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done",
+        )
+        .lines()
+        .filter(|line| line.contains(" bridge --stdio"))
+        .map(str::to_owned)
+        .collect()
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn sorted(ids: &[&str]) -> Vec<String> {
+    let mut ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    ids.sort();
+    ids
+}
+
+fn screen(session: &AttachedSession) -> String {
+    session
+        .terminal()
+        .map(|terminal| terminal.screen_text().unwrap())
+        .unwrap_or_default()
+}
+
+/// Types `command` and waits for `output`.
+async fn run(session: &mut AttachedSession, command: &str, output: &str) {
+    session
+        .input(format!("{command}\n").into_bytes())
+        .expect("type");
+    let found = tokio::time::timeout(TIMEOUT, async {
+        while !screen(session).contains(output) {
+            if session.next_event().await.is_none() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        found.is_ok() && screen(session).contains(output),
+        "{output:?} never showed up; the screen:\n{}",
+        screen(session)
+    );
+}
+
+/// The Release the Session's shell runs on, and its PID, as the shell
+/// reports them.
+async fn release_and_shell(session: &mut AttachedSession, marker: &str) -> String {
+    run(
+        session,
+        &format!("echo {marker}=$NENO_RELEASE_ID/$$"),
+        &format!("{marker}=0"),
+    )
+    .await;
+    screen(session)
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(&format!("{marker}=")))
+        .expect("the answer")
+        .trim()
+        .to_owned()
+}
+
+fn sized() -> AttachOptions {
+    AttachOptions {
+        cols: 80,
+        rows: 24,
+        ..AttachOptions::default()
+    }
+}
+
+fn find<'a>(listed: &'a [SessionSummary], id: &str) -> &'a SessionSummary {
+    listed
+        .iter()
+        .find(|session| session.session_id == id)
+        .unwrap_or_else(|| panic!("{id} isn't listed: {listed:?}"))
+}
+
+/// An older Host is offered an Update; declining keeps new Sessions on the
+/// old Release and isn't asked again; Updating keeps running Sessions on
+/// their Release, each served by its own Release's bridge, and puts new
+/// ones on the new Release; the old Release goes once its last Session
+/// has Ended.
+fn updates_while_sessions_keep_their_release(distro: Distro) {
+    let Some(fixture) = Fixture::start(distro) else {
+        return;
+    };
+    let old = fixture.older.release_id().to_owned();
+    let new = fixture.newer.release_id().to_owned();
+    runtime().block_on(async {
+        // An older Client has a Session running on the Host.
+        let older = fixture.open(fixture.older_client()).await;
+        assert_eq!(older.decision(), UpdateDecision::UpToDate);
+        let first = older.create_session(&NewSession::default()).await.unwrap();
+        assert_eq!(first.release_id, old);
+        let mut session = older.attach(&first.session_id, sized()).await.unwrap();
+        let before = release_and_shell(&mut session, "before").await;
+        assert!(before.starts_with(&format!("{old}/")), "{before}");
+        session.detach(TIMEOUT).await.unwrap();
+        older.close().await;
+
+        // The newer Client asks first, and changes nothing meanwhile.
+        let newer = fixture.open(fixture.newer_client()).await;
+        assert_eq!(
+            newer.decision(),
+            UpdateDecision::Ask {
+                installed: old.clone(),
+                update_to: new.clone(),
+            }
+        );
+        assert_eq!(fixture.releases_on_host(), [old.as_str()]);
+        let pending = newer.create_session(&NewSession::default()).await.unwrap();
+        assert_eq!(
+            pending.release_id, old,
+            "new Sessions stay on the old Release"
+        );
+
+        // Declined: not asked again by this Client release.
+        newer.decline_update(false).await.unwrap();
+        newer.close().await;
+        let newer = fixture.open(fixture.newer_client()).await;
+        assert!(
+            matches!(
+                newer.decision(),
+                UpdateDecision::Declined {
+                    never_ask: false,
+                    ..
+                }
+            ),
+            "{:?}",
+            newer.decision()
+        );
+        assert_eq!(newer.release_for_new_sessions(), Some(old.clone()));
+        assert_eq!(fixture.releases_on_host(), [old.as_str()]);
+
+        // An Update on request, at any time.
+        let installed = newer.update().await.unwrap();
+        assert_eq!(installed.outcome, InstallOutcome::Installed);
+        assert_eq!(newer.decision(), UpdateDecision::UpToDate);
+        assert_eq!(fixture.releases_on_host(), sorted(&[&old, &new]));
+        let fresh = newer.create_session(&NewSession::default()).await.unwrap();
+        assert_eq!(fresh.release_id, new);
+
+        // The older Sessions keep running on their Release, served by its
+        // bridge, next to the new one's.
+        let mut session = newer.attach(&first.session_id, sized()).await.unwrap();
+        assert_eq!(release_and_shell(&mut session, "after").await, before);
+        let mut other = newer.attach(&fresh.session_id, sized()).await.unwrap();
+        let on_new = release_and_shell(&mut other, "fresh").await;
+        assert!(on_new.starts_with(&format!("{new}/")), "{on_new}");
+        let bridges = fixture.bridges_on_host();
+        for release in [&old, &new] {
+            assert!(
+                bridges
+                    .iter()
+                    .any(|b| b.contains(&format!("/releases/{release}/neno-server bridge"))),
+                "no bridge of {release}: {bridges:?}"
+            );
+        }
+        // A bridge won't serve another Release's running Session.
+        let error = newer
+            .bridge_of(&new)
+            .await
+            .unwrap()
+            .attach(&first.session_id, sized())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::OtherRelease), "{error}");
+        let listed = newer.list_sessions().await.unwrap();
+        assert!(
+            listed
+                .iter()
+                .all(|s| newer.availability(&s.release_id).is_attachable()),
+            "{listed:?}"
+        );
+        session.detach(TIMEOUT).await.unwrap();
+        other.detach(TIMEOUT).await.unwrap();
+        newer.close().await;
+
+        // Updated: nothing to ask any more.
+        let newer = fixture.open(fixture.newer_client()).await;
+        assert_eq!(newer.decision(), UpdateDecision::UpToDate);
+
+        // The old Release stays while a Session uses it, and goes with the
+        // last one.
+        newer.terminate_session(&pending.session_id).await.unwrap();
+        assert_eq!(fixture.releases_on_host(), sorted(&[&old, &new]));
+        newer.terminate_session(&first.session_id).await.unwrap();
+        assert_eq!(fixture.releases_on_host(), [new.as_str()]);
+        assert_eq!(newer.installed_releases(), [new.as_str()]);
+        newer.terminate_session(&fresh.session_id).await.unwrap();
+    });
+}
+
+#[test]
+fn updates_while_sessions_keep_their_release_on_almalinux_8() {
+    updates_while_sessions_keep_their_release(Distro::AlmaLinux8);
+}
+
+#[test]
+fn updates_while_sessions_keep_their_release_on_almalinux_9() {
+    updates_while_sessions_keep_their_release(Distro::AlmaLinux9);
+}
+
+#[test]
+fn updates_while_sessions_keep_their_release_on_ubuntu_20_04() {
+    updates_while_sessions_keep_their_release(Distro::Ubuntu2004);
+}
+
+#[test]
+fn updates_while_sessions_keep_their_release_on_ubuntu_24_04() {
+    updates_while_sessions_keep_their_release(Distro::Ubuntu2404);
+}
+
+#[test]
+fn updates_while_sessions_keep_their_release_on_debian_11() {
+    updates_while_sessions_keep_their_release(Distro::Debian11);
+}
+
+#[test]
+fn updates_while_sessions_keep_their_release_on_centos_7() {
+    updates_while_sessions_keep_their_release(Distro::CentOS7);
+}
+
+/// An older Client on a Host that has a newer Release: it installs and
+/// uses its own, labels the newer Sessions, and deletes nothing newer.
+#[test]
+fn an_older_client_uses_its_own_release_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux9) else {
+        return;
+    };
+    let old = fixture.older.release_id().to_owned();
+    let new = fixture.newer.release_id().to_owned();
+    runtime().block_on(async {
+        let newer = fixture.open(fixture.newer_client()).await;
+        let newer_session = newer.create_session(&NewSession::default()).await.unwrap();
+        assert_eq!(newer_session.release_id, new);
+        newer.close().await;
+
+        let older = fixture.open(fixture.older_client()).await;
+        assert_eq!(older.decision(), UpdateDecision::UpToDate);
+        assert_eq!(older.release_for_new_sessions(), Some(old.clone()));
+        assert_eq!(fixture.releases_on_host(), sorted(&[&old, &new]));
+        let own = older.create_session(&NewSession::default()).await.unwrap();
+        assert_eq!(own.release_id, old);
+
+        let listed = older.list_sessions().await.unwrap();
+        let label = older.availability(&find(&listed, &newer_session.session_id).release_id);
+        assert_eq!(
+            label,
+            Availability::NeedsNewerClient {
+                release: new.clone()
+            }
+        );
+        assert_eq!(label.to_string(), format!("needs neno {new} or newer"));
+        match older.attach(&newer_session.session_id, sized()).await {
+            Err(ReleaseError::NotAttachable { availability, .. }) => {
+                assert_eq!(availability, label)
+            }
+            other => panic!("expected NotAttachable, got {other:?}"),
+        }
+        let mut session = older.attach(&own.session_id, sized()).await.unwrap();
+        let shell = release_and_shell(&mut session, "own").await;
+        assert!(shell.starts_with(&format!("{old}/")), "{shell}");
+        session.detach(TIMEOUT).await.unwrap();
+        older.close().await;
+
+        // The newer Client attaches the older Client's Session through the
+        // older Release's bridge.
+        let newer = fixture.open(fixture.newer_client()).await;
+        assert_eq!(newer.decision(), UpdateDecision::UpToDate);
+        let mut session = newer.attach(&own.session_id, sized()).await.unwrap();
+        assert_eq!(release_and_shell(&mut session, "again").await, shell);
+        session.detach(TIMEOUT).await.unwrap();
+        assert_eq!(fixture.releases_on_host(), sorted(&[&old, &new]));
+    });
+}
+
+/// A Host whose newest Release is below the Client's floor must be Updated
+/// before it can be used; then its older Sessions are listed but can't be
+/// attached.
+#[test]
+fn a_host_below_the_floor_must_be_updated_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux9) else {
+        return;
+    };
+    let old = fixture.older.release_id().to_owned();
+    let new = fixture.newer.release_id().to_owned();
+    runtime().block_on(async {
+        let older = fixture.open(fixture.older_client()).await;
+        let old_session = older.create_session(&NewSession::default()).await.unwrap();
+        older.close().await;
+
+        let newer = fixture.open(fixture.newer_client_with_raised_floor()).await;
+        assert_eq!(
+            newer.decision(),
+            UpdateDecision::Required {
+                installed: old.clone(),
+                update_to: new.clone(),
+                oldest_supported: new.clone(),
+            }
+        );
+        assert_eq!(newer.release_for_new_sessions(), None);
+        let required = |result: Result<(), ReleaseError>| match result {
+            Err(ReleaseError::UpdateRequired { installed, .. }) => assert_eq!(installed, old),
+            other => panic!("expected UpdateRequired, got {other:?}"),
+        };
+        required(newer.list_sessions().await.map(drop));
+        required(newer.create_session(&NewSession::default()).await.map(drop));
+        required(newer.decline_update(true).await);
+        assert_eq!(fixture.releases_on_host(), [old.as_str()]);
+
+        newer.update().await.unwrap();
+        assert_eq!(newer.release_for_new_sessions(), Some(new.clone()));
+        let listed = newer.list_sessions().await.unwrap();
+        let availability = newer.availability(&find(&listed, &old_session.session_id).release_id);
+        assert_eq!(
+            availability,
+            Availability::BelowFloor {
+                release: old.clone(),
+                oldest_supported: new.clone(),
+            }
+        );
+        match newer.attach(&old_session.session_id, sized()).await {
+            Err(ReleaseError::NotAttachable { availability, .. }) => {
+                assert!(!availability.is_attachable())
+            }
+            other => panic!("expected NotAttachable, got {other:?}"),
+        }
+        let fresh = newer.create_session(&NewSession::default()).await.unwrap();
+        assert_eq!(fresh.release_id, new);
+        // The older Session still runs, and keeps its Release.
+        assert_eq!(fixture.releases_on_host(), sorted(&[&old, &new]));
+
+        // It can still be terminated; then its Release goes.
+        newer
+            .terminate_session(&old_session.session_id)
+            .await
+            .unwrap();
+        assert_eq!(fixture.releases_on_host(), [new.as_str()]);
+        // A refusal from a bridge is a bridge error, as usual.
+        match newer.attach("0123456789abcdef", sized()).await {
+            Err(ReleaseError::NoSuchSession { .. }) => {}
+            Err(ReleaseError::Bridge(BridgeError::Refused(error))) => {
+                assert_eq!(error.code(), ErrorCode::NoSuchSession)
+            }
+            other => panic!("expected NoSuchSession, got {other:?}"),
+        }
+    });
+}

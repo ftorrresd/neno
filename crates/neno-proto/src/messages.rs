@@ -40,6 +40,8 @@
 //!     Storage storage = 65;
 //!     Ping ping = 100;
 //!     Pong pong = 101;
+//!     RemoveUnusedReleases remove_unused_releases = 110;
+//!     ReleasesRemoved releases_removed = 111;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -123,6 +125,8 @@
 //! message Storage { uint64 used = 1; uint64 quota = 2; }
 //! message Ping {}
 //! message Pong {}
+//! message RemoveUnusedReleases {}
+//! message ReleasesRemoved { repeated string release_ids = 1; }
 //! ```
 //!
 //! # Events and sync
@@ -178,8 +182,9 @@
 //!
 //! - **A control channel** asks about the Host's Sessions: [`ListSessions`],
 //!   [`CreateSession`], [`GetStorage`], and [`RenameSession`] or
-//!   [`Terminate`] with a `session_id`. Requests are answered in any order,
-//!   each by its `request_id`.
+//!   [`Terminate`] with a `session_id`; and about its Releases:
+//!   [`RemoveUnusedReleases`]. Requests are answered in any order, each by
+//!   its `request_id`.
 //! - **A terminal channel** starts with [`Attach`]. The bridge finds the
 //!   Session's worker, Recovering the Session first if it is Interrupted,
 //!   and from then on the channel carries that worker's connection as it is:
@@ -187,6 +192,12 @@
 //!   closes the connection (after `Detached`, `SessionEnded` or
 //!   `FellBehind`), the bridge exits and the channel closes. A refused
 //!   `Attach` leaves the channel as it was.
+//!
+//! Each Session is served by the bridge of the Release that runs it (ADR
+//! 0009), so a Host may have bridges of several Releases at once. A bridge
+//! refuses to attach a running Session of another Release
+//! ([`ErrorCode::OtherRelease`]); an Interrupted Session it Recovers onto its
+//! own Release.
 //!
 //! Field numbers are never reused. New messages and fields only add numbers
 //! (ADR 0009).
@@ -206,7 +217,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 100, 101"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 100, 101, 110, 111"
     )]
     pub body: Option<Body>,
 }
@@ -327,6 +338,13 @@ pub enum Body {
     /// Bridge to Client: the reply to [`Ping`].
     #[prost(message, tag = "101")]
     Pong(Pong),
+    /// Client to bridge: delete the Releases no Session uses any more. The
+    /// reply is a [`ReleasesRemoved`].
+    #[prost(message, tag = "110")]
+    RemoveUnusedReleases(RemoveUnusedReleases),
+    /// Bridge to Client: the reply to [`RemoveUnusedReleases`].
+    #[prost(message, tag = "111")]
+    ReleasesRemoved(ReleasesRemoved),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -382,6 +400,9 @@ pub enum ErrorCode {
     /// neno's saved state on this machine takes more than the total storage
     /// quota, so no new Session is started until some are terminated.
     StorageFull = 60,
+    /// The Session runs on another `neno-server` Release than the bridge
+    /// asked: attach it through that Release's bridge (ADR 0009).
+    OtherRelease = 110,
 }
 
 /// The first message each side sends.
@@ -961,3 +982,19 @@ pub struct Ping {}
 /// The reply to [`Ping`].
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Pong {}
+/// Asks a bridge to delete every installed Release that is older than its
+/// own and that no Session uses any more: no Session record names it, on
+/// any machine sharing the home directory, and no program runs from it on
+/// this machine. Newer Releases are left alone; they belong to a newer
+/// neno. Only a bridge run from an installed Release can do this (else
+/// [`ErrorCode::Internal`]).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RemoveUnusedReleases {}
+
+/// The reply to [`RemoveUnusedReleases`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ReleasesRemoved {
+    /// The Releases that were deleted, oldest first.
+    #[prost(string, repeated, tag = "1")]
+    pub release_ids: Vec<String>,
+}
