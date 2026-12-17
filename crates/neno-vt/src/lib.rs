@@ -11,6 +11,18 @@
 mod alloc;
 mod ffi;
 
+// Drawing and input for the Client (renderer and keyboard), kept in their
+// own files.
+mod ffi_key;
+mod ffi_render;
+mod key;
+mod render_state;
+mod terminal_setup;
+
+pub use key::*;
+pub use render_state::*;
+pub use terminal_setup::*;
+
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr::NonNull;
@@ -138,6 +150,38 @@ fn check(result: ffi::GhosttyResult) -> Result<(), Error> {
     }
 }
 
+/// How a [`Terminal`] is set up. libghostty-vt's own defaults keep about one
+/// page of scrollback and can't snapshot a half-written escape sequence, so
+/// neno always sets both explicitly, before the first byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalOptions {
+    /// The most lines of scrollback to keep. libghostty-vt drops the oldest
+    /// lines a whole page at a time (about 560 rows at 80 columns, fewer on
+    /// wider terminals), so after pruning it holds somewhat fewer. There is
+    /// no byte limit.
+    pub scrollback_lines: usize,
+    /// The longest unfinished escape sequence or UTF-8 character the
+    /// terminal remembers, so a snapshot taken while one is half-written can
+    /// reproduce it. 0 turns tracking off, and then such snapshots fail.
+    pub continuation_max_bytes: usize,
+}
+
+impl TerminalOptions {
+    /// neno's default scrollback.
+    pub const DEFAULT_SCROLLBACK_LINES: usize = 20_000;
+    /// Covers every ordinary sequence and large OSC 52 clipboard writes.
+    pub const DEFAULT_CONTINUATION_MAX_BYTES: usize = 1024 * 1024;
+}
+
+impl Default for TerminalOptions {
+    fn default() -> TerminalOptions {
+        TerminalOptions {
+            scrollback_lines: TerminalOptions::DEFAULT_SCROLLBACK_LINES,
+            continuation_max_bytes: TerminalOptions::DEFAULT_CONTINUATION_MAX_BYTES,
+        }
+    }
+}
+
 /// A headless terminal: feed it the bytes a program writes and it keeps the
 /// screen, scrollback, cursor and modes.
 pub struct Terminal {
@@ -149,14 +193,47 @@ pub struct Terminal {
 unsafe impl Send for Terminal {}
 
 impl Terminal {
-    /// Creates a terminal of `cols` × `rows` cells (both at least 1).
+    /// Creates a terminal of `cols` × `rows` cells (both at least 1) with
+    /// neno's default [`TerminalOptions`].
     pub fn new(cols: u16, rows: u16) -> Result<Terminal, Error> {
+        Terminal::with_options(cols, rows, &TerminalOptions::default())
+    }
+
+    /// Creates a terminal of `cols` × `rows` cells (both at least 1).
+    pub fn with_options(
+        cols: u16,
+        rows: u16,
+        options: &TerminalOptions,
+    ) -> Result<Terminal, Error> {
         let mut raw: ffi::GhosttyTerminal = std::ptr::null_mut();
         // SAFETY: the allocator is static, so it outlives the terminal, and
         // `raw` is a valid place for the handle.
         check(unsafe { ffi::ghostty_terminal_new(rust_allocator(), &mut raw, cols, rows) })?;
         let raw = NonNull::new(raw).ok_or(Error::OutOfMemory)?;
-        Ok(Terminal { raw })
+        let terminal = Terminal { raw };
+        terminal.set_size_option(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, usize::MAX)?;
+        terminal.set_size_option(
+            ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
+            options.scrollback_lines,
+        )?;
+        terminal.set_size_option(
+            ffi::GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES,
+            options.continuation_max_bytes,
+        )?;
+        Ok(terminal)
+    }
+
+    /// Sets an option whose value type is `size_t*`.
+    fn set_size_option(
+        &self,
+        option: ffi::GhosttyTerminalOption,
+        value: usize,
+    ) -> Result<(), Error> {
+        // SAFETY: the handle is live, `option` takes a `size_t*`, and the
+        // library copies the value before returning.
+        check(unsafe {
+            ffi::ghostty_terminal_set(self.raw.as_ptr(), option, (&raw const value).cast())
+        })
     }
 
     /// Feeds bytes through the terminal's parser, as if a program wrote them.
@@ -166,6 +243,33 @@ impl Terminal {
         unsafe { ffi::ghostty_terminal_vt_write(self.raw.as_ptr(), bytes.as_ptr(), bytes.len()) }
     }
 
+    /// Changes the size to `cols` × `rows` cells (both at least 1). The
+    /// primary screen reflows.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
+        // SAFETY: the handle is live. Cell pixel sizes are 0 until a Client
+        // tells the worker its font metrics.
+        check(unsafe { ffi::ghostty_terminal_resize(self.raw.as_ptr(), cols, rows, 0, 0) })
+    }
+
+    /// How many rows of scrollback the primary screen holds above the
+    /// visible screen.
+    pub fn scrollback_rows(&self) -> usize {
+        let mut rows: usize = 0;
+        // SAFETY: the handle is live and SCROLLBACK_ROWS writes a `size_t`.
+        let result = unsafe {
+            ffi::ghostty_terminal_get(
+                self.raw.as_ptr(),
+                ffi::GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS,
+                (&raw mut rows).cast(),
+            )
+        };
+        if result == ffi::GHOSTTY_SUCCESS {
+            rows
+        } else {
+            0
+        }
+    }
+
     /// The visible screen as plain text: one line per row, trailing spaces
     /// and trailing blank rows removed.
     pub fn screen_text(&self) -> Result<String, Error> {
@@ -173,8 +277,9 @@ impl Terminal {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Encodes the complete terminal state as a libghostty-vt snapshot.
-    fn snapshot(&self) -> Result<Vec<u8>, Error> {
+    /// Encodes the complete terminal state as a libghostty-vt snapshot,
+    /// including any half-written escape sequence.
+    pub fn snapshot(&self) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
         // SAFETY: the handle is live and `out` outlives the call.
         check(unsafe { ffi::ghostty_snapshot_encode(self.raw.as_ptr(), vec_writer(&mut out)) })?;
