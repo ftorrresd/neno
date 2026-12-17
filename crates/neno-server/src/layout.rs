@@ -2,8 +2,9 @@
 //!
 //! - Session state: `$XDG_STATE_HOME/neno/machines/<machine>/sessions/<session>/`
 //!   (`XDG_STATE_HOME` defaults to `~/.local/state`).
-//! - Cache (Drops, later): `$XDG_CACHE_HOME/neno/machines/<machine>/`
-//!   (`XDG_CACHE_HOME` defaults to `~/.cache`).
+//! - Cache: `$XDG_CACHE_HOME/neno/machines/<machine>/` (`XDG_CACHE_HOME`
+//!   defaults to `~/.cache`), with each Session's Drops in
+//!   `drops/<session>/`.
 //! - Worker sockets: `$XDG_RUNTIME_DIR/neno/<session>.sock`, or
 //!   `/tmp/neno-<uid>/<session>.sock` when `XDG_RUNTIME_DIR` is unset or
 //!   unusable, or the path would not fit in a socket address.
@@ -70,6 +71,15 @@ impl Layout {
     /// One Session's state directory.
     pub fn session_dir(&self, session: &SessionId) -> PathBuf {
         self.sessions_dir().join(session.as_str())
+    }
+
+    /// One Session's Drops folder: files the Client copied to the Host for
+    /// it (counted in the total storage quota, like everything under the
+    /// cache directory).
+    pub fn drops_dir(&self, session: &SessionId) -> PathBuf {
+        self.machine_cache_dir()
+            .join("drops")
+            .join(session.as_str())
     }
 
     /// Where a worker may put its socket, best first.

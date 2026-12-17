@@ -484,6 +484,23 @@ impl SessionState {
                 request_id,
                 "a worker serves one Session; ask a bridge about Sessions",
             )),
+            (
+                _,
+                Body::PutFile(_)
+                | Body::PutReady(_)
+                | Body::FileData(_)
+                | Body::FileAck(_)
+                | Body::PutEnd(_)
+                | Body::PutDone(_)
+                | Body::GetFile(_)
+                | Body::GetReady(_)
+                | Body::GetEnd(_)
+                | Body::CancelTransfer(_)
+                | Body::TransferCancelled(_),
+            ) => Err(unexpected(
+                request_id,
+                "files go through `neno-server transfer`, not a Session's worker",
+            )),
         };
         if let Err(error) = result {
             self.clients.send(id, error.to_envelope());
