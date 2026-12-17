@@ -264,6 +264,7 @@ impl Worker {
             name,
             cwd: Some(login.cwd.clone()),
             presentation: None,
+            generation: Some(sync::FIRST_GENERATION),
         };
         record.write(&dir)?;
         log(format_args!(

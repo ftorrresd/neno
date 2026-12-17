@@ -280,6 +280,9 @@ fn a_snapshot_replaces_the_journal_while_the_screen_changes_and_idle_sessions_wr
     });
     let dir = session_dir(&sandbox, &session);
     assert_eq!(saved_files(&dir), ["journal.1.0"]);
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("session.json")).unwrap()).unwrap();
+    assert_eq!(record["generation"], 1, "{record}");
     let mut attacher = sandbox.attach(&session);
     attacher.type_bytes(b"echo one-$((0+1))\n");
     attacher.wait_for_line("the first output", |line| line == "one-1");
