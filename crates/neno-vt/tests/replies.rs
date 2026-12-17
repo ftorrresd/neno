@@ -42,8 +42,8 @@ fn colors() -> DefaultColors {
     DefaultColors {
         foreground: Rgb::new(0xc0, 0xca, 0xf5),
         background: Rgb::new(0x1a, 0x1b, 0x26),
-        cursor: Rgb::new(0xff, 0x88, 0x00),
-        palette,
+        cursor: Some(Rgb::new(0xff, 0x88, 0x00)),
+        palette: Some(palette),
     }
 }
 

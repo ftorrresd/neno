@@ -81,7 +81,7 @@ fn attach(session: &SessionId) -> Result<(), String> {
             }),
         ),
     )?;
-    request(
+    let attached = request(
         &mut stream,
         Envelope::request(
             2,
@@ -92,10 +92,16 @@ fn attach(session: &SessionId) -> Result<(), String> {
             }),
         ),
     )?;
+    let name = match attached.body {
+        Some(Body::Attached(attached)) if !attached.name.is_empty() => {
+            format!(" ({:?})", attached.name)
+        }
+        _ => String::new(),
+    };
 
     let raw_mode = if is_tty { RawMode::enter() } else { None };
     let newline = if raw_mode.is_some() { "\r\n" } else { "\n" };
-    eprint!("[attached to Session {session}; Ctrl+\\ detaches]{newline}");
+    eprint!("[attached to Session {session}{name}; Ctrl+\\ detaches]{newline}");
 
     let ending = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -103,7 +109,7 @@ fn attach(session: &SessionId) -> Result<(), String> {
         .map_err(|error| error.to_string())
         .and_then(|runtime| {
             runtime
-                .block_on(pump(stream, is_tty))
+                .block_on(pump(stream, session, is_tty))
                 .map_err(|e| e.to_string())
         });
     drop(raw_mode);
@@ -111,6 +117,10 @@ fn attach(session: &SessionId) -> Result<(), String> {
         Ending::Detached => {
             eprint!("[detached from Session {session}]{newline}");
             // Leave without waiting for the blocked stdin reader thread.
+            std::process::exit(0);
+        }
+        Ending::Ended(ended) if ended.terminated => {
+            eprint!("[Session {session} was terminated]{newline}");
             std::process::exit(0);
         }
         Ending::Ended(ended) => {
@@ -157,7 +167,7 @@ fn terminal_size() -> (u32, u32) {
 }
 
 /// Moves bytes both ways until the user detaches or the Session ends.
-async fn pump(stream: UnixStream, is_tty: bool) -> io::Result<Ending> {
+async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Result<Ending> {
     stream.set_nonblocking(true)?;
     let (reader, mut writer) = tokio::net::UnixStream::from_std(stream)?.into_split();
     let mut frames = spawn_frame_reader(reader);
@@ -176,6 +186,12 @@ async fn pump(stream: UnixStream, is_tty: bool) -> io::Result<Ending> {
                     }
                     Some(Body::Detached(_)) => return Ok(Ending::Detached),
                     Some(Body::SessionEnded(ended)) => return Ok(Ending::Ended(ended)),
+                    Some(Body::SessionChanged(changed)) if changed.name.is_empty() => {
+                        eprint!("[Session {session} no longer has a name]\r\n");
+                    }
+                    Some(Body::SessionChanged(changed)) => {
+                        eprint!("[Session {session} is now named {:?}]\r\n", changed.name);
+                    }
                     Some(Body::Error(error)) => {
                         eprint!("[the worker reported {:?}: {}]\r\n", error.code(), error.message);
                     }

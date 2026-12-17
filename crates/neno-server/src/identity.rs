@@ -58,12 +58,19 @@ pub fn boot_id() -> io::Result<String> {
         .to_owned())
 }
 
-struct Stat {
-    state: char,
-    start_time: u64,
+/// What neno reads from `/proc/<pid>/stat`.
+pub struct Stat {
+    /// Field 3: `R`, `S`, `Z` (zombie) and so on.
+    pub state: char,
+    /// Field 6: the ID of the process's session (`setsid`), which is the PID
+    /// of the session's leader.
+    pub session: u32,
+    /// Field 22: when the process started, in clock ticks since boot.
+    pub start_time: u64,
 }
 
-fn read_stat(pid: u32) -> io::Result<Stat> {
+/// Reads `/proc/<pid>/stat`.
+pub fn read_stat(pid: u32) -> io::Result<Stat> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
     parse_stat(&stat)
         .ok_or_else(|| io::Error::other(format!("unexpected /proc/{pid}/stat: {stat:?}")))
@@ -74,10 +81,16 @@ fn read_stat(pid: u32) -> io::Result<Stat> {
 fn parse_stat(stat: &str) -> Option<Stat> {
     let after_comm = &stat[stat.rfind(')')? + 1..];
     let mut fields = after_comm.split_ascii_whitespace();
-    // Field 3 is the state; field 22 is the start time.
+    // Field 3 is the state, field 6 the session and field 22 the start
+    // time.
     let state = fields.next()?.chars().next()?;
-    let start_time = fields.nth(22 - 4)?.parse().ok()?;
-    Some(Stat { state, start_time })
+    let session = fields.nth(6 - 4)?.parse().ok()?;
+    let start_time = fields.nth(22 - 7)?.parse().ok()?;
+    Some(Stat {
+        state,
+        session,
+        start_time,
+    })
 }
 
 #[cfg(test)]
@@ -91,6 +104,7 @@ mod tests {
         let stat = parse_stat(stat).unwrap();
 
         assert_eq!(stat.state, 'S');
+        assert_eq!(stat.session, 4242);
         assert_eq!(stat.start_time, 987_654);
     }
 

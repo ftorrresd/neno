@@ -134,16 +134,7 @@ pub struct GhosttyTerminalModeConfig {
     pub value: bool,
 }
 
-// ---- color.h / device.h / size_report.h ----
-
-/// `GhosttyColorRgb`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GhosttyColorRgb {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
+// ---- device.h / size_report.h (colours are in `ffi_render`) ----
 
 /// `GhosttyColorScheme`.
 pub type GhosttyColorScheme = c_int;
@@ -235,14 +226,6 @@ pub const GHOSTTY_TERMINAL_OPT_WRITE_PTY: GhosttyTerminalOption = 2;
 pub const GHOSTTY_TERMINAL_OPT_SIZE: GhosttyTerminalOption = 7;
 /// `GhosttyTerminalColorSchemeFn`.
 pub const GHOSTTY_TERMINAL_OPT_COLOR_SCHEME: GhosttyTerminalOption = 8;
-/// `GhosttyColorRgb*`; NULL unsets.
-pub const GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND: GhosttyTerminalOption = 12;
-/// `GhosttyColorRgb*`; NULL unsets.
-pub const GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND: GhosttyTerminalOption = 13;
-/// `GhosttyColorRgb*`; NULL unsets.
-pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: GhosttyTerminalOption = 14;
-/// `GhosttyColorRgb[256]*`; NULL restores the built-in palette.
-pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: GhosttyTerminalOption = 15;
 /// `GhosttyTerminalClipboardWriteFn`.
 pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: GhosttyTerminalOption = 27;
 /// `size_t*`; SIZE_MAX means no byte limit.

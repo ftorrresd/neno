@@ -12,6 +12,18 @@ mod alloc;
 mod effects;
 mod ffi;
 
+// Drawing and input for the Client (renderer and keyboard), kept in their
+// own files.
+mod ffi_key;
+mod ffi_render;
+mod key;
+mod render_state;
+mod terminal_setup;
+
+pub use key::*;
+pub use render_state::*;
+pub use terminal_setup::*;
+
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr::NonNull;
@@ -19,9 +31,7 @@ use std::sync::OnceLock;
 
 use alloc::rust_allocator;
 use effects::Effects;
-pub use effects::{
-    Appearance, CellSize, ClipboardContent, ClipboardLocation, ClipboardWrite, DefaultColors, Rgb,
-};
+pub use effects::{Appearance, CellSize, ClipboardContent, ClipboardLocation, ClipboardWrite};
 
 /// The version of the linked libghostty-vt, such as `1.1.0`.
 pub fn library_version() -> &'static str {
@@ -256,10 +266,7 @@ impl Terminal {
             width: 0,
             height: 0,
         });
-        // SAFETY: the handle is live.
-        check(unsafe {
-            ffi::ghostty_terminal_resize(self.raw.as_ptr(), cols, rows, cell.width, cell.height)
-        })
+        self.resize_with_cell_size(cols, rows, cell.width, cell.height)
     }
 
     /// How many rows of scrollback the primary screen holds above the

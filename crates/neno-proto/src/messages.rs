@@ -19,6 +19,11 @@
 //!     SessionEnded session_ended = 12;
 //!     PresentationFacts presentation_facts = 13;
 //!     ClipboardWrite clipboard_write = 14;
+//!     DescribeSession describe_session = 30;
+//!     SessionInfo session_info = 31;
+//!     RenameSession rename_session = 32;
+//!     SessionChanged session_changed = 33;
+//!     Terminate terminate = 34;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -27,13 +32,25 @@
 //!   repeated string capabilities = 3; string snapshot_format = 4;
 //! }
 //! message Attach { string session_id = 1; uint32 cols = 2; uint32 rows = 3; }
-//! message Attached { string session_id = 1; uint32 cols = 2; uint32 rows = 3; }
+//! message Attached {
+//!   string session_id = 1; uint32 cols = 2; uint32 rows = 3; string name = 30;
+//! }
 //! message Detach {}
 //! message Detached {}
 //! message Input { bytes data = 1; }
 //! message Output { bytes data = 1; }
 //! message Resize { uint32 cols = 1; uint32 rows = 2; }
-//! message SessionEnded { optional int32 exit_code = 1; optional int32 signal = 2; }
+//! message SessionEnded {
+//!   optional int32 exit_code = 1; optional int32 signal = 2; bool terminated = 30;
+//! }
+//! message DescribeSession {}
+//! message SessionInfo {
+//!   string session_id = 1; string name = 2; string release_id = 3;
+//!   bytes cwd = 4; uint32 attachers = 5;
+//! }
+//! message RenameSession { string name = 1; }
+//! message SessionChanged { string name = 1; }
+//! message Terminate {}
 //! // Colours are 0xRRGGBB.
 //! message PresentationFacts {
 //!   uint32 background = 1; uint32 foreground = 2; uint32 cursor = 3;
@@ -66,7 +83,10 @@ pub struct Envelope {
     pub request_id: u64,
     /// The message itself. `None` after decoding means a kind of message
     /// this Release doesn't know.
-    #[prost(oneof = "Body", tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14")]
+    #[prost(
+        oneof = "Body",
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 30, 31, 32, 33, 34"
+    )]
     pub body: Option<Body>,
 }
 
@@ -101,7 +121,8 @@ pub enum Body {
     /// Attacher to worker: the Session's new size.
     #[prost(message, tag = "11")]
     Resize(Resize),
-    /// Worker to attacher: the Session's shell exited; the Session is Ended.
+    /// Worker to attacher: the Session's shell exited or was terminated; the
+    /// Session is Ended. Also the reply to [`Terminate`].
     #[prost(message, tag = "12")]
     SessionEnded(SessionEnded),
     /// Attacher in Control to worker: what programs in the Session should
@@ -111,6 +132,23 @@ pub enum Body {
     /// Worker to the attacher in Control: a program wrote to the clipboard.
     #[prost(message, tag = "14")]
     ClipboardWrite(ClipboardWrite),
+
+    /// To the worker, after `Hello`: what is this Session like now?
+    #[prost(message, tag = "30")]
+    DescribeSession(DescribeSession),
+    /// Worker: the reply to [`DescribeSession`] and [`RenameSession`].
+    #[prost(message, tag = "31")]
+    SessionInfo(SessionInfo),
+    /// To the worker, after `Hello`: give the Session a name.
+    #[prost(message, tag = "32")]
+    RenameSession(RenameSession),
+    /// Worker to attacher: the Session's metadata changed.
+    #[prost(message, tag = "33")]
+    SessionChanged(SessionChanged),
+    /// To the worker, after `Hello`: end the Session's shell and the
+    /// programs in it.
+    #[prost(message, tag = "34")]
+    Terminate(Terminate),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -199,6 +237,9 @@ pub struct Attached {
     /// The Session's height in cells.
     #[prost(uint32, tag = "3")]
     pub rows: u32,
+    /// The Session's name; empty if it has none.
+    #[prost(string, tag = "30")]
+    pub name: String,
 }
 
 /// Stop showing the Session. It keeps running.
@@ -236,7 +277,8 @@ pub struct Resize {
     pub rows: u32,
 }
 
-/// The Session's shell exited, so the Session is Ended.
+/// The Session's shell exited, or was terminated, so the Session is Ended:
+/// its worker has deleted its saved state and is about to exit.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SessionEnded {
     /// The shell's exit status, if it exited normally.
@@ -245,6 +287,10 @@ pub struct SessionEnded {
     /// The signal that killed the shell, if one did.
     #[prost(int32, optional, tag = "2")]
     pub signal: Option<i32>,
+    /// Whether the Session ended because something asked to [`Terminate`]
+    /// it, rather than because its shell exited by itself.
+    #[prost(bool, tag = "30")]
+    pub terminated: bool,
 }
 
 /// What the worker can't see for itself (ADR 0006): the Theme and font of
@@ -324,3 +370,62 @@ pub struct ClipboardContent {
     #[prost(bytes = "vec", tag = "2")]
     pub data: Vec<u8>,
 }
+
+/// Asks the worker to describe its Session. It may be sent by a connection
+/// that has not attached; the reply is a [`SessionInfo`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DescribeSession {}
+
+/// What a Session is like now: the reply to [`DescribeSession`] and to
+/// [`RenameSession`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SessionInfo {
+    /// The Session's ID.
+    #[prost(string, tag = "1")]
+    pub session_id: String,
+    /// The Session's name; empty if it has none.
+    #[prost(string, tag = "2")]
+    pub name: String,
+    /// The Release whose worker runs the Session.
+    #[prost(string, tag = "3")]
+    pub release_id: String,
+    /// The shell's working directory, as last known: a path's bytes, which
+    /// need not be UTF-8. Empty if unknown.
+    #[prost(bytes = "vec", tag = "4")]
+    pub cwd: Vec<u8>,
+    /// How many connections are attached.
+    #[prost(uint32, tag = "5")]
+    pub attachers: u32,
+}
+
+/// Gives the Session a name, or removes it when `name` is empty. The worker
+/// stores it in the Session's metadata, replies with the new
+/// [`SessionInfo`], and tells every attacher with [`SessionChanged`]. It
+/// may be sent by a connection that has not attached.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RenameSession {
+    /// The new name: at most [`MAX_SESSION_NAME_LEN`] bytes with no control
+    /// characters, surrounding whitespace removed. Empty removes the name.
+    #[prost(string, tag = "1")]
+    pub name: String,
+}
+
+/// The most bytes a Session name may have.
+pub const MAX_SESSION_NAME_LEN: usize = 256;
+
+/// The Session's metadata changed. Carries the current value of every field,
+/// changed or not.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SessionChanged {
+    /// The Session's name; empty if it has none.
+    #[prost(string, tag = "1")]
+    pub name: String,
+}
+
+/// Ends the Session on purpose: the worker hangs up the shell and every
+/// program in its process session, kills whatever is left after a grace
+/// period, deletes the Session's saved state, and then replies with
+/// [`SessionEnded`] (`terminated` set). Attachers get the same event. It
+/// may be sent by a connection that has not attached.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Terminate {}

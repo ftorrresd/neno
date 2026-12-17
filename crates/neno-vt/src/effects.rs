@@ -13,53 +13,14 @@
 //! terminal or the caller's state.
 //!
 //! The defaults that answers come from are set separately: colours with
-//! [`Terminal::set_default_colors`], light or dark with
+//! [`Terminal::set_default_colors`] (OSC 4, 10, 11 and 12 answer from them,
+//! or from colours a program set), light or dark with
 //! [`Terminal::set_appearance`], and the cell size in pixels with
 //! [`Terminal::set_cell_size`].
 
 use std::ffi::c_void;
 
 use crate::{Error, Terminal, check, ffi};
-
-/// An sRGB colour.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Rgb {
-    /// Red, 0–255.
-    pub r: u8,
-    /// Green, 0–255.
-    pub g: u8,
-    /// Blue, 0–255.
-    pub b: u8,
-}
-
-impl Rgb {
-    /// A colour from its three channels.
-    pub const fn new(r: u8, g: u8, b: u8) -> Rgb {
-        Rgb { r, g, b }
-    }
-
-    fn to_ffi(self) -> ffi::GhosttyColorRgb {
-        ffi::GhosttyColorRgb {
-            r: self.r,
-            g: self.g,
-            b: self.b,
-        }
-    }
-}
-
-/// The colours a terminal uses wherever a program hasn't set its own. They
-/// also answer colour queries (OSC 4, 10, 11 and 12).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DefaultColors {
-    /// The default text colour.
-    pub foreground: Rgb,
-    /// The default background colour.
-    pub background: Rgb,
-    /// The cursor colour.
-    pub cursor: Rgb,
-    /// All 256 indexed colours.
-    pub palette: [Rgb; 256],
-}
 
 /// Whether the terminal's colours are light or dark: the answer to
 /// `CSI ? 996 n`.
@@ -169,40 +130,6 @@ impl Terminal {
     /// Takes the clipboard writes programs asked for, in order.
     pub fn take_clipboard_writes(&mut self) -> Vec<ClipboardWrite> {
         std::mem::take(&mut self.effects_mut().clipboard_writes)
-    }
-
-    /// Sets the colours used wherever a program hasn't set its own. Colours
-    /// a program set (OSC 4, 10, 11, 12) stay in place.
-    pub fn set_default_colors(&mut self, colors: &DefaultColors) -> Result<(), Error> {
-        let single = [
-            (
-                ffi::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
-                colors.foreground,
-            ),
-            (
-                ffi::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
-                colors.background,
-            ),
-            (ffi::GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, colors.cursor),
-        ];
-        for (option, color) in single {
-            let color = color.to_ffi();
-            // SAFETY: the handle is live, the option takes a
-            // `GhosttyColorRgb*`, and the library copies it.
-            check(unsafe {
-                ffi::ghostty_terminal_set(self.raw.as_ptr(), option, (&raw const color).cast())
-            })?;
-        }
-        let palette: [ffi::GhosttyColorRgb; 256] = colors.palette.map(Rgb::to_ffi);
-        // SAFETY: the handle is live, PALETTE takes a pointer to exactly 256
-        // `GhosttyColorRgb`s, and the library copies them.
-        check(unsafe {
-            ffi::ghostty_terminal_set(
-                self.raw.as_ptr(),
-                ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
-                (&raw const palette).cast(),
-            )
-        })
     }
 
     /// Sets the answer to light/dark queries (`CSI ? 996 n`). Without one,

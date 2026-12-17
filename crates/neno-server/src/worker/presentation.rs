@@ -35,8 +35,8 @@ impl Presentation {
             colors: DefaultColors {
                 foreground: rgb_of(0xa9b1d6),
                 background: rgb_of(0x1a1b26),
-                cursor: rgb_of(0xc0caf5),
-                palette: xterm_palette(TOKYO_NIGHT_ANSI),
+                cursor: Some(rgb_of(0xc0caf5)),
+                palette: Some(xterm_palette(TOKYO_NIGHT_ANSI)),
             },
             cell: CellSize {
                 width: 8,
@@ -88,8 +88,8 @@ impl Presentation {
             colors: DefaultColors {
                 foreground: colour("foreground", facts.foreground)?,
                 background: colour("background", facts.background)?,
-                cursor: colour("cursor", facts.cursor)?,
-                palette,
+                cursor: Some(colour("cursor", facts.cursor)?),
+                palette: Some(palette),
             },
             cell,
             appearance,
@@ -120,8 +120,15 @@ impl Presentation {
         PresentationRecord {
             background: hex(self.colors.background),
             foreground: hex(self.colors.foreground),
-            cursor: hex(self.colors.cursor),
-            palette: self.colors.palette.iter().copied().map(hex).collect(),
+            cursor: hex(self.colors.cursor.unwrap_or(self.colors.foreground)),
+            palette: self
+                .colors
+                .palette
+                .iter()
+                .flatten()
+                .copied()
+                .map(hex)
+                .collect(),
             cell_width: self.cell.width,
             cell_height: self.cell.height,
             appearance: match self.appearance {

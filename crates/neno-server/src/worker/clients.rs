@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use neno_proto::{
     Attach, Attached, Body, Detached, Envelope, ErrorCode, Hello, PROTOCOL_REVISION,
-    PresentationFacts, ProtocolError, decode_payload, encode_frame, frame_len,
+    PresentationFacts, ProtocolError, SessionChanged, SessionInfo, decode_payload, encode_frame,
+    frame_len,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -24,6 +25,7 @@ use tokio::task::JoinHandle;
 
 use super::presentation::Presentation;
 use super::{SessionState, Size, log};
+use crate::record::session_name;
 use crate::release::ReleaseIdentity;
 
 /// The largest width or height a Session accepts.
@@ -32,7 +34,8 @@ const MAX_CELLS: u32 = 4096;
 /// Messages queued for one connection before it counts as fallen behind.
 const QUEUE_LEN: usize = 128;
 
-type ClientId = u64;
+/// Identifies one connection while it is open.
+pub(super) type ClientId = u64;
 
 /// What a connection's reader task reports to the event loop.
 pub(super) enum ClientEvent {
@@ -102,10 +105,15 @@ impl Clients {
 
     /// Sends to every attached connection.
     pub(super) fn broadcast(&mut self, envelope: Envelope) {
+        self.broadcast_except(envelope, &[]);
+    }
+
+    /// Sends to every attached connection but those in `except`.
+    pub(super) fn broadcast_except(&mut self, envelope: Envelope, except: &[ClientId]) {
         let attached: Vec<ClientId> = self
             .clients
             .iter()
-            .filter(|(_, client)| client.stage == Stage::Attached)
+            .filter(|(id, client)| client.stage == Stage::Attached && !except.contains(id))
             .map(|(&id, _)| id)
             .collect();
         for id in attached {
@@ -122,7 +130,7 @@ impl Clients {
 
     /// Queues a message for one connection; disconnects it if its queue is
     /// full.
-    fn send(&mut self, id: ClientId, envelope: Envelope) {
+    pub(super) fn send(&mut self, id: ClientId, envelope: Envelope) {
         let Some(client) = self.clients.get(&id) else {
             return;
         };
@@ -130,6 +138,16 @@ impl Clients {
             log(format_args!("disconnected a connection that fell behind"));
             self.close(id);
         }
+    }
+
+    /// How many connections are attached.
+    pub(super) fn attached(&self) -> u32 {
+        let attached = self
+            .clients
+            .values()
+            .filter(|client| client.stage == Stage::Attached)
+            .count();
+        u32::try_from(attached).unwrap_or(u32::MAX)
     }
 
     fn stage(&self, id: ClientId) -> Option<Stage> {
@@ -276,6 +294,22 @@ impl SessionState {
                 _,
                 Body::Input(_) | Body::Resize(_) | Body::Detach(_) | Body::PresentationFacts(_),
             ) => Err(unexpected(request_id, "attach first")),
+            (_, Body::DescribeSession(_)) => {
+                let info = self.describe();
+                self.clients
+                    .send(id, Envelope::request(request_id, Body::SessionInfo(info)));
+                Ok(())
+            }
+            (_, Body::RenameSession(rename)) => self.rename(request_id, &rename.name).map(|info| {
+                self.clients
+                    .send(id, Envelope::request(request_id, Body::SessionInfo(info)));
+            }),
+            (_, Body::Terminate(_)) => {
+                // The reply comes once the Session has Ended (see
+                // `Worker::end`).
+                self.terminate_requests.push((id, request_id));
+                Ok(())
+            }
             (_, Body::Error(error)) => {
                 log(format_args!(
                     "a connection reported error {}: {}",
@@ -289,7 +323,9 @@ impl SessionState {
                 | Body::Attached(_)
                 | Body::Detached(_)
                 | Body::SessionEnded(_)
-                | Body::ClipboardWrite(_),
+                | Body::ClipboardWrite(_)
+                | Body::SessionInfo(_)
+                | Body::SessionChanged(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
         };
         if let Err(error) = result {
@@ -328,6 +364,7 @@ impl SessionState {
                     session_id: self.session.as_str().to_owned(),
                     cols: self.size.cols.into(),
                     rows: self.size.rows.into(),
+                    name: self.record.name.clone().unwrap_or_default(),
                 }),
             ),
         );
@@ -353,6 +390,30 @@ impl SessionState {
         })?;
         self.set_presentation(presentation)
             .map_err(|error| internal(request_id, &error))
+    }
+}
+
+impl SessionState {
+    /// Names the Session, or removes its name. The new name is in the
+    /// Session's metadata file before anyone hears of it; then every
+    /// attacher gets a `SessionChanged` event.
+    fn rename(&mut self, request_id: u64, name: &str) -> Result<SessionInfo, ProtocolError> {
+        let name = session_name(name).map_err(|error| {
+            ProtocolError::new(ErrorCode::InvalidArgument, request_id, error.to_string())
+        })?;
+        if name != self.record.name {
+            let mut record = self.record.clone();
+            record.name = name;
+            record
+                .write(&self.dir)
+                .map_err(|error| internal(request_id, &error))?;
+            self.record = record;
+            self.clients
+                .broadcast(Envelope::event(Body::SessionChanged(SessionChanged {
+                    name: self.record.name.clone().unwrap_or_default(),
+                })));
+        }
+        Ok(self.describe())
     }
 }
 
