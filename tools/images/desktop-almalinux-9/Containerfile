@@ -1,0 +1,13 @@
+# A stock AlmaLinux 9 desktop's display stack, without a desktop: the
+# release's GUI smoke runs (`cargo xtask smoke`) start the packaged Client
+# here under Xvfb (X11) and headless Weston (Wayland, from EPEL) and trace
+# every library it loads (glibc's LD_DEBUG), and run the packaged
+# neno-server under strace. The libraries are what GNOME on AlmaLinux 9
+# installs and what winit and softbuffer open (ADR 0010).
+FROM docker.io/library/almalinux@sha256:1a53e1f464e0c45e33fa151792506425d07daed052ede38b106a3926f1a73019
+RUN dnf -y install epel-release \
+ && dnf -y install xorg-x11-server-Xvfb weston \
+      libwayland-client libwayland-cursor libxkbcommon libxkbcommon-x11 \
+      libX11 libX11-xcb libxcb libXcursor libXi libXrandr libXfixes \
+      procps-ng strace \
+ && dnf clean all
