@@ -479,7 +479,9 @@ impl SessionState {
                 | Body::GetStorage(_)
                 | Body::SessionList(_)
                 | Body::SessionCreated(_)
-                | Body::Storage(_),
+                | Body::Storage(_)
+                | Body::RemoveUnusedReleases(_)
+                | Body::ReleasesRemoved(_),
             ) => Err(unexpected(
                 request_id,
                 "a worker serves one Session; ask a bridge about Sessions",
