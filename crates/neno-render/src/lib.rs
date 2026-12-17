@@ -17,10 +17,12 @@ mod fonts;
 mod frame;
 mod glyphs;
 pub mod golden;
+mod preedit;
 mod renderer;
 mod sprites;
 pub mod ui;
 
 pub use fonts::{EMBEDDED_FAMILY, FontError, FontSettings, Fonts};
 pub use frame::{Frame, Rect};
+pub use preedit::Preedit;
 pub use renderer::{CellSize, Damage, GridSize, TerminalRenderer, UiState};

@@ -9,6 +9,7 @@ use neno_vt::{
 use crate::fonts::{EMBEDDED_FAMILY, FontError, FontSettings, Fonts};
 use crate::frame::{Frame, Rect, mix};
 use crate::glyphs::GlyphCache;
+use crate::preedit::Preedit;
 
 /// Padding around the grid, in logical pixels.
 const PADDING: f64 = 4.0;
@@ -125,6 +126,11 @@ pub struct TerminalRenderer {
     last_cursor: Option<DrawnCursor>,
     cells: Vec<Cell>,
     bold_is_bright: bool,
+    /// An input method's composing text, drawn at the cursor.
+    preedit: Option<Preedit>,
+    /// The row it was last drawn on, and whether it changed since.
+    preedit_row: Option<u16>,
+    preedit_changed: bool,
 }
 
 impl TerminalRenderer {
@@ -150,6 +156,9 @@ impl TerminalRenderer {
             last_cursor: None,
             cells: Vec::new(),
             bold_is_bright: false,
+            preedit: None,
+            preedit_row: None,
+            preedit_changed: false,
         })
     }
 
@@ -234,6 +243,16 @@ impl TerminalRenderer {
         &self.frame
     }
 
+    /// Shows an input method's composing text at the cursor (`None` when
+    /// it stopped composing), from the next render on.
+    pub fn set_preedit(&mut self, preedit: Option<Preedit>) {
+        let preedit = preedit.filter(|p| !p.is_empty());
+        if preedit != self.preedit {
+            self.preedit = preedit;
+            self.preedit_changed = true;
+        }
+    }
+
     /// Forgets the last frame, so the next render draws everything (for
     /// instance after the window was hidden).
     pub fn invalidate(&mut self) {
@@ -251,9 +270,42 @@ impl TerminalRenderer {
         }
         let full = self.needs_full || resized || state.dirty() == Dirty::Full;
         let colors = state.colors();
-        let cursor = self.drawn_cursor(ui, state);
+        // Composing text sits at the terminal's cursor and replaces it
+        // (with a bar where the input method's caret is).
+        let preedit_at = self.preedit.as_ref().and(state.cursor().position).map(|p| {
+            (
+                p.y,
+                if p.wide_tail {
+                    p.x.saturating_sub(1)
+                } else {
+                    p.x
+                },
+            )
+        });
+        let cursor = match (&self.preedit, preedit_at) {
+            (Some(preedit), Some((row, col))) => {
+                preedit.caret(state.size().0, col).map(|col| DrawnCursor {
+                    row,
+                    col,
+                    shape: CursorShape::Bar,
+                    color: colors.cursor.unwrap_or(colors.foreground),
+                })
+            }
+            _ => self.drawn_cursor(ui, state),
+        };
         let cursor_moved = cursor != self.last_cursor;
-        let extra = [self.last_cursor.map(|c| c.row), cursor.map(|c| c.row)];
+        let preedit_moved = std::mem::take(&mut self.preedit_changed)
+            || preedit_at.map(|p| p.0) != self.preedit_row;
+        let mut extra = [
+            self.last_cursor.map(|c| c.row),
+            cursor.map(|c| c.row),
+            None,
+            None,
+        ];
+        if preedit_moved {
+            extra[2] = self.preedit_row;
+            extra[3] = preedit_at.map(|p| p.0);
+        }
 
         if full {
             self.frame.fill(colors.background);
@@ -265,9 +317,15 @@ impl TerminalRenderer {
             && let Ok(mut rows) = state.rows()
         {
             while let Some(y) = rows.next() {
-                let needed = full || rows.is_dirty() || (cursor_moved && extra.contains(&Some(y)));
+                let moved = cursor_moved && extra[..2].contains(&Some(y));
+                let needed = full || rows.is_dirty() || moved || extra[2..].contains(&Some(y));
                 if !needed || rows.cells(&mut cells).is_err() {
                     continue;
+                }
+                if let (Some(preedit), Some((row, col))) = (&self.preedit, preedit_at)
+                    && row == y
+                {
+                    preedit.overlay(&mut cells, col);
                 }
                 let row_cursor = cursor.filter(|c| c.row == y);
                 self.draw_row(y, &cells, &colors, row_cursor);
@@ -277,6 +335,7 @@ impl TerminalRenderer {
         self.cells = cells;
         state.clean();
         self.last_cursor = cursor;
+        self.preedit_row = preedit_at.map(|p| p.0);
         self.needs_full = false;
 
         if full {

@@ -6,17 +6,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use neno_client_core::bridge::{AttachOptions, NewSession};
+use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession};
 use neno_client_core::config::Host;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
-use neno_vt::{DefaultColors, KeyEncoder};
+use neno_vt::DefaultColors;
 
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
+use super::input::{Input, Sent};
 use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
@@ -65,8 +66,7 @@ pub struct Connection {
     grid: GridSize,
     /// The cell size the Sessions' presentation facts give.
     cell: CellSize,
-    encoder: KeyEncoder,
-    keys: Vec<u8>,
+    input: Input,
     /// The commands and the keys that run them.
     commands: Commands,
     router: KeyRouter,
@@ -102,8 +102,7 @@ impl Connection {
             grid,
             cell,
             view,
-            encoder: KeyEncoder::new().expect("a key encoder"),
-            keys: Vec::new(),
+            input: Input::new(),
             commands: Commands::default(),
             router: KeyRouter::default(),
             config_problem: None,
@@ -177,26 +176,40 @@ impl Connection {
                     let Connection {
                         tabs,
                         active,
-                        encoder,
-                        keys,
+                        input,
                         ..
                     } = self;
-                    let sent = tabs
-                        .iter_mut()
-                        .find(|tab| Some(tab.id) == *active)
-                        .is_some_and(|tab| tab.key(&key, encoder, keys));
-                    if sent {
-                        self.typed(surface);
-                    }
+                    let sent = active_session(tabs, *active)
+                        .map_or(Sent::Nothing, |session| input.key(&key, session));
+                    self.sent(sent, surface);
                 }
             },
-            Event::ImeCommit(text) => {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.input(text.as_bytes());
-                    self.typed(surface);
-                }
+            Event::ImePreedit { text, cursor } => {
+                self.view.set_preedit(&text, cursor);
+                surface.request_redraw();
             }
-            Event::Pointer { event, mods } => self.pointer(event, mods, surface),
+            Event::ImeCommit(text) => {
+                self.view.set_preedit("", None);
+                surface.request_redraw();
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                let sent = active_session(tabs, *active)
+                    .map_or(Sent::Nothing, |session| input.text(&text, session));
+                self.sent(sent, surface);
+            }
+            Event::Pointer {
+                event,
+                mods,
+                scroll,
+            } => {
+                // The title bar's widgets take pointer events first once
+                // they are in the window (ticket 25).
+                self.pointer(event, mods, scroll, surface);
+            }
             Event::ClipboardText { clipboard, text } => {
                 self.clipboard_text(clipboard, text, surface);
             }
@@ -204,9 +217,21 @@ impl Connection {
                 // The cursor turns into an outline without focus.
                 self.view.set_focused(focused);
                 surface.request_redraw();
+                if !focused {
+                    self.input.focus_lost();
+                }
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                let session = active_session(tabs, *active);
+                if let Some(session) = session {
+                    input.focus(focused, session);
+                }
             }
             Event::CloseRequested => return Next::Close,
-            // Composing text is drawn with ticket 23.
             _ => {}
         }
         Next::Open
@@ -238,6 +263,15 @@ impl Connection {
             }
             surface.request_redraw();
         }
+    }
+
+    /// Whether the active Tab's viewport is scrolled back through the
+    /// scrollback, away from the live screen.
+    pub fn scrolled_back(&self) -> bool {
+        self.active_tab()
+            .and_then(|tab| tab.session())
+            .and_then(|session| session.terminal())
+            .is_some_and(|terminal| !terminal.viewport_at_bottom())
     }
 
     /// Draws with `font` from now on (a family that isn't installed is
@@ -561,6 +595,26 @@ impl Connection {
         let active = self.active;
         self.tabs.iter_mut().find(|tab| Some(tab.id) == active)
     }
+
+    /// After input went to the program: the selection goes, and the
+    /// viewport may have come back to the live screen.
+    fn sent(&mut self, sent: Sent, surface: &mut dyn Surface) {
+        match sent {
+            Sent::Nothing => {}
+            Sent::Bytes => self.typed(surface),
+            Sent::BytesAndScrolled => {
+                surface.request_redraw();
+                self.typed(surface);
+            }
+        }
+    }
+}
+
+/// The active Tab's Session, while it is attached.
+fn active_session(tabs: &mut [Tab], active: Option<u64>) -> Option<&mut AttachedSession> {
+    tabs.iter_mut()
+        .find(|tab| Some(tab.id) == active)
+        .and_then(Tab::attached)
 }
 
 /// A window being closed: its Sessions are detaching.

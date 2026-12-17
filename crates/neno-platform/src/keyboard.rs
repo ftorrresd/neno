@@ -8,9 +8,16 @@ use winit::keyboard::{
 };
 
 /// Turns winit key events into [`neno_vt::KeyEvent`]s, keeping the state
-/// winit doesn't give: which side's modifier is held (winit's
-/// `ModifiersChanged` never says on X11 or Wayland) and Caps Lock / Num
-/// Lock (toggled by their keys; assumed off at startup).
+/// winit doesn't give:
+///
+/// - which side's modifier is held (winit's `ModifiersChanged` never says
+///   on X11 or Wayland), and a modifier key's own modifier, which the
+///   display server reports only after the key event (Kitty keyboard
+///   protocol: pressed with its modifier, released without);
+/// - Caps Lock and Num Lock, which winit doesn't report: toggled by their
+///   keys, and corrected from what letters and numpad keys type;
+/// - dead-key and compose sequences: the keys in them type nothing, and
+///   the text they compose is sent as text, not as the last key.
 #[derive(Clone, Debug, Default)]
 pub struct Keyboard {
     state: ModifiersState,
@@ -18,6 +25,11 @@ pub struct Keyboard {
     held: Held,
     caps_lock: bool,
     num_lock: bool,
+    /// A dead-key or compose sequence is in progress.
+    composing: bool,
+    /// Keys whose press was part of a sequence: their releases aren't
+    /// keys of their own.
+    composed: Vec<KeyCode>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -40,44 +52,50 @@ impl Keyboard {
         self.state = state;
     }
 
-    /// Forgets the keys held down, which the window no longer sees once it
-    /// lost focus.
+    /// Forgets the keys held down and any sequence in progress, which the
+    /// window no longer sees once it lost focus.
     pub fn focus_lost(&mut self) {
         self.held = Held::default();
         self.state = ModifiersState::empty();
+        self.composing = false;
+        self.composed.clear();
     }
 
     /// The modifiers active now.
     pub fn mods(&self) -> Mods {
+        self.mods_for(None)
+    }
+
+    /// The modifiers for an event of a modifier key: its own modifier is
+    /// on while it is pressed and off when it is released, whatever the
+    /// display server said before the key.
+    fn mods_for(&self, key: Option<(Modifier, bool)>) -> Mods {
         let mut mods = Mods::empty();
         let h = &self.held;
         let sided = [
-            (
-                self.state.shift_key(),
-                h.shift,
-                Mods::SHIFT,
-                Mods::SHIFT_RIGHT,
-            ),
-            (
-                self.state.control_key(),
-                h.ctrl,
-                Mods::CTRL,
-                Mods::CTRL_RIGHT,
-            ),
-            (self.state.alt_key(), h.alt, Mods::ALT, Mods::ALT_RIGHT),
-            (
-                self.state.meta_key(),
-                h.meta,
-                Mods::SUPER,
-                Mods::SUPER_RIGHT,
-            ),
+            (ModKind::Shift, self.state.shift_key(), h.shift),
+            (ModKind::Ctrl, self.state.control_key(), h.ctrl),
+            (ModKind::Alt, self.state.alt_key(), h.alt),
+            (ModKind::Super, self.state.meta_key(), h.meta),
         ];
-        for (active, [left, right], bit, right_bit) in sided {
-            if active {
-                mods |= bit;
-                if right && !left {
-                    mods |= right_bit;
+        for (kind, active, [left, right]) in sided {
+            let (bit, right_bit) = kind.bits();
+            match key {
+                Some((m, pressed)) if m.kind == kind => {
+                    if pressed {
+                        mods |= bit;
+                        if m.right {
+                            mods |= right_bit;
+                        }
+                    }
                 }
+                _ if active => {
+                    mods |= bit;
+                    if right && !left {
+                        mods |= right_bit;
+                    }
+                }
+                _ => {}
             }
         }
         if self.caps_lock {
@@ -96,30 +114,68 @@ impl Keyboard {
             PhysicalKey::Code(code) => Some(code),
             PhysicalKey::Unidentified(_) => None,
         };
-        if let Some(code) = code {
-            self.track(code, pressed, event.repeat);
+        let modifier = Modifier::of(event);
+        self.track(event, modifier, pressed);
+        if pressed {
+            self.learn_locks(event);
         }
         let action = match (pressed, event.repeat) {
             (false, _) => KeyAction::Release,
             (true, true) => KeyAction::Repeat,
             (true, false) => KeyAction::Press,
         };
-        let key = code.map_or(Key::Unidentified, |code| key(code, event));
-        let composing = matches!(event.logical_key, Logical::Dead(_));
+        let mut key = match (code, &event.logical_key) {
+            // The compose key is no key of its own for programs.
+            (_, Logical::Named(NamedKey::Compose)) | (None, _) => Key::Unidentified,
+            (Some(code), _) => key(code, event),
+        };
         // Text the key typed, without control characters (the encoder
         // makes those from the key and modifiers). Releases type nothing.
-        let text: String = match (&event.text, pressed && !composing) {
-            (Some(text), true) if !text.chars().any(|c| c.is_control()) => text.to_string(),
-            _ => String::new(),
+        let typed = match &event.text {
+            Some(text) if pressed && !text.chars().any(|c| c.is_control()) => text.as_str(),
+            _ => "",
         };
-        let unshifted = match &event.key_without_modifiers {
+        let mut unshifted = match &event.key_without_modifiers {
             Logical::Character(s) => {
                 let mut chars = s.chars();
                 chars.next().filter(|_| chars.next().is_none())
             }
             _ => None,
         };
-        let mods = self.mods();
+        let mut text = typed.to_owned();
+        let in_sequence = pressed && in_sequence(event);
+        let composing = if in_sequence {
+            // A dead key, the compose key, or a key inside a sequence (or
+            // one that cancelled it): it types nothing by itself.
+            self.composing = true;
+            text.clear();
+            true
+        } else if !pressed {
+            // The release of a key that was part of a sequence.
+            let found = code.and_then(|code| self.composed.iter().position(|c| *c == code));
+            found.map(|i| self.composed.swap_remove(i)).is_some()
+        } else {
+            let base = match &event.key_without_modifiers {
+                Logical::Character(s) => s.to_lowercase(),
+                _ => String::new(),
+            };
+            // The text a sequence composed (not just the key's own
+            // character, as after a sequence that was cancelled): send it
+            // as text, not as the key that ended the sequence.
+            if std::mem::take(&mut self.composing)
+                && !text.is_empty()
+                && text.to_lowercase() != base
+            {
+                key = Key::Unidentified;
+                unshifted = None;
+                self.remember_composed(code);
+            }
+            false
+        };
+        if in_sequence {
+            self.remember_composed(code);
+        }
+        let mods = self.mods_for(modifier.map(|m| (m, pressed)));
         let mut consumed_mods = Mods::empty();
         if !text.is_empty() {
             // Shift (and Caps Lock) chose the character typed; so did Alt
@@ -148,32 +204,143 @@ impl Keyboard {
         }
     }
 
-    fn track(&mut self, code: KeyCode, pressed: bool, repeat: bool) {
-        let h = &mut self.held;
-        let slot = match code {
-            KeyCode::ShiftLeft => &mut h.shift[0],
-            KeyCode::ShiftRight => &mut h.shift[1],
-            KeyCode::ControlLeft => &mut h.ctrl[0],
-            KeyCode::ControlRight => &mut h.ctrl[1],
-            KeyCode::AltLeft => &mut h.alt[0],
-            KeyCode::AltRight => &mut h.alt[1],
-            KeyCode::MetaLeft => &mut h.meta[0],
-            KeyCode::MetaRight => &mut h.meta[1],
-            KeyCode::CapsLock => {
-                if pressed && !repeat {
-                    self.caps_lock = !self.caps_lock;
-                }
-                return;
-            }
-            KeyCode::NumLock => {
-                if pressed && !repeat {
-                    self.num_lock = !self.num_lock;
-                }
-                return;
-            }
-            _ => return,
+    fn remember_composed(&mut self, code: Option<KeyCode>) {
+        if let Some(code) = code
+            && !self.composed.contains(&code)
+        {
+            self.composed.push(code);
+        }
+    }
+
+    /// Follows modifier keys held and the lock keys, by what the keys
+    /// are on the layout (a Caps Lock key mapped to Control is a Control
+    /// key).
+    fn track(&mut self, event: &WinitKeyEvent, modifier: Option<Modifier>, pressed: bool) {
+        let toggle = pressed && !event.repeat;
+        match &event.logical_key {
+            Logical::Named(NamedKey::CapsLock) if toggle => self.caps_lock = !self.caps_lock,
+            Logical::Named(NamedKey::NumLock) if toggle => self.num_lock = !self.num_lock,
+            _ => {}
+        }
+        let Some(modifier) = modifier else {
+            return;
         };
-        *slot = pressed;
+        let h = &mut self.held;
+        let sides = match modifier.kind {
+            ModKind::Shift => &mut h.shift,
+            ModKind::Ctrl => &mut h.ctrl,
+            ModKind::Alt => &mut h.alt,
+            ModKind::Super => &mut h.meta,
+        };
+        sides[usize::from(modifier.right)] = pressed;
+    }
+
+    /// Corrects Caps Lock and Num Lock, unknown when the window opened,
+    /// from what a key typed: a letter's case against Shift, and whether
+    /// a numpad digit key typed its digit.
+    fn learn_locks(&mut self, event: &WinitKeyEvent) {
+        let shift = self.state.shift_key();
+        let base = match &event.key_without_modifiers {
+            Logical::Character(s) => single_char(s),
+            _ => None,
+        };
+        let typed = event.text.as_deref().and_then(single_char);
+        if let (Some(base), Some(typed)) = (base, typed)
+            && base.is_lowercase()
+            && typed.to_lowercase().eq(base.to_lowercase())
+        {
+            self.caps_lock = typed.is_uppercase() != shift;
+        }
+        let digit_key = matches!(
+            event.physical_key,
+            PhysicalKey::Code(
+                KeyCode::Numpad0
+                    | KeyCode::Numpad1
+                    | KeyCode::Numpad2
+                    | KeyCode::Numpad3
+                    | KeyCode::Numpad4
+                    | KeyCode::Numpad5
+                    | KeyCode::Numpad6
+                    | KeyCode::Numpad7
+                    | KeyCode::Numpad8
+                    | KeyCode::Numpad9
+                    | KeyCode::NumpadDecimal
+            )
+        );
+        if digit_key && !shift {
+            match &event.logical_key {
+                Logical::Character(_) => self.num_lock = true,
+                Logical::Named(_) => self.num_lock = false,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A modifier key's kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModKind {
+    Shift,
+    Ctrl,
+    Alt,
+    Super,
+}
+
+/// A modifier key, and which side it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Modifier {
+    kind: ModKind,
+    right: bool,
+}
+
+impl Modifier {
+    /// The modifier a key event is for: by its meaning on the layout and
+    /// the side winit reports.
+    fn of(event: &WinitKeyEvent) -> Option<Modifier> {
+        let kind = match event.logical_key {
+            Logical::Named(NamedKey::Shift) => ModKind::Shift,
+            Logical::Named(NamedKey::Control) => ModKind::Ctrl,
+            Logical::Named(NamedKey::Alt) => ModKind::Alt,
+            #[allow(deprecated)]
+            Logical::Named(NamedKey::Meta | NamedKey::Super | NamedKey::Hyper) => ModKind::Super,
+            _ => return None,
+        };
+        Some(Modifier {
+            kind,
+            right: event.location == KeyLocation::Right,
+        })
+    }
+}
+
+impl ModKind {
+    /// The modifier's bit, and its right-hand bit.
+    fn bits(self) -> (Mods, Mods) {
+        match self {
+            ModKind::Shift => (Mods::SHIFT, Mods::SHIFT_RIGHT),
+            ModKind::Ctrl => (Mods::CTRL, Mods::CTRL_RIGHT),
+            ModKind::Alt => (Mods::ALT, Mods::ALT_RIGHT),
+            ModKind::Super => (Mods::SUPER, Mods::SUPER_RIGHT),
+        }
+    }
+}
+
+fn single_char(s: &str) -> Option<char> {
+    let mut chars = s.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
+/// Whether a pressed key is part of a dead-key or compose sequence rather
+/// than a key of its own: a dead key, the compose key, or what winit's
+/// xkbcommon compose gives for a key inside a sequence or one that
+/// cancelled it (no text and no logical key, though the key has a
+/// character on the layout).
+fn in_sequence(event: &WinitKeyEvent) -> bool {
+    match &event.logical_key {
+        Logical::Dead(_) | Logical::Named(NamedKey::Compose) => true,
+        Logical::Unidentified(_) => {
+            event.text.is_none() && matches!(event.key_without_modifiers, Logical::Character(_))
+        }
+        _ => false,
     }
 }
 

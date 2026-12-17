@@ -7,11 +7,13 @@
 //! Release's binary exporting their screens; Clients sync with a Session
 //! of a Release with another snapshot format through plain terminal output.
 //!
-//! Two Releases built from the current tree with different identities:
-//! `NENO_OLDER_SERVER_BIN` (older, claiming another libghostty-vt snapshot
-//! format) and `NENO_SERVER_BIN` (newer). Gated:
-//! runs only with `NENO_CONTAINER_TESTS=1`; `cargo xtask ci hosts` builds
-//! both and sets all three. Each test's name ends with the distro it runs
+//! Two Releases: `NENO_SERVER_BIN` (this tree's, the newer) and
+//! `NENO_OLDER_SERVER_BIN` (older): this tree built with another identity
+//! and claiming another libghostty-vt snapshot format, or a Release built
+//! from a release tag, which may use the same format (the compatibility
+//! matrix, `cargo xtask ci compat`, runs these tests against each). Gated:
+//! runs only with `NENO_CONTAINER_TESTS=1`; `cargo xtask ci compat` builds
+//! the Releases and sets all three. Each test's name ends with the distro it runs
 //! on (see AGENTS.md). Needs `ssh-keygen`.
 
 use std::path::{Path, PathBuf};
@@ -47,16 +49,20 @@ impl Prompter for Trusting {
     }
 }
 
-/// A Release built from this tree: its binary, read once.
-fn release_from(path: &Path) -> ServerRelease {
+/// A Release's binary, read once, and its libghostty-vt snapshot format.
+fn release_from(path: &Path) -> (ServerRelease, String) {
     let output = Command::new(path).arg("version").output().expect("run it");
     let identity = String::from_utf8(output.stdout).unwrap();
-    let release_id = identity
-        .lines()
-        .find_map(|line| line.strip_prefix("release-id: "))
-        .expect("a release-id line")
-        .to_owned();
-    ServerRelease::from_binary(release_id, std::fs::read(path).unwrap()).expect("a Release")
+    let field = |name: &str| {
+        identity
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap_or_else(|| panic!("no {name:?} line in:\n{identity}"))
+            .to_owned()
+    };
+    let release = ServerRelease::from_binary(field("release-id: "), std::fs::read(path).unwrap())
+        .expect("a Release");
+    (release, field("snapshot-format: "))
 }
 
 /// A started Host whose account is `lab` in a fresh `~/.ssh/config`, and
@@ -66,6 +72,9 @@ struct Fixture {
     home: tempfile::TempDir,
     older: ServerRelease,
     newer: ServerRelease,
+    /// Whether the two Releases' snapshot formats differ, so neither the
+    /// newer Release nor its Client can read the older one's snapshots.
+    formats_differ: bool,
 }
 
 impl Fixture {
@@ -74,8 +83,8 @@ impl Fixture {
             eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
             return None;
         }
-        let older = release_from(&neno_test_hosts::older_server_bin());
-        let newer = release_from(&neno_test_hosts::server_bin());
+        let (older, older_format) = release_from(&neno_test_hosts::older_server_bin());
+        let (newer, newer_format) = release_from(&neno_test_hosts::server_bin());
         assert!(
             neno_proto::release::compare(older.release_id(), newer.release_id()).is_lt(),
             "NENO_OLDER_SERVER_BIN ({}) must be older than NENO_SERVER_BIN ({})",
@@ -110,6 +119,7 @@ impl Fixture {
             home,
             older,
             newer,
+            formats_differ: older_format != newer_format,
         })
     }
 
@@ -922,8 +932,9 @@ fn recovers_interrupted_sessions_onto_the_newest_release_on_centos_7() {
 }
 
 /// When the Release that saved a Session's screen is gone, the newer one
-/// Recovers what it can read itself: the output saved after the snapshot
-/// it can't read, with a warning.
+/// Recovers what it can read itself: with another snapshot format, the
+/// output saved after the snapshot it can't read, with a warning; with the
+/// same format, all of it.
 #[test]
 fn recovers_what_it_can_read_when_the_older_release_is_gone_on_almalinux_9() {
     let Some(fixture) = Fixture::start(Distro::AlmaLinux9) else {
@@ -948,9 +959,14 @@ fn recovers_what_it_can_read_when_the_older_release_is_gone_on_almalinux_9() {
         run(&mut session, "echo after-$((5*5))", "after-25").await;
         let text = screen(&session);
         assert!(text.contains("second-44"), "{text}");
-        assert!(!text.contains("first-42"), "{text}");
         let warning = format!("Warning: neno-server {old} is gone; part of the screen is lost.");
-        assert!(text.contains(&warning), "no {warning:?} in:\n{text}");
+        if fixture.formats_differ {
+            assert!(!text.contains("first-42"), "{text}");
+            assert!(text.contains(&warning), "no {warning:?} in:\n{text}");
+        } else {
+            assert!(text.contains("first-42"), "{text}");
+            assert!(!text.contains("Warning:"), "{text}");
+        }
         let shell = release_and_shell(&mut session, "recovered").await;
         assert!(shell.starts_with(&format!("{new}/")), "{shell}");
         session.detach(TIMEOUT).await.unwrap();
@@ -959,8 +975,9 @@ fn recovers_what_it_can_read_when_the_older_release_is_gone_on_almalinux_9() {
 }
 
 /// A Client attaching a Session of a Release with another snapshot format
-/// catches up through plain terminal output, and the live output after
-/// that is exact: the worker's terminal and the Client's replica agree.
+/// catches up through plain terminal output (of one with its own format,
+/// through a snapshot), and the live output after that is exact: the
+/// worker's terminal and the Client's replica agree.
 #[test]
 fn syncs_through_plain_terminal_output_across_snapshot_formats_on_almalinux_9() {
     let Some(fixture) = Fixture::start(Distro::AlmaLinux9) else {
@@ -987,12 +1004,12 @@ fn syncs_through_plain_terminal_output_across_snapshot_formats_on_almalinux_9() 
             matches!(e, SessionEvent::CaughtUp { .. })
         })
         .await;
-        assert_eq!(
-            caught_up,
-            SessionEvent::CaughtUp {
-                method: SyncMethod::PlainOutput
-            }
-        );
+        let method = if fixture.formats_differ {
+            SyncMethod::PlainOutput
+        } else {
+            SyncMethod::Snapshot
+        };
+        assert_eq!(caught_up, SessionEvent::CaughtUp { method });
         let text = screen(&session);
         assert!(
             text.contains("line-1\n") && text.contains("line-300"),
