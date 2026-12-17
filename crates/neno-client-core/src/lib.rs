@@ -10,6 +10,9 @@
 //!   (ADR 0013).
 //! - [`install`]: installing the Client's own `neno-server` Release on a
 //!   Host over SSH, without SFTP (ADR 0004).
+//! - [`releases`]: a Host's `neno-server` Releases side by side (ADR 0009):
+//!   Update decisions, and each Session served by its own Release's bridge.
+//!   What the GUI drives for a Host's Sessions.
 //! - [`replica`]: the Client's copy of an attached Session's terminal, kept
 //!   in step with the worker's events and catch-ups.
 //! - [`workspace`]: the Workspace state file, which neno restores at launch.
@@ -18,6 +21,7 @@ mod atomic_file;
 pub mod bridge;
 pub mod config;
 pub mod install;
+pub mod releases;
 pub mod replica;
 mod secret;
 pub mod ssh;
