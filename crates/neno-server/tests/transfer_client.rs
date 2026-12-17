@@ -217,6 +217,30 @@ async fn a_drop_lands_in_its_session_s_folder() {
 }
 
 #[tokio::test]
+async fn a_drop_can_go_into_a_folder_of_the_drops_folder() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let transfers = transfers(&sandbox);
+    let upload = Upload {
+        source: UploadSource::Bytes {
+            name: "main.rs".to_owned(),
+            data: Arc::from(&b"fn main() {}"[..]),
+        },
+        destination: RemoteDestination::DropFolder {
+            session_id: session.clone(),
+            folder: PathBuf::from("project/src"),
+        },
+        if_exists: IfExists::Refuse,
+    };
+    let path = finished_path(&settled(&mut transfers.upload(upload)).await);
+    assert!(
+        path.ends_with(format!("drops/{session}/project/src/main.rs")),
+        "{path:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"fn main() {}");
+}
+
+#[tokio::test]
 async fn nothing_is_overwritten_without_a_decision() {
     let sandbox = Sandbox::new();
     let local = local_dir(&sandbox);

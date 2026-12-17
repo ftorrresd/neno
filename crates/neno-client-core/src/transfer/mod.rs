@@ -146,6 +146,16 @@ pub enum RemoteDestination {
         /// The Session's ID.
         session_id: String,
     },
+    /// A folder inside a Session's Drops folder, created if missing: a
+    /// folder Dropped whole keeps its layout. Needs a `neno-server` that
+    /// announces [`neno_proto::capability::DROP_FOLDERS`] (else the
+    /// Transfer fails with [`TransferErrorKind::Unsupported`]).
+    DropFolder {
+        /// The Session's ID.
+        session_id: String,
+        /// Relative: ordinary names joined by `/`.
+        folder: PathBuf,
+    },
 }
 
 /// An upload to queue.

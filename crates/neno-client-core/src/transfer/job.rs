@@ -204,6 +204,8 @@ struct Channel {
     link: Link,
     next_request: u64,
     timeout: Duration,
+    /// The server puts Drops in folders ([`capability::DROP_FOLDERS`]).
+    drop_folders: bool,
 }
 
 /// What came over the channel for the Transfer in progress.
@@ -223,6 +225,7 @@ impl Channel {
             link,
             next_request: 1,
             timeout: options.request_timeout,
+            drop_folders: false,
         };
         let request_id = channel
             .start(Body::Hello(client_hello()))
@@ -231,6 +234,10 @@ impl Channel {
         match channel.reply(request_id).await {
             Event::Message(Body::Hello(hello)) => {
                 if hello.capabilities.iter().any(|c| c == capability::TRANSFER) {
+                    channel.drop_folders = hello
+                        .capabilities
+                        .iter()
+                        .any(|c| c == capability::DROP_FOLDERS);
                     Ok(channel)
                 } else {
                     Err(Outcome::Failed(TransferError::new(
@@ -458,9 +465,10 @@ async fn upload_attempt(
     let facts = source.modified.map(|modified| (source.size, modified));
     let restart = restart || (run.memo.source.is_some() && run.memo.source != facts);
     run.memo.source = facts;
-    let (path, drop_session_id) = match &upload.destination {
-        RemoteDestination::Path(path) => (path.as_os_str().as_bytes().to_vec(), String::new()),
-        RemoteDestination::Drops { session_id } => (Vec::new(), session_id.clone()),
+    let (path, drop_session_id, drop_folder) = match wire_destination(channel, &upload.destination)
+    {
+        Ok(destination) => destination,
+        Err(error) => return Done(Outcome::Failed(error)),
     };
     let request = PutFile {
         transfer_id: run.wire_id.clone(),
@@ -470,6 +478,7 @@ async fn upload_attempt(
         if_exists: wire_if_exists(upload.if_exists) as i32,
         drop_session_id,
         restart,
+        drop_folder,
     };
     let request_id = match channel.start(Body::PutFile(request)).await {
         Ok(id) => id,
@@ -605,9 +614,9 @@ async fn discard(channel: &mut Channel, _context: &Context<'_>, run: &Run) -> Ou
     let Work::Upload(upload) = &run.work else {
         return Outcome::Cancelled;
     };
-    let (path, drop_session_id) = match &upload.destination {
-        RemoteDestination::Path(path) => (path.as_os_str().as_bytes().to_vec(), String::new()),
-        RemoteDestination::Drops { session_id } => (Vec::new(), session_id.clone()),
+    let Ok((path, drop_session_id, drop_folder)) = wire_destination(channel, &upload.destination)
+    else {
+        return Outcome::Cancelled;
     };
     let name = match &upload.source {
         UploadSource::File(path) => path
@@ -624,6 +633,7 @@ async fn discard(channel: &mut Channel, _context: &Context<'_>, run: &Run) -> Ou
         if_exists: neno_proto::IfExists::KeepBoth as i32,
         drop_session_id,
         restart: true,
+        drop_folder,
     };
     let request_id = match channel.start(Body::PutFile(request)).await {
         Ok(id) => id,
@@ -970,4 +980,33 @@ async fn finish_download(
             &error,
         )),
     }
+}
+
+/// An upload's destination as `PutFile` carries it: the path, the Session
+/// of a Drop and the folder in its Drops folder.
+fn wire_destination(
+    channel: &Channel,
+    destination: &RemoteDestination,
+) -> Result<(Vec<u8>, String, Vec<u8>), TransferError> {
+    Ok(match destination {
+        RemoteDestination::Path(path) => (
+            path.as_os_str().as_bytes().to_vec(),
+            String::new(),
+            Vec::new(),
+        ),
+        RemoteDestination::Drops { session_id } => (Vec::new(), session_id.clone(), Vec::new()),
+        RemoteDestination::DropFolder { session_id, folder } => {
+            if !channel.drop_folders {
+                return Err(TransferError::new(
+                    TransferErrorKind::Unsupported,
+                    "the neno-server on the Host can't Drop folders; Update it",
+                ));
+            }
+            (
+                Vec::new(),
+                session_id.clone(),
+                folder.as_os_str().as_bytes().to_vec(),
+            )
+        }
+    })
 }

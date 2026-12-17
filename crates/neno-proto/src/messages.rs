@@ -155,6 +155,7 @@
 //! message PutFile {
 //!   string transfer_id = 1; bytes path = 2; string name = 3; uint64 size = 4;
 //!   IfExists if_exists = 5; string drop_session_id = 6; bool restart = 7;
+//!   bytes drop_folder = 8;
 //! }
 //! enum IfExists { IF_EXISTS_REFUSE = 0; IF_EXISTS_REPLACE = 1; IF_EXISTS_KEEP_BOTH = 2; }
 //! message PutReady { uint64 offset = 1; bytes path = 2; }
@@ -1295,6 +1296,14 @@ pub struct PutFile {
     /// beginning (the source changed).
     #[prost(bool, tag = "7")]
     pub restart: bool,
+    /// For a Drop: the folder inside the Session's Drops folder the file
+    /// goes into, relative (`shots/2024`), created private if missing; empty
+    /// for the Drops folder itself. A folder Dropped whole keeps its layout
+    /// this way. Only a transfer channel that announces
+    /// [`crate::capability::DROP_FOLDERS`] reads it: an older one would put
+    /// the file in the Drops folder itself.
+    #[prost(bytes = "vec", tag = "8")]
+    pub drop_folder: Vec<u8>,
 }
 
 /// What to do when a Transfer's destination already exists. Nothing is

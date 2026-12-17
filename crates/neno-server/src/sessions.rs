@@ -393,6 +393,8 @@ pub fn terminate(layout: &Layout, session: &SessionId) -> Result<(), RequestErro
             }
             Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
                 if delete_interrupted(&dir)? {
+                    // Its worker, which deletes them at the end, is gone.
+                    crate::drops::delete(layout, session).map_err(RequestError::Io)?;
                     return Ok(());
                 }
             }

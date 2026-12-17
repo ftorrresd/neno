@@ -5,6 +5,7 @@ mod bridge;
 mod connect;
 mod create;
 mod doctor;
+mod drops;
 mod export;
 mod identity;
 mod in_session;
