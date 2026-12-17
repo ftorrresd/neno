@@ -59,3 +59,24 @@ jobs:
           name: neno-server
           path: server
       - run: cargo xtask ci hosts --server-bin server/neno-server --distro ${{ matrix.distro }}
+
+  # The compatibility matrix (ADR 0009): this Client against the oldest and
+  # newest supported release tags, each built from its tag (so the tags must
+  # be fetched), and against this tree as an older Release.
+  compat:
+    needs: static-server
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [almalinux-8, almalinux-9, ubuntu-20.04, ubuntu-24.04, debian-11, centos-7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/toolchains
+      - uses: actions/download-artifact@v4
+        with:
+          name: neno-server
+          path: server
+      - run: cargo xtask ci compat --server-bin server/neno-server --distro ${{ matrix.distro }}
