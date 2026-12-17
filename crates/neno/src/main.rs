@@ -16,9 +16,12 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use neno::app::{Client, Connector};
-use neno_client_core::bridge::{BridgeOptions, ConnectOptions};
+use neno_client_core::bridge::BridgeOptions;
 use neno_client_core::config::{self, CheckContext, Config, ConfigError, Diagnostic, Host};
 use neno_client_core::install::{InstallOptions, ServerRelease};
+use neno_client_core::releases::{
+    ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER, UpdateAnswers,
+};
 use neno_client_core::ssh::SshConfig;
 
 #[derive(Parser)]
@@ -140,19 +143,22 @@ fn connect(name: &str) -> ExitCode {
         eprintln!("neno: HOME isn't set, so neno can't find ~/.ssh/config or known_hosts");
         return ExitCode::FAILURE;
     };
-    let release = match server_release() {
-        Ok(release) => release,
+    let client = match client_release() {
+        Ok(client) => client,
         Err(message) => {
             eprintln!("neno: {message}");
             return ExitCode::FAILURE;
         }
     };
-    let connector = Connector::Ssh(Box::new(ConnectOptions {
+    let connector = Connector::Ssh {
         ssh_config,
-        release,
-        install: InstallOptions::default(),
-        bridge: BridgeOptions::default(),
-    }));
+        options: Box::new(HostSessionsOptions {
+            client,
+            install: InstallOptions::default(),
+            bridge: BridgeOptions::default(),
+            answers: UpdateAnswers::default_path(),
+        }),
+    };
     match neno_platform::run(Client::new(connector, vec![host])) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -162,14 +168,21 @@ fn connect(name: &str) -> ExitCode {
     }
 }
 
-/// The `neno-server` Release this Client installs on Hosts: the one built
-/// into it. A development build without one (no `NENO_EMBED_SERVER` at
-/// build time) uses the static `neno-server` that `NENO_SERVER_BIN` names,
-/// with the Release ID it reports.
-fn server_release() -> Result<ServerRelease, String> {
-    if let Some(release) = ServerRelease::embedded() {
-        return Ok(release);
+/// This Client's Release: the `neno-server` built into it, which it
+/// installs on Hosts, and the oldest one it supports. A development build
+/// without one (no `NENO_EMBED_SERVER` at build time) uses the static
+/// `neno-server` that `NENO_SERVER_BIN` names, with the Release ID it
+/// reports.
+fn client_release() -> Result<ClientRelease, String> {
+    if let Some(client) = ClientRelease::current() {
+        return Ok(client);
     }
+    let server = dev_server_release()?;
+    ClientRelease::new(server, OLDEST_SUPPORTED_SERVER).map_err(|error| error.to_string())
+}
+
+/// The static `neno-server` that `NENO_SERVER_BIN` names.
+fn dev_server_release() -> Result<ServerRelease, String> {
     let Some(path) = std::env::var_os("NENO_SERVER_BIN").filter(|path| !path.is_empty()) else {
         return Err(
             "this neno was built without neno-server inside: build it with \

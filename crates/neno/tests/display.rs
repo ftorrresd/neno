@@ -38,6 +38,7 @@ use neno_client_core::bridge::{
 };
 use neno_client_core::config::Host as ConfigHost;
 use neno_client_core::install::{InstallOptions, ServerRelease};
+use neno_client_core::releases::{ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER};
 use neno_client_core::ssh::{LocalAccount, Prompter, SshConfig};
 use neno_platform::{App, Event, Platform, WindowId};
 use neno_render::{FontSettings, Fonts, GridSize, TerminalRenderer};
@@ -180,7 +181,17 @@ fn release_under_test() -> ServerRelease {
 
 /// The app in this process, driven step by step.
 fn in_process(lab: &Lab) {
-    let connector = Connector::Ssh(Box::new(lab.options("desk")));
+    let options = lab.options("desk");
+    let connector = Connector::Ssh {
+        ssh_config: options.ssh_config,
+        options: Box::new(HostSessionsOptions {
+            client: ClientRelease::new(options.release, OLDEST_SUPPORTED_SERVER)
+                .expect("the Release under test"),
+            install: options.install,
+            bridge: options.bridge,
+            answers: None,
+        }),
+    };
     let client = Client::new(connector, vec![ConfigHost::alias("lab")]).with_fonts(Fonts::embedded);
     let report = Arc::new(Mutex::new(Report::default()));
     let driver = Driver {

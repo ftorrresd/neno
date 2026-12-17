@@ -5,20 +5,29 @@
 use std::sync::{Arc, Mutex};
 
 use neno_client_core::bridge::{
-    self, AttachedSession, Bridge, BridgeOptions, ConnectError, ConnectOptions, Launcher,
+    AttachOptions, AttachedSession, Bridge, BridgeOptions, Launcher, NewSession, SessionSummary,
 };
 use neno_client_core::config::Host;
-use neno_client_core::ssh::{Prompter, SshError};
+use neno_client_core::releases::{HostSessions, HostSessionsOptions, UpdateDecision};
+use neno_client_core::ssh::{self, Prompter, SshConfig, SshError};
 
 /// Wakes the event loop from the client core's threads (the platform's
 /// `Waker` in the app; anything in tests).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// How the app reaches a Host's `neno-server` bridge.
+/// How the app reaches a Host's Sessions.
 pub enum Connector {
-    /// Over SSH: resolve the Host through ssh_config, log in, install the
-    /// Client's Release if needed, start its bridge. What `neno` does.
-    Ssh(Box<ConnectOptions>),
+    /// Over SSH: resolve the Host through ssh_config (read afresh each
+    /// time), log in, then open the Host's Releases
+    /// ([`HostSessions`]: installs the Client's Release unless an Update
+    /// must be asked about first, and attaches each Session through its own
+    /// Release's bridge). What `neno` does.
+    Ssh {
+        /// The user's ssh_config.
+        ssh_config: SshConfig,
+        /// The Client's Release, installing, bridges, Update answers.
+        options: Box<HostSessionsOptions>,
+    },
     /// Start bridges on this computer, without SSH or installing: for tests
     /// and development.
     Local {
@@ -29,32 +38,99 @@ pub enum Connector {
     },
 }
 
-/// A bridge the app reached, and what to tell the user about it.
+/// A Host's Sessions, once reached.
+pub(crate) enum HostLink {
+    /// Over SSH, each Session through its own Release.
+    Releases(Box<HostSessions>),
+    /// One local bridge.
+    Bridge(Bridge),
+}
+
+impl HostLink {
+    /// Starts a new Session (on the Release new Sessions use).
+    pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, String> {
+        match self {
+            HostLink::Releases(sessions) => sessions.create_session(new).await.map_err(message),
+            HostLink::Bridge(bridge) => bridge.create_session(new).await.map_err(message),
+        }
+    }
+
+    /// Attaches a Session.
+    pub async fn attach(
+        &self,
+        session_id: &str,
+        options: AttachOptions,
+    ) -> Result<AttachedSession, String> {
+        match self {
+            HostLink::Releases(sessions) => {
+                sessions.attach(session_id, options).await.map_err(message)
+            }
+            HostLink::Bridge(bridge) => bridge.attach(session_id, options).await.map_err(message),
+        }
+    }
+
+    /// Closes the control channels; attached Sessions keep theirs.
+    pub async fn close(self) {
+        match self {
+            HostLink::Releases(sessions) => (*sessions).close().await,
+            HostLink::Bridge(bridge) => bridge.close().await,
+        }
+    }
+}
+
+fn message(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// A Host the app reached, and what to tell the user about it.
 pub(crate) struct Reached {
-    pub bridge: Bridge,
-    /// ssh_config directives that neno doesn't honour.
+    pub link: HostLink,
+    /// Things to tell the user: ssh_config directives that neno doesn't
+    /// honour, an Update to ask about.
     pub warnings: Vec<String>,
 }
 
 impl Connector {
-    /// Reaches `host`'s bridge. The error is a message for the user.
+    /// Reaches `host`. The error is a message for the user.
     pub(crate) async fn connect(&self, host: &Host) -> Result<Reached, String> {
         match self {
-            Connector::Ssh(options) => {
-                let connected = bridge::connect(host, Arc::new(NoDialogs), options)
+            Connector::Ssh {
+                ssh_config,
+                options,
+            } => {
+                let resolved = host.resolve(ssh_config).map_err(message)?;
+                let connection = ssh::connect(&resolved.target, Arc::new(NoDialogs))
                     .await
-                    .map_err(|error| describe_connect_error(host, &error))?;
+                    .map_err(|error| describe_ssh_error(host, &error))?;
+                let sessions =
+                    HostSessions::open(Arc::new(connection), &host.name, (**options).clone())
+                        .await
+                        .map_err(message)?;
+                let mut warnings: Vec<String> =
+                    resolved.warnings.iter().map(ToString::to_string).collect();
+                // The Update prompt comes with ticket 30; until then new
+                // Sessions run on the Release already there.
+                if let UpdateDecision::Ask {
+                    installed,
+                    update_to,
+                } = sessions.decision()
+                {
+                    warnings.push(format!(
+                        "neno-server {installed} runs there; Updating it to {update_to} \
+                         comes with a later version of neno's window"
+                    ));
+                }
                 Ok(Reached {
-                    bridge: connected.bridge,
-                    warnings: connected.warnings.iter().map(ToString::to_string).collect(),
+                    link: HostLink::Releases(Box::new(sessions)),
+                    warnings,
                 })
             }
             Connector::Local { launcher, options } => {
                 let bridge = Bridge::start(launcher.clone(), options.clone())
                     .await
-                    .map_err(|error| error.to_string())?;
+                    .map_err(message)?;
                 Ok(Reached {
-                    bridge,
+                    link: HostLink::Bridge(bridge),
                     warnings: Vec::new(),
                 })
             }
@@ -69,9 +145,9 @@ struct NoDialogs;
 
 impl Prompter for NoDialogs {}
 
-fn describe_connect_error(host: &Host, error: &ConnectError) -> String {
+fn describe_ssh_error(host: &Host, error: &SshError) -> String {
     match error {
-        ConnectError::Ssh(SshError::HostKeyNotTrusted(_)) => format!(
+        SshError::HostKeyNotTrusted(_) => format!(
             "{error}. neno can't ask you to accept a new host key yet: connect once with \
              `ssh {}` and accept it there, then try again",
             host.name

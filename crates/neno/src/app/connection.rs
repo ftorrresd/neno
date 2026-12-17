@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use neno_client_core::bridge::{AttachOptions, Bridge, BridgeError, NewSession};
+use neno_client_core::bridge::{AttachOptions, NewSession};
 use neno_client_core::config::Host;
 use neno_platform::Event;
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, Fonts, GridSize};
 use neno_vt::{DefaultColors, KeyEncoder};
 
-use super::core::{Core, CoreHandle, Inbox, Message};
+use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
 use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
@@ -37,7 +37,7 @@ pub enum Next {
 /// How far the window got in reaching its Host.
 enum Link {
     Connecting,
-    Connected(Arc<Bridge>),
+    Connected(Arc<HostLink>),
     Failed,
 }
 
@@ -172,7 +172,7 @@ impl Connection {
                     for warning in &reached.warnings {
                         eprintln!("neno: {}: {warning}", self.host.name);
                     }
-                    self.link = Link::Connected(Arc::new(reached.bridge));
+                    self.link = Link::Connected(Arc::new(reached.link));
                     self.open_tab(surface);
                 }
                 Message::Connected(Err(error)) => {
@@ -212,8 +212,8 @@ impl Connection {
     /// the Host. The work finishes on the client core.
     pub fn close(mut self) -> Closing {
         let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
-        let bridge = match std::mem::replace(&mut self.link, Link::Failed) {
-            Link::Connected(bridge) => Some(bridge),
+        let link = match std::mem::replace(&mut self.link, Link::Failed) {
+            Link::Connected(link) => Some(link),
             _ => None,
         };
         let done = Arc::new(AtomicBool::new(false));
@@ -231,8 +231,8 @@ impl Connection {
             for detach in detaches {
                 let _ = detach.await;
             }
-            if let Some(bridge) = bridge.and_then(|bridge| Arc::try_unwrap(bridge).ok()) {
-                bridge.close().await;
+            if let Some(link) = link.and_then(|link| Arc::try_unwrap(link).ok()) {
+                link.close().await;
             }
             finished.store(true, Ordering::Release);
             wake();
@@ -263,10 +263,10 @@ impl Connection {
 
     /// Opens a Tab on a new Session.
     fn open_tab(&mut self, surface: &mut dyn Surface) {
-        let Link::Connected(bridge) = &self.link else {
+        let Link::Connected(link) = &self.link else {
             return;
         };
-        let bridge = bridge.clone();
+        let link = link.clone();
         let id = self.next_tab;
         self.next_tab += 1;
         self.tabs.push(Tab::new(id));
@@ -290,12 +290,11 @@ impl Connection {
                     rows: grid.rows,
                     name: None,
                 };
-                let created = bridge.create_session(&new).await?;
-                bridge.attach(&created.session_id, options).await
+                let created = link.create_session(&new).await?;
+                link.attach(&created.session_id, options).await
             }
             .await
-            .map(Box::new)
-            .map_err(|error: BridgeError| error.to_string());
+            .map(Box::new);
             inbox.post(Message::Attached { tab: id, result });
         });
     }
