@@ -2,10 +2,14 @@
 //! newer Client offers to Update an older `neno-server`, Sessions keep the
 //! Release that started them and are served by its bridge, an older Client
 //! keeps using its own Release, a Host below the Client's floor must be
-//! Updated, and Releases no Session uses are deleted.
+//! Updated, and Releases no Session uses are deleted. Sessions come onto
+//! the newer Release by a Move or, Interrupted, by Recovery, with the older
+//! Release's binary exporting their screens; Clients sync with a Session
+//! of a Release with another snapshot format through plain terminal output.
 //!
 //! Two Releases built from the current tree with different identities:
-//! `NENO_OLDER_SERVER_BIN` (older) and `NENO_SERVER_BIN` (newer). Gated:
+//! `NENO_OLDER_SERVER_BIN` (older, claiming another libghostty-vt snapshot
+//! format) and `NENO_SERVER_BIN` (newer). Gated:
 //! runs only with `NENO_CONTAINER_TESTS=1`; `cargo xtask ci hosts` builds
 //! both and sets all three. Each test's name ends with the distro it runs
 //! on (see AGENTS.md). Needs `ssh-keygen`.
@@ -17,18 +21,18 @@ use std::time::Duration;
 
 use neno_client_core::bridge::{
     AttachOptions, AttachedSession, BridgeError, BridgeOptions, ClientIdentity, NewSession,
-    SessionSummary,
+    SessionEvent, SessionState, SessionSummary,
 };
 use neno_client_core::config::Host as ConfigHost;
 use neno_client_core::install::{InstallOptions, InstallOutcome, ServerRelease};
 use neno_client_core::releases::{
-    Availability, ClientRelease, HostSessions, HostSessionsOptions, OLDEST_SUPPORTED_SERVER,
-    ReleaseError, UpdateDecision,
+    Availability, ClientRelease, HostSessions, HostSessionsOptions, MoveOffer,
+    OLDEST_SUPPORTED_SERVER, ReleaseError, UpdateDecision,
 };
 use neno_client_core::ssh::{
     BoxFuture, HostKeyDecision, LocalAccount, NewHostKey, Prompter, SshConfig,
 };
-use neno_proto::ErrorCode;
+use neno_proto::{ErrorCode, SyncMethod};
 use neno_test_hosts::{Distro, Host, TEST_USER};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -178,6 +182,29 @@ impl Fixture {
         ids
     }
 
+    /// Kills the Session's worker with SIGKILL, as a crash would: the
+    /// Session is Interrupted.
+    fn kill_worker(&self, session_id: &str) {
+        // `[w]orker` keeps the loop's own processes from matching.
+        self.sh(
+            "root",
+            &format!(
+                "for p in /proc/[0-9]*; do \
+                 if tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '[w]orker --session {session_id}'; \
+                 then kill -KILL ${{p#/proc/}}; fi; done"
+            ),
+        );
+    }
+
+    /// Whether a process runs on the Host (a zombie doesn't).
+    fn alive(&self, pid: u32) -> bool {
+        let state = self.sh(
+            "root",
+            &format!("cut -d' ' -f3 /proc/{pid}/stat 2>/dev/null || true"),
+        );
+        !matches!(state.trim(), "" | "Z" | "X")
+    }
+
     /// The command lines of the Host's `bridge` processes.
     fn bridges_on_host(&self) -> Vec<String> {
         self.sh(
@@ -248,6 +275,97 @@ async fn release_and_shell(session: &mut AttachedSession, marker: &str) -> Strin
         .expect("the answer")
         .trim()
         .to_owned()
+}
+
+/// The number a command printed after `marker=`.
+async fn number(session: &mut AttachedSession, marker: &str, command: &str) -> u32 {
+    run(session, command, &format!("{marker}=")).await;
+    let pattern = format!("{marker}=");
+    let parsed = |session: &AttachedSession| {
+        screen(session)
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(&pattern))
+            .and_then(|rest| rest.trim().parse::<u32>().ok())
+    };
+    let found = tokio::time::timeout(TIMEOUT, async {
+        while parsed(session).is_none() {
+            if session.next_event().await.is_none() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "no number after {marker}=");
+    parsed(session).unwrap()
+}
+
+/// Applies events until one matches, and returns it.
+async fn wait_for_event(
+    session: &mut AttachedSession,
+    what: &str,
+    matches: impl Fn(&SessionEvent) -> bool,
+) -> SessionEvent {
+    let found = tokio::time::timeout(TIMEOUT, async {
+        while let Some(event) = session.next_event().await {
+            if matches(&event) {
+                return Some(event);
+            }
+        }
+        None
+    })
+    .await;
+    match found {
+        Ok(Some(event)) => event,
+        _ => panic!("no {what}"),
+    }
+}
+
+/// Whether the worker's terminal and the replica agree, by digest.
+async fn digest_agrees(session: &mut AttachedSession) -> Option<bool> {
+    session.request_digest().unwrap();
+    match wait_for_event(session, "a digest", |e| {
+        matches!(e, SessionEvent::Digest { .. })
+    })
+    .await
+    {
+        SessionEvent::Digest { agrees, .. } => agrees,
+        _ => unreachable!(),
+    }
+}
+
+/// Waits until the Host lists the Session as Interrupted.
+async fn until_interrupted(sessions: &HostSessions, session_id: &str) {
+    let interrupted = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let listed = sessions.list_sessions().await.unwrap();
+            if find(&listed, session_id).state == SessionState::Interrupted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(interrupted.is_ok(), "{session_id} never became Interrupted");
+}
+
+/// A Session of `older`'s Release whose saved screen holds `first-42` only
+/// in a snapshot in that Release's snapshot format (it was Recovered on
+/// that Release once) and `second-44` in the journal after it. Detached.
+async fn older_session_with_a_snapshot(fixture: &Fixture, older: &HostSessions) -> String {
+    let created = older.create_session(&NewSession::default()).await.unwrap();
+    let id = created.session_id;
+    let mut session = older.attach(&id, sized()).await.unwrap();
+    run(&mut session, "echo first-$((6*7))", "first-42").await;
+    session.detach(TIMEOUT).await.unwrap();
+    fixture.kill_worker(&id);
+    until_interrupted(older, &id).await;
+    // Recovering writes a snapshot of the screen at once.
+    let mut session = older.attach(&id, sized()).await.unwrap();
+    run(&mut session, "echo second-$((4*11))", "second-44").await;
+    assert!(screen(&session).contains("first-42"));
+    session.detach(TIMEOUT).await.unwrap();
+    id
 }
 
 fn sized() -> AttachOptions {
@@ -535,5 +653,286 @@ fn a_host_below_the_floor_must_be_updated_on_almalinux_9() {
             }
             other => panic!("expected NoSuchSession, got {other:?}"),
         }
+    });
+}
+
+/// A Session of the older Release is Moved onto the newer one once the
+/// user confirms: its programs end, the older Release's binary exports its
+/// screen (whose snapshot the newer can't read) for the newer one, and the
+/// older Release is deleted once nothing uses it.
+fn moves_a_session_onto_the_newer_release(distro: Distro) {
+    let Some(fixture) = Fixture::start(distro) else {
+        return;
+    };
+    let old = fixture.older.release_id().to_owned();
+    let new = fixture.newer.release_id().to_owned();
+    runtime().block_on(async {
+        let older = fixture.open(fixture.older_client()).await;
+        let id = older_session_with_a_snapshot(&fixture, &older).await;
+        let mut session = older.attach(&id, sized()).await.unwrap();
+        let shell = number(&mut session, "shell", "echo shell=$$").await;
+        // A program that ignores the hang-up.
+        let sleeper = number(
+            &mut session,
+            "sleeper",
+            "nohup sleep 1000 >/dev/null 2>&1 & echo sleeper=$!",
+        )
+        .await;
+        session.detach(TIMEOUT).await.unwrap();
+        older.close().await;
+
+        let newer = fixture.open(fixture.newer_client()).await;
+        newer.update().await.unwrap();
+        let listed = newer.list_sessions().await.unwrap();
+        let offer = newer
+            .move_offer(find(&listed, &id))
+            .expect("a Move is offered");
+        assert_eq!(
+            offer,
+            MoveOffer {
+                session_id: id.clone(),
+                from: old.clone(),
+                to: new.clone(),
+            }
+        );
+        assert_eq!(offer.action(), format!("Move to neno-server {new}"));
+        assert!(
+            offer.warning().contains("ends the programs running in it"),
+            "{}",
+            offer.warning()
+        );
+        // A Session on the newest Release has nowhere to go.
+        let fresh = newer.create_session(&NewSession::default()).await.unwrap();
+        assert_eq!(newer.move_offer(&fresh), None);
+        // Nothing happens until the user confirms.
+        assert!(fixture.alive(shell) && fixture.alive(sleeper));
+
+        let moved = newer.move_session(offer.confirm()).await.expect("Move");
+
+        assert_eq!(moved.session_id, id);
+        assert_eq!(moved.release_id, new);
+        assert_eq!(moved.state, SessionState::Running);
+        assert!(!fixture.alive(shell), "the old shell still runs");
+        assert!(!fixture.alive(sleeper), "a program in it still runs");
+        assert_eq!(fixture.releases_on_host(), [new.as_str()]);
+        let listed = newer.list_sessions().await.unwrap();
+        assert_eq!(find(&listed, &id).release_id, new);
+        assert_eq!(newer.move_offer(find(&listed, &id)), None);
+
+        let mut session = newer.attach(&id, sized()).await.unwrap();
+        run(&mut session, "echo after-$((5*5))", "after-25").await;
+        let text = screen(&session);
+        for expected in [
+            "first-42",
+            "second-44",
+            &format!("This Session was moved to neno-server {new}; its programs stopped."),
+        ] {
+            assert!(text.contains(expected), "no {expected:?} in:\n{text}");
+        }
+        let shell = release_and_shell(&mut session, "moved").await;
+        assert!(shell.starts_with(&format!("{new}/")), "{shell}");
+        session.detach(TIMEOUT).await.unwrap();
+        newer.terminate_session(&id).await.unwrap();
+        newer.terminate_session(&fresh.session_id).await.unwrap();
+    });
+}
+
+#[test]
+fn moves_a_session_onto_the_newer_release_on_almalinux_8() {
+    moves_a_session_onto_the_newer_release(Distro::AlmaLinux8);
+}
+
+#[test]
+fn moves_a_session_onto_the_newer_release_on_almalinux_9() {
+    moves_a_session_onto_the_newer_release(Distro::AlmaLinux9);
+}
+
+#[test]
+fn moves_a_session_onto_the_newer_release_on_ubuntu_20_04() {
+    moves_a_session_onto_the_newer_release(Distro::Ubuntu2004);
+}
+
+#[test]
+fn moves_a_session_onto_the_newer_release_on_ubuntu_24_04() {
+    moves_a_session_onto_the_newer_release(Distro::Ubuntu2404);
+}
+
+#[test]
+fn moves_a_session_onto_the_newer_release_on_debian_11() {
+    moves_a_session_onto_the_newer_release(Distro::Debian11);
+}
+
+#[test]
+fn moves_a_session_onto_the_newer_release_on_centos_7() {
+    moves_a_session_onto_the_newer_release(Distro::CentOS7);
+}
+
+/// An Interrupted Session of the older Release is Recovered onto the newer
+/// one when attached, with the screen the older Release's binary exports,
+/// and the older Release goes once nothing uses it.
+fn recovers_interrupted_sessions_onto_the_newest_release(distro: Distro) {
+    let Some(fixture) = Fixture::start(distro) else {
+        return;
+    };
+    let old = fixture.older.release_id().to_owned();
+    let new = fixture.newer.release_id().to_owned();
+    runtime().block_on(async {
+        let older = fixture.open(fixture.older_client()).await;
+        let id = older_session_with_a_snapshot(&fixture, &older).await;
+        fixture.kill_worker(&id);
+        until_interrupted(&older, &id).await;
+        older.close().await;
+
+        let newer = fixture.open(fixture.newer_client()).await;
+        newer.update().await.unwrap();
+        let listed = newer.list_sessions().await.unwrap();
+        let interrupted = find(&listed, &id);
+        assert_eq!(interrupted.release_id, old);
+        assert_eq!(interrupted.state, SessionState::Interrupted);
+        // Nothing runs in it to end: attaching Recovers it onto the newest
+        // Release anyway.
+        assert_eq!(newer.move_offer(interrupted), None);
+
+        let mut session = newer.attach(&id, sized()).await.unwrap();
+        run(&mut session, "echo after-$((5*5))", "after-25").await;
+        let text = screen(&session);
+        for expected in [
+            "first-42",
+            "second-44",
+            &format!("It now runs on neno-server {new}, not {old}."),
+        ] {
+            assert!(text.contains(expected), "no {expected:?} in:\n{text}");
+        }
+        let shell = release_and_shell(&mut session, "recovered").await;
+        assert!(shell.starts_with(&format!("{new}/")), "{shell}");
+        let listed = newer.list_sessions().await.unwrap();
+        assert_eq!(find(&listed, &id).release_id, new);
+        assert_eq!(fixture.releases_on_host(), [new.as_str()]);
+        session.detach(TIMEOUT).await.unwrap();
+        newer.terminate_session(&id).await.unwrap();
+    });
+}
+
+#[test]
+fn recovers_interrupted_sessions_onto_the_newest_release_on_almalinux_8() {
+    recovers_interrupted_sessions_onto_the_newest_release(Distro::AlmaLinux8);
+}
+
+#[test]
+fn recovers_interrupted_sessions_onto_the_newest_release_on_almalinux_9() {
+    recovers_interrupted_sessions_onto_the_newest_release(Distro::AlmaLinux9);
+}
+
+#[test]
+fn recovers_interrupted_sessions_onto_the_newest_release_on_ubuntu_20_04() {
+    recovers_interrupted_sessions_onto_the_newest_release(Distro::Ubuntu2004);
+}
+
+#[test]
+fn recovers_interrupted_sessions_onto_the_newest_release_on_ubuntu_24_04() {
+    recovers_interrupted_sessions_onto_the_newest_release(Distro::Ubuntu2404);
+}
+
+#[test]
+fn recovers_interrupted_sessions_onto_the_newest_release_on_debian_11() {
+    recovers_interrupted_sessions_onto_the_newest_release(Distro::Debian11);
+}
+
+#[test]
+fn recovers_interrupted_sessions_onto_the_newest_release_on_centos_7() {
+    recovers_interrupted_sessions_onto_the_newest_release(Distro::CentOS7);
+}
+
+/// When the Release that saved a Session's screen is gone, the newer one
+/// Recovers what it can read itself: the output saved after the snapshot
+/// it can't read, with a warning.
+#[test]
+fn recovers_what_it_can_read_when_the_older_release_is_gone_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux9) else {
+        return;
+    };
+    let old = fixture.older.release_id().to_owned();
+    let new = fixture.newer.release_id().to_owned();
+    runtime().block_on(async {
+        let older = fixture.open(fixture.older_client()).await;
+        let id = older_session_with_a_snapshot(&fixture, &older).await;
+        fixture.kill_worker(&id);
+        until_interrupted(&older, &id).await;
+        older.close().await;
+        fixture.sh(
+            TEST_USER,
+            &format!("rm -rf ~/.local/share/neno/releases/{old}"),
+        );
+
+        let newer = fixture.open(fixture.newer_client()).await;
+        assert_eq!(newer.decision(), UpdateDecision::UpToDate);
+        let mut session = newer.attach(&id, sized()).await.unwrap();
+        run(&mut session, "echo after-$((5*5))", "after-25").await;
+        let text = screen(&session);
+        assert!(text.contains("second-44"), "{text}");
+        assert!(!text.contains("first-42"), "{text}");
+        let warning = format!("Warning: neno-server {old} is gone; part of the screen is lost.");
+        assert!(text.contains(&warning), "no {warning:?} in:\n{text}");
+        let shell = release_and_shell(&mut session, "recovered").await;
+        assert!(shell.starts_with(&format!("{new}/")), "{shell}");
+        session.detach(TIMEOUT).await.unwrap();
+        newer.terminate_session(&id).await.unwrap();
+    });
+}
+
+/// A Client attaching a Session of a Release with another snapshot format
+/// catches up through plain terminal output, and the live output after
+/// that is exact: the worker's terminal and the Client's replica agree.
+#[test]
+fn syncs_through_plain_terminal_output_across_snapshot_formats_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux9) else {
+        return;
+    };
+    runtime().block_on(async {
+        let older = fixture.open(fixture.older_client()).await;
+        let created = older.create_session(&NewSession::default()).await.unwrap();
+        let id = created.session_id;
+        let mut session = older.attach(&id, sized()).await.unwrap();
+        run(
+            &mut session,
+            "printf '\\033[1;31m%s\\033[0m\\n' $(seq -f 'line-%g' 1 300)",
+            "line-300",
+        )
+        .await;
+        session.detach(TIMEOUT).await.unwrap();
+        older.close().await;
+
+        // The newer Client, not Updating: the Session stays on its Release.
+        let newer = fixture.open(fixture.newer_client()).await;
+        let mut session = newer.attach(&id, sized()).await.unwrap();
+        let caught_up = wait_for_event(&mut session, "the catch-up", |e| {
+            matches!(e, SessionEvent::CaughtUp { .. })
+        })
+        .await;
+        assert_eq!(
+            caught_up,
+            SessionEvent::CaughtUp {
+                method: SyncMethod::PlainOutput
+            }
+        );
+        let text = screen(&session);
+        assert!(
+            text.contains("line-1\n") && text.contains("line-300"),
+            "{text}"
+        );
+        assert_eq!(digest_agrees(&mut session).await, Some(true));
+
+        // Live output after that point is exact.
+        run(
+            &mut session,
+            "printf '\\033[42m%s\\033[K\\033[0m\\n\\033[4;11H%s\\n' live moved-$((2*3))",
+            "moved-6",
+        )
+        .await;
+        session.resize(100, 30).unwrap();
+        run(&mut session, "seq -f 'wide-%g' 1 50", "wide-50").await;
+        assert_eq!(digest_agrees(&mut session).await, Some(true));
+        session.detach(TIMEOUT).await.unwrap();
+        newer.terminate_session(&id).await.unwrap();
     });
 }
