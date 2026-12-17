@@ -15,3 +15,7 @@
 - [ ] Theme colours become the replica terminals' default colours, and colours set by programs still show on top.
 - [ ] A bold-brightening setting, off by default, makes bold text in colours 0–7 use colours 8–15.
 - [ ] Golden images: Tokyo Night, Catppuccin Latte, and bold brightening on and off.
+
+## Comments
+
+- G02 (branch `ticket/G02`) built the display-free core in `crates/neno-theme`: the Theme model (all 256 colours with xterm defaults, cursor, optional cursor-text, selection, light/dark from Ghostty's brightness rule unless stated), and 39 bundled Themes generated at build time by `build.rs` from upstream files vendored at pinned commits (SHA-256 checked), Tokyo Night the default; every Theme's source, commit and licence are in `licenses/themes/` and `licenses/README.md`, and `cargo test -p neno-theme` fails on a missing record. Tokyo Night Moon and Day are not bundled: they exist only in the Apache-2.0 neovim port, so the MIT VS Code original's Night, Storm and Light are. Still for this ticket: the `theme` setting, replica default colours, repaint, bold brightening, golden images. API: the shared notes `themes-core.md` and `cargo doc -p neno-theme`.
