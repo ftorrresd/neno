@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+# Inflates the licence notices built in by `cargo xtask package`.
+miniz_oxide = "0.9"
 neno-client-core = { path = "../neno-client-core" }
 # Commands and the keys bound to them.
 neno-commands = { path = "../neno-commands" }
@@ -27,9 +29,15 @@ neno-render = { path = "../neno-render" }
 neno-theme = { path = "../neno-theme" }
 neno-vt = { path = "../neno-vt" }
 serde_json = "1"
+# `neno embedded-server` hashes the inflated neno-server.
+sha2 = "0.11"
 # The client core's runtime: SSH, bridges and Sessions run on its threads
 # while the event loop owns the windows.
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+# The licence notices are built in compressed (NENO_LICENSES).
+miniz_oxide = "0.9"
 
 [dev-dependencies]
 neno-test-hosts = { path = "../neno-test-hosts" }

@@ -495,7 +495,9 @@ impl SessionState {
                 | Body::Diagnose(_)
                 | Body::Diagnosis(_)
                 | Body::MoveSession(_)
-                | Body::SessionMoved(_),
+                | Body::SessionMoved(_)
+                | Body::OpenRecipeSession(_)
+                | Body::RecipeSessionOpened(_),
             ) => Err(unexpected(
                 request_id,
                 "a worker serves one Session; ask a bridge about Sessions",
@@ -593,6 +595,8 @@ impl SessionState {
         self.clients
             .sync(id, std::iter::once(reply).chain(catch_up.frames).collect());
         self.deliver_alerts(id);
+        self.record.attached_at = Some(crate::record::now());
+        self.save_record();
         if control_token != 0 {
             self.clients.tell_control(Some(id));
         }

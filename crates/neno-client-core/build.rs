@@ -1,9 +1,11 @@
 //! Embeds a `neno-server` Release when `NENO_EMBED_SERVER` names one.
 //!
-//! `NENO_EMBED_SERVER` is the path of a static `neno-server`; its SHA-256 is
-//! taken here, so `ServerRelease::embedded()` can make the Host prove it
-//! received exactly these bytes. Its Release ID is the Client's own:
-//! `NENO_RELEASE_ID`, or `<version>-dev` (the rule `neno-server`'s build uses).
+//! `NENO_EMBED_SERVER` is the path of a static `neno-server`; its SHA-256 and
+//! size are taken here, so `ServerRelease::embedded()` can make the Host prove
+//! it received exactly these bytes, and it is embedded zlib-compressed (spec:
+//! the Client embeds the compressed `neno-server`). Its Release ID is the
+//! Client's own: `NENO_RELEASE_ID`, or `<version>-dev` (the rule
+//! `neno-server`'s build uses).
 
 use std::env;
 use std::fs;
@@ -37,7 +39,17 @@ fn main() {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&binary, 9);
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("neno-server.zlib");
+    fs::write(&out, compressed).unwrap_or_else(|error| panic!("{}: {error}", out.display()));
     println!("cargo::rustc-cfg=neno_embedded_server");
-    println!("cargo::rustc-env=NENO_EMBEDDED_SERVER={}", path.display());
+    println!(
+        "cargo::rustc-env=NENO_EMBEDDED_SERVER_ZLIB={}",
+        out.display()
+    );
+    println!(
+        "cargo::rustc-env=NENO_EMBEDDED_SERVER_SIZE={}",
+        binary.len()
+    );
     println!("cargo::rustc-env=NENO_EMBEDDED_SERVER_SHA256={sha256}");
 }

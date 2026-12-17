@@ -18,4 +18,4 @@
 - The CI job `perf` (`cargo xtask ci perf`) was run locally only (WSL2, shared machine at load ~7); never on GitHub's runner, so no result from the reference machine is recorded yet.
 - `attach` is measured over a podman link on 127.0.0.1, not a real LAN; a LAN adds its round trips.
 - `input-to-pty` is measured as the keystroke → echo round trip through a local bridge (an upper bound of the input's way in), not with a timestamp taken at the PTY.
-- Binary sizes are of the workspace's release profile stripped with `strip --strip-all`; when M39's packaging defines the shipped build (compressed embedded server, its own profile), `ci perf` should build the Client that way.
+- Binary sizes are of `cargo build --release` builds on the machine running the job (the Client embedding the stripped server through `NENO_EMBED_SERVER`, compressed as M39's build.rs does), stripped with `strip --strip-all`, not of the artifacts `cargo xtask package` builds in the AlmaLinux 9 builder image; both use the same release profile and embedding.
