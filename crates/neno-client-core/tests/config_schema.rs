@@ -121,6 +121,35 @@ fn the_schema_describes_recipes_and_their_tabs() {
 }
 
 #[test]
+fn the_schema_describes_the_font() {
+    let schema = config::schema();
+
+    let font = &schema["$defs"]["Font"];
+    assert_eq!(schema["properties"]["font"]["$ref"], "#/$defs/Font");
+    assert!(
+        schema["properties"]["font"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("JetBrainsMono Nerd Font Mono")
+    );
+    assert_eq!(font["additionalProperties"], false);
+    assert_eq!(
+        font["properties"]["size"],
+        json!({
+            "description": font["properties"]["size"]["description"],
+            "type": "number",
+            "minimum": 4.0,
+            "maximum": 144.0,
+        })
+    );
+    let family = font["properties"]["family"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(family.contains("neno config fonts"), "{family}");
+    assert!(family.contains("fontconfig library"), "{family}");
+}
+
+#[test]
 fn the_schema_and_the_parser_agree() {
     let samples = [
         "",
@@ -165,6 +194,21 @@ fn the_schema_and_the_parser_agree() {
         "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\nhost = \"\"\n",
         "[hosts.dev]\n[recipes.api]\nhost = \"\"\n[[recipes.api.tabs]]\nname = \"a\"\nhost = \"dev\"\n",
         "recipes = 5\n",
+        // The terminal font.
+        "[font]\n",
+        "[font]\nfamily = \"DejaVu Sans Mono\"\nsize = 10.5\n",
+        "[font]\nsize = 4\n",
+        "[font]\nsize = 144\n",
+        "[font]\nsize = 3.9\n",
+        "[font]\nsize = 145\n",
+        "[font]\nsize = 0\n",
+        "[font]\nsize = \"12\"\n",
+        "[font]\nfamily = \"\"\n",
+        "[font]\nfamily = \" Fira Code\"\n",
+        "[font]\nfamily = \"Fira\\u0007Code\"\n",
+        "[font]\nfamily = 12\n",
+        "[font]\nweight = \"bold\"\n",
+        "font = \"DejaVu Sans Mono\"\n",
     ];
     for sample in samples {
         assert_eq!(

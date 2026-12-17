@@ -108,7 +108,8 @@ fn passwd_entry(uid: u32) -> Option<Passwd> {
 /// controlling terminal, then replaces itself with `<shell> ARGS` as a login
 /// shell (`argv[0]` = `-<name>`), keeping the environment it was given.
 /// If that fails it starts a plain `/bin/sh` login shell, without the
-/// arguments and without `ENV`, which only made sense to `<shell>`.
+/// arguments and without `ENV` or `ZDOTDIR`, which only made sense to
+/// `<shell>`.
 ///
 /// This step exists because only the child can make itself a session leader
 /// and take a controlling terminal, and std's `pre_exec` hook is `unsafe`.
@@ -127,7 +128,10 @@ pub fn exec_login_shell(shell: &Path, args: &[OsString]) -> ExitCode {
         "neno: cannot start {}: {error}; starting /bin/sh instead",
         shell.display()
     );
-    let error = login_command(Path::new("/bin/sh")).env_remove("ENV").exec();
+    let error = login_command(Path::new("/bin/sh"))
+        .env_remove("ENV")
+        .env_remove("ZDOTDIR")
+        .exec();
     eprintln!("neno: cannot start /bin/sh: {error}");
     ExitCode::from(127)
 }

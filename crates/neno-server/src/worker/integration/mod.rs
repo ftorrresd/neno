@@ -2,19 +2,32 @@
 //! it reads the user's own start-up files and then reports to the worker at
 //! each prompt, without any of the user's files being edited.
 //!
-//! Only bash has an integration so far. Its files live in the Session's
-//! state directory (0700), under `shell/`:
+//! bash and zsh have an integration; any other shell starts plainly. Their
+//! files live in the Session's state directory (0700), under `shell/`:
 //!
-//! - `neno.bash`: the script bash reads through `ENV`: a generated header
-//!   that names the files below, then [`BASH_SCRIPT`].
 //! - `reports`: a FIFO, the private channel from the shell to the worker.
 //!   The worker holds it open for reading and writing, so it never sees an
 //!   end of file and a writer never blocks on opening it.
-//! - `bash_history`: the Session's own history, in bash's format. The shell
+//! - bash: `neno.bash`, the script bash reads through `ENV`: a generated
+//!   header that names the files here, then [`BASH_SCRIPT`]. And
+//!   `bash_history`, the Session's own history, in bash's format. The shell
 //!   appends each prompt's new commands (`history -a`) before it reports;
 //!   on the report the worker appends the same bytes to the user's history
-//!   file. It is deleted with the rest of the Session's state when the
-//!   Session Ends.
+//!   file.
+//! - zsh: `zsh/.zshenv`, the first file zsh reads from `ZDOTDIR`: a
+//!   generated header, then [`ZSH_SCRIPT`], which gives `ZDOTDIR` back to
+//!   the user's files. `entries`, a second FIFO, through which zsh's own
+//!   history writer (`fc -AI`) hands over the commands entered since the
+//!   last prompt, in zsh's format, when the user's zsh writes its history
+//!   file only on exit or not at all. And `zsh_history`, the Session's own
+//!   history: the worker appends those commands to it (and, if zsh would
+//!   have saved them on exit, to the user's history file), or, when zsh
+//!   writes the user's history file itself at each command, the bytes zsh
+//!   wrote for this shell's command (`histsource` and its neighbours
+//!   below). A fresh shell in the Session (Recovery) reads it back.
+//!
+//! The Session's history files are deleted with the rest of its state when
+//! the Session Ends.
 //!
 //! # Prompt reports
 //!
@@ -24,12 +37,20 @@
 //! NUL (an empty field). Values are bytes and may hold anything but NUL,
 //! which no path or shell variable can. Keys:
 //!
-//! - `shell`: which integration reports (`bash`).
+//! - `shell`: which integration reports (`bash` or `zsh`).
 //! - `pid`: the shell's PID (`$$`); reports from any other PID are ignored.
 //! - `status`: the exit status the prompt sees (`$?`).
 //! - `cwd`: the working directory as the shell names it (`$PWD`), with any
 //!   symbolic links the user went through.
-//! - `histfile`: the shell's history file (`$HISTFILE`), empty if unset.
+//! - `histfile`: the user's history file, to which the worker appends the
+//!   commands the shell handed over for the Session's history; empty if
+//!   none. bash: `$HISTFILE`. zsh: `$HISTFILE` only while zsh writes it
+//!   just on exit (and would write these commands then).
+//! - zsh only, when zsh wrote the command to the user's history file
+//!   itself: `histsource` (that file), `histinode` (its inode),
+//!   `histfrom` and `histto` (the bytes it covered, while zsh wrote only
+//!   this shell's command), and `histlast` (`1`: take only the last
+//!   command in those bytes, which may hold other shells' commands too).
 //!
 //! Readers ignore keys they don't know, so later Releases and other shells
 //! may add some. One record is one prompt: the worker counts them, which is
@@ -54,6 +75,9 @@ use crate::record::write_atomically;
 /// The bash script, after its generated header.
 const BASH_SCRIPT: &str = include_str!("neno.bash");
 
+/// The zsh script, after its generated header.
+const ZSH_SCRIPT: &str = include_str!("neno.zsh");
+
 /// The directory, inside the Session's state directory, that holds the
 /// integration's files.
 const DIR: &str = "shell";
@@ -66,6 +90,19 @@ const REPORTS: &str = "reports";
 
 /// The Session's own bash history, inside [`DIR`].
 const BASH_HISTORY: &str = "bash_history";
+
+/// zsh's `ZDOTDIR` inside [`DIR`]: it holds only `.zshenv`.
+const ZDOTDIR: &str = "zsh";
+
+/// The FIFO zsh hands its new history entries over through, inside [`DIR`].
+const ENTRIES: &str = "entries";
+
+/// The Session's own zsh history, inside [`DIR`].
+const ZSH_HISTORY: &str = "zsh_history";
+
+/// The most bytes of the user's history file the worker copies for one
+/// command zsh wrote there.
+const MAX_COPY: u64 = 1024 * 1024;
 
 /// The longest record the worker waits for. A real one holds two paths and
 /// a few numbers.
@@ -87,45 +124,72 @@ pub struct Integration {
     /// Bytes of a record not yet ended.
     pending: Vec<u8>,
     /// The Session's own history file.
-    history: SessionHistory,
+    history: History,
 }
 
-/// The Session's own history file, and how much of it the user's history
-/// file has been given.
+/// The Session's own history, kept the way each shell needs.
+enum History {
+    Bash(SessionHistory),
+    Zsh(ZshHistory),
+}
+
+/// The Session's own bash history file, and how much of it the user's
+/// history file has been given.
 struct SessionHistory {
     path: PathBuf,
     copied: u64,
+}
+
+/// The Session's own zsh history file, and the FIFO zsh hands new entries
+/// over through.
+struct ZshHistory {
+    path: PathBuf,
+    entries: pipe::Receiver,
+    /// Entries read from the FIFO and not yet added to the files.
+    new: Vec<u8>,
 }
 
 /// Prepares the integration for `shell` in a Session's state directory:
 /// how to start the shell, and the worker's end. `None` if neno has no
 /// integration for that shell, or the files can't be made.
 pub fn prepare(session_dir: &Path, shell: &Path) -> Option<(Injection, Integration)> {
-    if shell.file_name().is_none_or(|name| name != "bash") {
+    let name = shell.file_name()?;
+    let prepared = if name == "bash" {
+        prepare_bash(&session_dir.join(DIR))
+    } else if name == "zsh" {
+        prepare_zsh(&session_dir.join(DIR))
+    } else {
         return None;
-    }
-    match prepare_bash(&session_dir.join(DIR)) {
+    };
+    match prepared {
         Ok(prepared) => Some(prepared),
         Err(error) => {
             log(format_args!(
-                "starting bash without neno's shell integration: {error}"
+                "starting {} without neno's shell integration: {error}",
+                name.to_string_lossy()
             ));
             None
         }
     }
 }
 
-fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
-    ensure_private_dir(dir)?;
-    let reports = dir.join(REPORTS);
-    match std::fs::remove_file(&reports) {
+/// Makes a new FIFO, only for this user, and opens it for reading (and
+/// writing, so that it never reports an end of file).
+fn open_fifo(path: &Path) -> io::Result<pipe::Receiver> {
+    match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    rustix::fs::mkfifoat(CWD, &reports, Mode::RUSR | Mode::WUSR)?;
-    let receiver = pipe::OpenOptions::new()
+    rustix::fs::mkfifoat(CWD, path, Mode::RUSR | Mode::WUSR)?;
+    pipe::OpenOptions::new()
         .read_write(true)
-        .open_receiver(&reports)?;
+        .open_receiver(path)
+}
+
+fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
+    ensure_private_dir(dir)?;
+    let reports = dir.join(REPORTS);
+    let receiver = open_fifo(&reports)?;
     let script = dir.join(BASH_FILE);
     // bash expands parameters and command substitutions in ENV.
     if script
@@ -158,7 +222,47 @@ fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
         Integration {
             reports: receiver,
             pending: Vec::new(),
-            history: SessionHistory::open(history),
+            history: History::Bash(SessionHistory::open(history)),
+        },
+    ))
+}
+
+/// zsh reads `$ZDOTDIR/.zshenv` right after the system's zshenv, and looks
+/// `ZDOTDIR` up again for each later start-up file. So `ZDOTDIR` names a
+/// directory holding only neno's `.zshenv`, which unsets it again.
+fn prepare_zsh(dir: &Path) -> io::Result<(Injection, Integration)> {
+    ensure_private_dir(dir)?;
+    let zdotdir = dir.join(ZDOTDIR);
+    ensure_private_dir(&zdotdir)?;
+    let reports = dir.join(REPORTS);
+    let receiver = open_fifo(&reports)?;
+    let entries = dir.join(ENTRIES);
+    let entries_receiver = open_fifo(&entries)?;
+    let history = dir.join(ZSH_HISTORY);
+    let mut text = b"# Written by neno-server for this Session.\n".to_vec();
+    assign(&mut text, "__neno_reports", reports.as_os_str());
+    assign(&mut text, "__neno_entries", entries.as_os_str());
+    assign(&mut text, "__neno_history", history.as_os_str());
+    assign(
+        &mut text,
+        "__neno_server",
+        std::env::current_exe()?.as_os_str(),
+    );
+    text.extend_from_slice(ZSH_SCRIPT.as_bytes());
+    write_atomically(&zdotdir, ".zshenv", &text)?;
+    Ok((
+        Injection {
+            args: Vec::new(),
+            env: vec![("ZDOTDIR".to_owned(), zdotdir.into_os_string())],
+        },
+        Integration {
+            reports: receiver,
+            pending: Vec::new(),
+            history: History::Zsh(ZshHistory {
+                path: history,
+                entries: entries_receiver,
+                new: Vec::new(),
+            }),
         },
     ))
 }
@@ -189,8 +293,25 @@ pub struct PromptReport {
     pub exit_status: i32,
     /// The working directory as the shell names it, if it said.
     pub cwd: Option<PathBuf>,
-    /// The shell's history file, if it has one.
+    /// The user's history file the commands the shell handed over go to,
+    /// if any.
     pub histfile: Option<PathBuf>,
+    /// Where zsh wrote this shell's command in the user's history file.
+    pub written: Option<Written>,
+}
+
+/// Bytes zsh wrote to the user's history file for this shell's command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// The history file, by absolute name.
+    pub file: PathBuf,
+    /// Its inode, so that a file rewritten since is left alone.
+    pub inode: u64,
+    /// The bytes, `from..to`.
+    pub from: u64,
+    pub to: u64,
+    /// Whether only the last entry in them is this shell's.
+    pub last_only: bool,
 }
 
 impl PromptReport {
@@ -199,6 +320,8 @@ impl PromptReport {
     fn parse(record: &[u8]) -> Option<PromptReport> {
         let (mut shell, mut pid, mut status, mut cwd, mut histfile) =
             (None, None, None, None, None);
+        let (mut source, mut inode, mut from, mut to, mut last_only) =
+            (None, None, None, None, false);
         for field in record.split(|&b| b == 0) {
             let Some(eq) = field.iter().position(|&b| b == b'=') else {
                 continue;
@@ -215,15 +338,34 @@ impl PromptReport {
                 b"status" => status = number(),
                 b"cwd" => cwd = path(),
                 b"histfile" => histfile = path(),
+                b"histsource" => source = path(),
+                b"histinode" => inode = number(),
+                b"histfrom" => from = number(),
+                b"histto" => to = number(),
+                b"histlast" => last_only = value == b"1",
                 _ => {}
             }
         }
+        let written = match (source, inode, from, to) {
+            (Some(file), Some(inode), Some(from), Some(to)) if from < to => {
+                let [inode, from, to] = [inode, from, to].map(|n: i64| u64::try_from(n).ok());
+                Some(Written {
+                    file,
+                    inode: inode?,
+                    from: from?,
+                    to: to?,
+                    last_only,
+                })
+            }
+            _ => None,
+        };
         Some(PromptReport {
             shell: shell?,
             pid: pid.and_then(|pid: i64| u32::try_from(pid).ok())?,
             exit_status: status.and_then(|status: i64| i32::try_from(status).ok())?,
             cwd,
             histfile,
+            written,
         })
     }
 }
@@ -231,21 +373,22 @@ impl PromptReport {
 impl Integration {
     /// Waits until the shell has written something.
     pub async fn readable(&self) -> io::Result<()> {
-        self.reports.readable().await
+        match &self.history {
+            History::Bash(_) => self.reports.readable().await,
+            History::Zsh(zsh) => tokio::select! {
+                ready = self.reports.readable() => ready,
+                ready = zsh.entries.readable() => ready,
+            },
+        }
     }
 
     /// Reads what the shell wrote, and returns the reports it completes.
     fn read(&mut self) -> Vec<PromptReport> {
-        let mut buf = [0u8; 4096];
-        loop {
-            match self.reports.try_read(&mut buf) {
-                Ok(n) => self.pending.extend_from_slice(&buf[..n]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => {
-                    log(format_args!("reading the shell's reports failed: {error}"));
-                    break;
-                }
-            }
+        drain(&self.reports, &mut self.pending, "reports");
+        // After the reports: the shell hands entries over before it
+        // reports, so every report read has its entries in the FIFO now.
+        if let History::Zsh(zsh) = &mut self.history {
+            drain(&zsh.entries, &mut zsh.new, "history entries");
         }
         let mut reports = Vec::new();
         while let Some(end) = self.pending.windows(2).position(|w| w == [0, 0]) {
@@ -260,6 +403,32 @@ impl Integration {
             self.pending.clear();
         }
         reports
+    }
+}
+
+/// Reads everything a FIFO holds now.
+fn drain(fifo: &pipe::Receiver, into: &mut Vec<u8>, what: &str) {
+    let mut buf = [0u8; 4096];
+    loop {
+        match fifo.try_read(&mut buf) {
+            Ok(n) => into.extend_from_slice(&buf[..n]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => {
+                log(format_args!("reading the shell's {what} failed: {error}"));
+                break;
+            }
+        }
+    }
+}
+
+impl History {
+    /// Adds the commands of the prompt `report` reports to the Session's
+    /// history and, if the report names one, to the user's history file.
+    fn record(&mut self, report: &PromptReport) -> io::Result<()> {
+        match self {
+            History::Bash(bash) => bash.copy_new(report.histfile.as_deref(), report.cwd.as_deref()),
+            History::Zsh(zsh) => zsh.record(report),
+        }
     }
 }
 
@@ -295,13 +464,83 @@ impl SessionHistory {
             Some(cwd) if histfile.is_relative() => cwd.join(histfile),
             _ => histfile.to_owned(),
         };
-        OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(&histfile)?
-            .write_all(&new)
+        append(&histfile, &new)
     }
+}
+
+impl ZshHistory {
+    /// Adds the entries zsh handed over, or the bytes it wrote to the
+    /// user's history file for this shell, to the Session's history; the
+    /// entries also go to the user's history file if the report names it.
+    fn record(&mut self, report: &PromptReport) -> io::Result<()> {
+        let mut new = std::mem::take(&mut self.new);
+        if let Some(histfile) = &report.histfile
+            && !new.is_empty()
+        {
+            let histfile = match &report.cwd {
+                Some(cwd) if histfile.is_relative() => cwd.join(histfile),
+                _ => histfile.to_owned(),
+            };
+            append(&histfile, &new)?;
+        }
+        if let Some(written) = &report.written {
+            new.extend(written.read()?);
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        append(&self.path, &new)
+    }
+}
+
+impl Written {
+    /// The entries zsh wrote: the whole range, or its last entry. Nothing
+    /// if the file is no longer the one zsh wrote to, or too short.
+    fn read(&self) -> io::Result<Vec<u8>> {
+        let mut file = File::open(&self.file)?;
+        let meta = file.metadata()?;
+        if std::os::unix::fs::MetadataExt::ino(&meta) != self.inode
+            || meta.len() < self.to
+            || self.to - self.from > MAX_COPY
+        {
+            return Ok(Vec::new());
+        }
+        file.seek(SeekFrom::Start(self.from))?;
+        let mut bytes = Vec::new();
+        file.take(self.to - self.from).read_to_end(&mut bytes)?;
+        if !bytes.ends_with(b"\n") {
+            return Ok(Vec::new());
+        }
+        if self.last_only {
+            let start = last_entry(&bytes);
+            bytes.drain(..start);
+        }
+        Ok(bytes)
+    }
+}
+
+/// Where the last entry of zsh history lines starts. An entry goes on to
+/// the next line while its line ends with a backslash, as zsh reads them.
+fn last_entry(lines: &[u8]) -> usize {
+    let body = &lines[..lines.len().saturating_sub(1)];
+    let mut end = body.len();
+    while let Some(newline) = body[..end].iter().rposition(|&b| b == b'\n') {
+        if newline == 0 || body[newline - 1] != b'\\' {
+            return newline + 1;
+        }
+        end = newline;
+    }
+    0
+}
+
+/// Appends bytes to a history file, creating it (0600) if needed.
+fn append(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(bytes)
 }
 
 /// Waits until the shell has reported, or forever if it has no
@@ -334,12 +573,9 @@ impl SessionState {
         for report in &reports {
             // Before the report counts, so whoever sees the prompt also
             // finds its commands in the user's history file.
-            let copied = integration
-                .history
-                .copy_new(report.histfile.as_deref(), report.cwd.as_deref());
-            if let Err(error) = copied {
+            if let Err(error) = integration.history.record(report) {
                 log(format_args!(
-                    "cannot add to the user's history file: {error}"
+                    "cannot add to the Session's or the user's history: {error}"
                 ));
             }
         }
@@ -381,8 +617,43 @@ mod tests {
                 exit_status: 130,
                 cwd: Some(PathBuf::from("/a\nb=c")),
                 histfile: None,
+                written: None,
             })
         );
         assert_eq!(PromptReport::parse(b"shell=bash\0pid=42\0cwd=/"), None);
+    }
+
+    #[test]
+    fn a_zsh_record_says_where_zsh_wrote_the_command() {
+        let record = b"shell=zsh\0pid=7\0status=0\0cwd=/\0histfile=\0histsource=/h/.zsh_history\0\
+            histinode=99\0histfrom=10\0histto=30\0histlast=1";
+        let report = PromptReport::parse(record).unwrap();
+        assert_eq!(
+            report.written,
+            Some(Written {
+                file: PathBuf::from("/h/.zsh_history"),
+                inode: 99,
+                from: 10,
+                to: 30,
+                last_only: true,
+            })
+        );
+        // Nothing written, or not all of it said.
+        for record in [
+            &b"shell=zsh\0pid=7\0status=0\0histsource=/h\0histinode=9\0histfrom=3\0histto=3"[..],
+            b"shell=zsh\0pid=7\0status=0\0histsource=/h\0histinode=9\0histfrom=\0histto=",
+            b"shell=zsh\0pid=7\0status=0\0histsource=\0histinode=9\0histfrom=1\0histto=3",
+        ] {
+            assert_eq!(PromptReport::parse(record).unwrap().written, None);
+        }
+    }
+
+    #[test]
+    fn the_last_entry_takes_in_its_continued_lines() {
+        assert_eq!(last_entry(b"one\n"), 0);
+        assert_eq!(last_entry(b"one\ntwo\n"), 4);
+        assert_eq!(last_entry(b"one\nfor i\\\ndo\\\ndone\n"), 4);
+        assert_eq!(last_entry(b"a\\\nb\n"), 0);
+        assert_eq!(last_entry(b": 1:0;x\n: 2:0;y\\\nz\n"), 8);
     }
 }

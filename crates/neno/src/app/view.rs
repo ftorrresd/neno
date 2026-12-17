@@ -1,7 +1,9 @@
 //! What a window draws: the active Tab's replica terminal, or a notice
 //! (connecting, failures) while there is no Session to show.
 
-use neno_render::{CellSize, FontSettings, Fonts, GridSize, TerminalRenderer, UiState};
+use neno_render::{
+    CellSize, EMBEDDED_FAMILY, FontSettings, Fonts, GridSize, TerminalRenderer, UiState,
+};
 use neno_vt::{RenderState, Terminal};
 
 use super::look::Look;
@@ -36,7 +38,9 @@ pub(crate) struct View {
 
 impl View {
     pub fn new(fonts: Fonts, look: &Look, scale: f64, size: (u32, u32)) -> View {
-        let renderer = TerminalRenderer::new(fonts, &look.font, scale).unwrap_or_else(|error| {
+        let font = usable_font(&fonts, &look.font);
+        let renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
+            // Only fonts without the embedded family get here.
             eprintln!("neno: {error}; using the embedded font");
             TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), scale)
                 .expect("the embedded font loads")
@@ -66,6 +70,15 @@ impl View {
 
     pub fn set_scale(&mut self, scale: f64) {
         self.renderer.set_scale(scale);
+    }
+
+    /// Draws with `font` from now on (the next frame in full); the cell
+    /// size may change.
+    pub fn set_font(&mut self, font: &FontSettings) {
+        let font = usable_font(self.renderer.fonts(), font);
+        if let Err(error) = self.renderer.set_font(&font) {
+            eprintln!("neno: {error}; keeping the font");
+        }
     }
 
     pub fn set_focused(&mut self, focused: bool) {
@@ -157,4 +170,14 @@ impl View {
         let padding = self.renderer.padding();
         (padding, padding, cell.width, cell.height)
     }
+}
+
+/// `font`, or what the fonts can draw instead: the embedded family in
+/// place of one that isn't installed, at the size asked for.
+fn usable_font(fonts: &Fonts, font: &FontSettings) -> FontSettings {
+    let (usable, problem) = fonts.usable(font);
+    if let Some(problem) = problem {
+        eprintln!("neno: {problem}; using {EMBEDDED_FAMILY}");
+    }
+    usable
 }

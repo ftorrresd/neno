@@ -19,6 +19,7 @@ pub fn run(data: &[u8]) {
     let context = CheckContext {
         ssh_aliases: ["dev".to_owned(), "build-box".to_owned()].into(),
         ssh_config_problem: None,
+        font_families: Some(["DejaVu Sans Mono".to_owned()].into()),
     };
     let lines = text.lines().count().max(1);
     let check = |diagnostic: &Diagnostic| {
@@ -38,6 +39,9 @@ pub fn run(data: &[u8]) {
             }
             for recipe in &parsed.config.recipes {
                 assert!(!recipe.tabs.is_empty(), "a Recipe without Tabs");
+            }
+            if let Some(size) = parsed.config.font.size {
+                assert!((4.0..=144.0).contains(&size), "a font size of {size}");
             }
         }
         Err(invalid) => {
@@ -136,6 +140,8 @@ name = "a"
 host = "nowhere"
 commands = ["two\nlines"]
 "#,
+            "[font]\nfamily = \"dejavu sans mono\"\nsize = 10.5\n",
+            "[font]\nfamily = \" Fira\\u0007 \"\nsize = nan\nweight = 1\n",
             "[hosts.web\nport = 22\n",
             "hosts.web.port = 22\nhosts = 1\n",
             "[hosts]\nweb = { port = 22, user = \"x\" }\n[[hosts.web]]\n",

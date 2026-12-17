@@ -1,13 +1,15 @@
 //! How windows look: the Theme and the font.
 
+use neno_client_core::config::{self, Config};
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, FontSettings};
 use neno_theme::{Appearance, Theme};
 use neno_vt::{DefaultColors, Rgb};
 
-/// A window's Theme and font settings. Today the default Theme (Tokyo
-/// Night) and the embedded font at 12 pt; the `theme` and font settings of
-/// the config file come with themes ticket 01 and ticket 22.
+/// A window's Theme and font settings. The default is the default Theme
+/// (Tokyo Night) and the embedded font at 12 pt; [`Look::from_config`]
+/// takes the font from the config file (its `theme` comes with themes
+/// ticket 01).
 #[derive(Clone, Debug)]
 pub struct Look {
     /// The Theme.
@@ -26,6 +28,15 @@ impl Default for Look {
 }
 
 impl Look {
+    /// The Look the config file asks for: its `[font]`, defaults for what
+    /// it leaves out.
+    pub fn from_config(config: &Config) -> Look {
+        Look {
+            font: font_settings(&config.font),
+            ..Look::default()
+        }
+    }
+
     /// The Theme's colours as a terminal's defaults: a replica's, so that
     /// colours programs set still show on top.
     pub fn default_colors(&self) -> DefaultColors {
@@ -58,6 +69,15 @@ impl Look {
                 Appearance::Dark => neno_proto::Appearance::Dark,
             } as i32,
         }
+    }
+}
+
+/// The renderer's settings for the config file's `[font]`.
+fn font_settings(font: &config::Font) -> FontSettings {
+    let default = FontSettings::default();
+    FontSettings {
+        family: font.family.clone(),
+        size: font.size.unwrap_or(default.size),
     }
 }
 
