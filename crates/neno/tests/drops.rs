@@ -409,6 +409,52 @@ fn a_folder_is_asked_about_and_dropped_whole() {
 }
 
 #[test]
+fn a_folder_dropped_again_lands_beside_the_first_and_replaces_nothing() {
+    let desk = desktop();
+    let project = desk.path().join("project");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("README"), b"first").unwrap();
+    fs::write(project.join("src/main.rs"), b"fn first() {}").unwrap();
+    let mut window = Window::open(800, 400);
+    window.wait_for_prompt();
+    let id = session_id(&window);
+    let drops = drops_dir(&window, &id);
+
+    read_to_space(&mut window, false);
+    drop_at(&mut window, TERMINAL, std::slice::from_ref(&project));
+    key(&mut window, Key::Enter, Mods::empty());
+    wait_for(
+        &mut window,
+        &format!("got={}", drops.join("project").display()),
+    );
+
+    // Changed since, and dropped again.
+    fs::write(project.join("README"), b"second").unwrap();
+    fs::write(project.join("src/main.rs"), b"fn second() {}").unwrap();
+    window.type_text("clear\r");
+    window.wait_until("a clear screen", |w| !w.shown().contains("READY"));
+    read_to_space(&mut window, false);
+    drop_at(&mut window, TERMINAL, std::slice::from_ref(&project));
+    key(&mut window, Key::Enter, Mods::empty());
+    wait_for(
+        &mut window,
+        &format!("got={}", drops.join("project-1").display()),
+    );
+
+    assert_eq!(fs::read(drops.join("project/README")).unwrap(), b"first");
+    assert_eq!(
+        fs::read(drops.join("project/src/main.rs")).unwrap(),
+        b"fn first() {}"
+    );
+    assert_eq!(fs::read(drops.join("project-1/README")).unwrap(), b"second");
+    assert_eq!(
+        fs::read(drops.join("project-1/src/main.rs")).unwrap(),
+        b"fn second() {}"
+    );
+    assert!(banners(&window).is_empty(), "{:?}", banners(&window));
+}
+
+#[test]
 fn a_very_large_file_is_asked_about_and_can_be_left() {
     let desk = desktop();
     let huge = desk.path().join("huge.iso");

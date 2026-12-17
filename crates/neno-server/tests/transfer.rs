@@ -572,6 +572,29 @@ fn a_folder_dropped_whole_keeps_its_layout() {
 }
 
 #[test]
+fn a_new_drop_folder_never_shares_a_name() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut transfer = RawTransfer::start(&sandbox);
+    let mut new_folder = |id: &str, data: &[u8]| {
+        let mut drop_put = put(id, Path::new(""), "a.txt", data.len());
+        drop_put.drop_session_id = session.clone();
+        drop_put.drop_folder = b"shots/2024".to_vec();
+        drop_put.drop_folder_new = true;
+        match transfer.upload(drop_put, data) {
+            Body::PutDone(done) => std::path::PathBuf::from(String::from_utf8(done.path).unwrap()),
+            other => panic!("the Drop failed: {other:?}"),
+        }
+    };
+    let first = new_folder("drop-0001", b"one");
+    let second = new_folder("drop-0002", b"two");
+    assert!(first.ends_with("shots/2024/a.txt"), "{first:?}");
+    assert!(second.ends_with("shots-1/2024/a.txt"), "{second:?}");
+    assert_eq!(fs::read(&first).unwrap(), b"one");
+    assert_eq!(fs::read(&second).unwrap(), b"two");
+}
+
+#[test]
 fn a_session_s_drops_go_when_it_ends() {
     let sandbox = Sandbox::new();
     let mut transfer = RawTransfer::start(&sandbox);

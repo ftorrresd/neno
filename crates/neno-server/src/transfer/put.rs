@@ -307,7 +307,9 @@ fn drops_destination(
         })?;
         dir
     } else {
-        drops::folder(layout, &session, &request.drop_folder).map_err(|error| {
+        let partial = files::partial_name(&request.transfer_id);
+        let new = request.drop_folder_new.then_some(partial.as_str());
+        drops::folder(layout, &session, &request.drop_folder, new).map_err(|error| {
             invalid(
                 request_id,
                 format!("cannot make the Drop's folder: {error}"),

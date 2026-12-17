@@ -16,8 +16,9 @@
 //!   When it can't be typed, a banner shows it (with a button that copies
 //!   it).
 //! - A folder, or a file over [`LARGE_DROP`], is asked about first. A
-//!   folder is Dropped whole, keeping its layout, and its path is typed
-//!   once all of it has arrived.
+//!   folder is Dropped whole, keeping its layout, into a folder of its own
+//!   (`project-1` if `project` is taken: nothing is ever replaced), and its
+//!   path is typed once all of it has arrived.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -357,16 +358,9 @@ impl Connection {
                     return;
                 }
             };
-            // Everything is queued first, so the Drops copy in order.
-            let queued: Vec<_> = items
-                .iter()
-                .map(|item| queue_item(transfers, *folders, &target.session_id, item))
-                .collect();
-            for (item, transfers) in items.iter().zip(queued) {
-                let result = match transfers {
-                    Ok(transfers) => settle(item, transfers).await,
-                    Err(error) => Err(error),
-                };
+            // One after another, so the paths are typed in order.
+            for item in &items {
+                let result = drop_item(transfers, *folders, &target.session_id, item).await;
                 post(item.name(), result);
             }
         });
@@ -393,60 +387,71 @@ impl Connection {
     }
 }
 
-/// Queues one dropped thing: a file is one Transfer, a folder one per file.
-fn queue_item(
+/// Copies one dropped thing to the Host; returns its path there. A file
+/// is one Transfer, kept beside any file of the same name. A folder is one
+/// per file, in a folder of its own: its first file makes it (under a free
+/// name if its name is taken), the rest follow it there. Nothing is ever
+/// replaced.
+async fn drop_item(
     transfers: &Transfers,
     folders: bool,
     session_id: &str,
     item: &Item,
-) -> Result<Vec<neno_client_core::transfer::Transfer>, String> {
-    match item {
-        Item::File(path) => Ok(vec![transfers.upload(Upload {
-            source: UploadSource::File(path.clone()),
-            destination: RemoteDestination::Drops {
-                session_id: session_id.to_owned(),
-            },
-            if_exists: IfExists::KeepBoth,
-        })]),
-        Item::Folder { path, files } => {
-            if !folders {
-                return Err(
-                    "the neno-server there can't take folders; Update it, or drop the files"
-                        .to_owned(),
-                );
-            }
-            if files.is_empty() {
-                return Err("the folder has no files".to_owned());
-            }
-            let top = PathBuf::from(path.file_name().unwrap_or(path.as_os_str()));
-            Ok(files
-                .iter()
-                .map(|file| {
-                    let folder = match file.parent() {
-                        Some(parent) => top.join(parent),
-                        None => top.clone(),
-                    };
-                    transfers.upload(Upload {
-                        source: UploadSource::File(path.join(file)),
-                        destination: RemoteDestination::DropFolder {
-                            session_id: session_id.to_owned(),
-                            folder,
-                        },
-                        // Dropping a folder again brings its files up to
-                        // date.
-                        if_exists: IfExists::Replace,
-                    })
-                })
-                .collect())
+) -> Result<PathBuf, String> {
+    let (path, files) = match item {
+        Item::File(path) => {
+            let transfer = transfers.upload(Upload {
+                source: UploadSource::File(path.clone()),
+                destination: RemoteDestination::Drops {
+                    session_id: session_id.to_owned(),
+                },
+                if_exists: IfExists::KeepBoth,
+            });
+            return settle(vec![transfer]).await;
         }
+        Item::Folder { path, files } => (path, files),
+    };
+    if !folders {
+        return Err(
+            "the neno-server there can't take folders; Update it, or drop the files".to_owned(),
+        );
     }
+    let Some((first, rest)) = files.split_first() else {
+        return Err("the folder has no files".to_owned());
+    };
+    let upload = |file: &Path, top: &Path, new: bool| {
+        let folder = match file.parent() {
+            Some(parent) => top.join(parent),
+            None => top.to_owned(),
+        };
+        transfers.upload(Upload {
+            source: UploadSource::File(path.join(file)),
+            destination: RemoteDestination::DropFolder {
+                session_id: session_id.to_owned(),
+                folder,
+                new,
+            },
+            if_exists: IfExists::Refuse,
+        })
+    };
+    let name = PathBuf::from(path.file_name().unwrap_or(path.as_os_str()));
+    let landed = settle(vec![upload(first, &name, true)]).await?;
+    // The folder made for it: as many levels up from its first file as
+    // that file is deep in it.
+    let folder = landed
+        .ancestors()
+        .nth(first.components().count())
+        .map(Path::to_owned)
+        .ok_or_else(|| format!("{} isn't in a folder", landed.display()))?;
+    let top = PathBuf::from(folder.file_name().unwrap_or_default());
+    let others = rest.iter().map(|file| upload(file, &top, false)).collect();
+    settle(others).await?;
+    Ok(folder)
 }
 
-/// Waits for an item's Transfers; returns its path on the Host.
-async fn settle(
-    item: &Item,
-    transfers: Vec<neno_client_core::transfer::Transfer>,
-) -> Result<PathBuf, String> {
+/// Waits for Transfers; returns where the first one landed, or what
+/// failed.
+async fn settle(transfers: Vec<neno_client_core::transfer::Transfer>) -> Result<PathBuf, String> {
     let mut path = None;
     let mut failures = Vec::new();
     for mut transfer in transfers {
@@ -473,19 +478,7 @@ async fn settle(
         }
         return Err(text);
     }
-    let path = path.ok_or_else(|| "nothing arrived".to_owned())?;
-    Ok(match item {
-        Item::File(_) => path,
-        // The folder: as many levels up from its first file as that file
-        // is deep in it.
-        Item::Folder { files, .. } => {
-            let depth = files.first().map_or(1, |file| file.components().count());
-            path.ancestors()
-                .nth(depth)
-                .map(Path::to_owned)
-                .unwrap_or(path)
-        }
-    })
+    Ok(path.unwrap_or_default())
 }
 
 /// What a dropped path is.

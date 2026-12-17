@@ -229,6 +229,7 @@ async fn a_drop_can_go_into_a_folder_of_the_drops_folder() {
         destination: RemoteDestination::DropFolder {
             session_id: session.clone(),
             folder: PathBuf::from("project/src"),
+            new: false,
         },
         if_exists: IfExists::Refuse,
     };

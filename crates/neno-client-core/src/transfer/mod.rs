@@ -155,6 +155,11 @@ pub enum RemoteDestination {
         session_id: String,
         /// Relative: ordinary names joined by `/`.
         folder: PathBuf,
+        /// Make the folder's first part anew, never into an existing one:
+        /// a taken name gets the next free one (`project-1`, …), and
+        /// [`TransferState::Finished`] says where it went. The rest of a
+        /// folder Dropped whole then goes into that one, without `new`.
+        new: bool,
     },
 }
 

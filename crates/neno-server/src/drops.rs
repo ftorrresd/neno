@@ -12,8 +12,10 @@
 //! - A Drop may go into a folder inside the Drops folder ([`folder`]), so a
 //!   folder Dropped whole keeps its layout.
 
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, DirBuilder};
 use std::io;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -68,8 +70,16 @@ pub fn clean_up(layout: &Layout, now: SystemTime) {
 
 /// The folder `relative` inside a Session's Drops folder, created private
 /// (each part 0700, never through a symlink). `relative` is one or more
-/// ordinary names joined by `/`.
-pub fn folder(layout: &Layout, session: &SessionId, relative: &[u8]) -> Result<PathBuf, String> {
+/// ordinary names joined by `/`. With `new` (the partial file's name of
+/// the Transfer asking), its first part is a folder made for it: the next
+/// free name if that one is taken (`name-1`, …), unless the partial file
+/// is already in one of them (a retry).
+pub fn folder(
+    layout: &Layout,
+    session: &SessionId,
+    relative: &[u8],
+    new: Option<&str>,
+) -> Result<PathBuf, String> {
     // `a//b` and a trailing `/` are fine; `.` and `..` are not, and nothing
     // is created unless every part is fine.
     let parts = relative
@@ -79,11 +89,42 @@ pub fn folder(layout: &Layout, session: &SessionId, relative: &[u8]) -> Result<P
         .collect::<Result<Vec<_>, _>>()?;
     let mut dir = layout.drops_dir(session);
     ensure_private_dir(&dir).map_err(|error| error.to_string())?;
-    for name in parts {
+    let mut rest = &parts[..];
+    if let (Some(partial), Some((top, others))) = (new, parts.split_first()) {
+        dir = new_folder(&dir, top, others, partial)?;
+        rest = others;
+    }
+    for name in rest {
         dir.push(name);
         ensure_private_dir(&dir).map_err(|error| error.to_string())?;
     }
     Ok(dir)
+}
+
+/// Makes the folder `top` in `drops` (or the first free name after it),
+/// or finds the one a retry's `partial` file is in (under `others`).
+fn new_folder(
+    drops: &Path,
+    top: &OsStr,
+    others: &[&OsStr],
+    partial: &str,
+) -> Result<PathBuf, String> {
+    let candidates = std::iter::once(top.to_owned()).chain(files::other_names(top));
+    for name in candidates {
+        let dir = drops.join(&name);
+        let mut inner = dir.clone();
+        inner.extend(others);
+        if fs::symlink_metadata(inner.join(partial)).is_ok_and(|meta| meta.is_file()) {
+            ensure_private_dir(&dir).map_err(|error| error.to_string())?;
+            return Ok(dir);
+        }
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    Err(format!("no free name for {}", top.to_string_lossy()))
 }
 
 /// Whether `relative` names no folder at all (the Drops folder itself).

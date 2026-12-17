@@ -465,11 +465,11 @@ async fn upload_attempt(
     let facts = source.modified.map(|modified| (source.size, modified));
     let restart = restart || (run.memo.source.is_some() && run.memo.source != facts);
     run.memo.source = facts;
-    let (path, drop_session_id, drop_folder) = match wire_destination(channel, &upload.destination)
-    {
-        Ok(destination) => destination,
-        Err(error) => return Done(Outcome::Failed(error)),
-    };
+    let (path, drop_session_id, drop_folder, drop_folder_new) =
+        match wire_destination(channel, &upload.destination) {
+            Ok(destination) => destination,
+            Err(error) => return Done(Outcome::Failed(error)),
+        };
     let request = PutFile {
         transfer_id: run.wire_id.clone(),
         path,
@@ -479,6 +479,7 @@ async fn upload_attempt(
         drop_session_id,
         restart,
         drop_folder,
+        drop_folder_new,
     };
     let request_id = match channel.start(Body::PutFile(request)).await {
         Ok(id) => id,
@@ -614,7 +615,8 @@ async fn discard(channel: &mut Channel, _context: &Context<'_>, run: &Run) -> Ou
     let Work::Upload(upload) = &run.work else {
         return Outcome::Cancelled;
     };
-    let Ok((path, drop_session_id, drop_folder)) = wire_destination(channel, &upload.destination)
+    let Ok((path, drop_session_id, drop_folder, drop_folder_new)) =
+        wire_destination(channel, &upload.destination)
     else {
         return Outcome::Cancelled;
     };
@@ -634,6 +636,7 @@ async fn discard(channel: &mut Channel, _context: &Context<'_>, run: &Run) -> Ou
         drop_session_id,
         restart: true,
         drop_folder,
+        drop_folder_new,
     };
     let request_id = match channel.start(Body::PutFile(request)).await {
         Ok(id) => id,
@@ -987,15 +990,22 @@ async fn finish_download(
 fn wire_destination(
     channel: &Channel,
     destination: &RemoteDestination,
-) -> Result<(Vec<u8>, String, Vec<u8>), TransferError> {
+) -> Result<(Vec<u8>, String, Vec<u8>, bool), TransferError> {
     Ok(match destination {
         RemoteDestination::Path(path) => (
             path.as_os_str().as_bytes().to_vec(),
             String::new(),
             Vec::new(),
+            false,
         ),
-        RemoteDestination::Drops { session_id } => (Vec::new(), session_id.clone(), Vec::new()),
-        RemoteDestination::DropFolder { session_id, folder } => {
+        RemoteDestination::Drops { session_id } => {
+            (Vec::new(), session_id.clone(), Vec::new(), false)
+        }
+        RemoteDestination::DropFolder {
+            session_id,
+            folder,
+            new,
+        } => {
             if !channel.drop_folders {
                 return Err(TransferError::new(
                     TransferErrorKind::Unsupported,
@@ -1006,6 +1016,7 @@ fn wire_destination(
                 Vec::new(),
                 session_id.clone(),
                 folder.as_os_str().as_bytes().to_vec(),
+                *new,
             )
         }
     })
