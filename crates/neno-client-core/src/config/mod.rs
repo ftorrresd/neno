@@ -48,6 +48,7 @@ mod live;
 mod parse;
 mod recipe;
 mod schema;
+mod theme;
 mod watch;
 
 use std::fmt;
@@ -72,6 +73,12 @@ use parse::{Problems, Source};
 /// what an empty or missing file means.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
+    /// The default Theme's name as written (names compare without regard
+    /// to case); `None`: Tokyo Night. [`Config::theme_name`] is the name in
+    /// effect.
+    pub theme: Option<String>,
+    /// Bold text in terminal colours 0–7 is drawn in colours 8–15.
+    pub bold_is_bright: bool,
     /// The Hosts with an entry in the file, in file order.
     pub hosts: Vec<Host>,
     /// The Recipes, in file order.
@@ -121,6 +128,8 @@ impl Config {
         // reported once, at the Host.
         let host_names: Vec<String> = file.hosts.keys().cloned().collect();
         let mut config = Config {
+            theme: theme::theme(file.theme, &mut problems),
+            bold_is_bright: file.bold_is_bright,
             hosts: host::hosts(file.hosts, &source, &mut problems),
             recipes: recipe::recipes(file.recipes, &host_names, context, &source, &mut problems),
             keys: KeysTable::default(),
@@ -139,6 +148,12 @@ impl Config {
                 warnings: diagnostics,
             })
         }
+    }
+
+    /// The name of the default Theme: the file's `theme`, else Tokyo
+    /// Night.
+    pub fn theme_name(&self) -> &str {
+        self.theme.as_deref().unwrap_or(neno_theme::DEFAULT_THEME)
     }
 
     /// The Host with an entry named `name`.

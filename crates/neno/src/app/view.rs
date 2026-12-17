@@ -4,7 +4,7 @@
 use neno_render::{
     CellSize, EMBEDDED_FAMILY, FontSettings, Fonts, GridSize, TerminalRenderer, UiState,
 };
-use neno_vt::{RenderState, Terminal};
+use neno_vt::{DefaultColors, RenderState, Terminal};
 
 use super::look::Look;
 use super::surface::Surface;
@@ -39,12 +39,13 @@ pub(crate) struct View {
 impl View {
     pub fn new(fonts: Fonts, look: &Look, scale: f64, size: (u32, u32)) -> View {
         let font = usable_font(&fonts, &look.font);
-        let renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
+        let mut renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
             // Only fonts without the embedded family get here.
             eprintln!("neno: {error}; using the embedded font");
             TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), scale)
                 .expect("the embedded font loads")
         });
+        renderer.set_bold_is_bright(look.bold_is_bright);
         let grid = renderer.grid_size(size.0, size.1);
         let mut notice = Terminal::new(grid.cols, grid.rows).expect("a terminal");
         let _ = notice.set_default_colors(&look.default_colors());
@@ -79,6 +80,18 @@ impl View {
         if let Err(error) = self.renderer.set_font(&font) {
             eprintln!("neno: {error}; keeping the font");
         }
+    }
+
+    /// Draws the notice in a new Theme's colours; the next frame is drawn
+    /// in full.
+    pub fn set_colors(&mut self, colors: &DefaultColors) {
+        let _ = self.notice.set_default_colors(colors);
+        self.renderer.invalidate();
+    }
+
+    /// Draws bold text in colours 0–7 in colours 8–15, or not.
+    pub fn set_bold_is_bright(&mut self, on: bool) {
+        self.renderer.set_bold_is_bright(on);
     }
 
     pub fn set_focused(&mut self, focused: bool) {

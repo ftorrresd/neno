@@ -668,3 +668,240 @@ fn a_saved_font_applies_to_an_open_window() {
     assert_ne!(small, big);
     window.run("clear; stty size", &format!("{} {}", big.rows, big.cols));
 }
+
+/// A bundled Theme.
+fn theme(name: &str) -> &'static neno_theme::Theme {
+    neno_theme::bundled_theme(name).unwrap_or_else(|| panic!("{name} is bundled"))
+}
+
+/// A colour as the frame holds it: `0x00RRGGBB`.
+fn packed(colour: neno_theme::Rgb) -> u32 {
+    u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b)
+}
+
+impl Window {
+    /// How many pixels on screen are exactly `colour`.
+    fn pixels_of(&self, colour: u32) -> usize {
+        self.surface
+            .screen
+            .iter()
+            .filter(|&&pixel| pixel == colour)
+            .count()
+    }
+
+    /// Writes `bytes` to a file in the Host's home, prints it in the
+    /// Session after clearing the screen, and waits for the prompt.
+    fn show(&mut self, file: &str, bytes: &[u8]) {
+        std::fs::write(self.host.home.join(file), bytes).unwrap();
+        self.run(
+            &format!("clear; cat {file}; echo shown-$((40+2))"),
+            "shown-42",
+        );
+        self.wait_for_prompt();
+        // Let the last output arrive and be drawn.
+        self.pump(Duration::from_millis(300));
+    }
+
+    /// The Session's ID; the Host has only this one.
+    fn session_id(&self) -> String {
+        let sessions = self.host.sessions();
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        assert_eq!(sessions[0]["attachers"], 1, "{sessions:?}");
+        sessions[0]["session_id"].as_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn the_theme_and_bold_brightening_come_from_the_config_file() {
+    let look = look_of("theme = \"catppuccin latte\"\nbold-is-bright = true\n");
+    assert_eq!(look.theme.name(), "Catppuccin Latte");
+    assert!(look.bold_is_bright);
+
+    let default = look_of("");
+    assert_eq!(default.theme.name(), "Tokyo Night");
+    assert!(!default.bold_is_bright);
+}
+
+#[test]
+fn a_saved_theme_repaints_the_window_scrollback_included_without_reconnecting() {
+    let (tokyo, latte) = (theme("Tokyo Night"), theme("Catppuccin Latte"));
+    let mut config = ConfigFile::new("");
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    // A line on colour 1 (red), then enough lines to scroll it off.
+    let mut bytes = b"\x1b[41mscrolled off\x1b[0m\r\n".to_vec();
+    for n in 0..grid(640, 400).rows {
+        bytes.extend(format!("line {n}\r\n").bytes());
+    }
+    window.show("scroll", &bytes);
+    assert_eq!(window.surface.screen[0], packed(tokyo.background()));
+    assert_eq!(
+        window.pixels_of(packed(tokyo.palette()[1])),
+        0,
+        "scrolled off"
+    );
+    let session = window.session_id();
+
+    assert_eq!(
+        config.save("theme = \"Catppuccin Latte\"\n"),
+        Reload::Applied
+    );
+    window.configure(&config.config);
+
+    // The whole window, at once.
+    assert_eq!(window.surface.screen[0], packed(latte.background()));
+    assert_eq!(window.pixels_of(packed(tokyo.background())), 0);
+    assert!(window.pixels_of(packed(latte.foreground())) > 100);
+    // A taller window brings the scrolled-off line back: in Latte's red.
+    window.surface.size = (640, 800);
+    window.event(Event::Resized {
+        width: 640,
+        height: 800,
+    });
+    window.wait_until("the scrolled-off line", |w| {
+        w.pixels_of(packed(latte.palette()[1])) > 0
+    });
+    assert_eq!(window.pixels_of(packed(tokyo.palette()[1])), 0);
+    // The same Session, never reattached.
+    assert_eq!(window.session_id(), session);
+    window.run("echo still-$((2+3))", "still-5");
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
+#[test]
+fn colours_a_program_set_survive_a_theme_switch() {
+    let latte = theme("Catppuccin Latte");
+    const PROGRAM_BACKGROUND: u32 = 0x123456;
+    const PROGRAM_RED: u32 = 0x00ff00;
+    let mut config = ConfigFile::new("");
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    // OSC 11 sets the background, OSC 4 colour 1; then a line on colour 1.
+    window.show(
+        "colours",
+        b"\x1b]11;#123456\x07\x1b]4;1;#00ff00\x07\x1b[41mred\x1b[0m\r\n",
+    );
+    assert_eq!(window.surface.screen[0], PROGRAM_BACKGROUND);
+    assert!(window.pixels_of(PROGRAM_RED) > 0);
+
+    assert_eq!(
+        config.save("theme = \"Catppuccin Latte\"\n"),
+        Reload::Applied
+    );
+    window.configure(&config.config);
+
+    assert_eq!(window.surface.screen[0], PROGRAM_BACKGROUND);
+    assert!(window.pixels_of(PROGRAM_RED) > 0);
+    assert_eq!(window.pixels_of(packed(latte.palette()[1])), 0);
+    assert_eq!(window.pixels_of(packed(latte.background())), 0);
+    // What the program left alone takes the Theme: the text colour.
+    let text = window.pixels_of(packed(latte.foreground()));
+    assert!(text > 40, "{text} pixels of text");
+}
+
+#[test]
+fn a_bad_theme_keeps_the_last_good_one_and_the_window_shows_why() {
+    let dracula = theme("Dracula");
+    let mut config = ConfigFile::new("theme = \"Dracula\"\n");
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    assert_eq!(window.surface.screen[0], packed(dracula.background()));
+
+    assert_eq!(config.save("theme = \"Draculla\"\n"), Reload::Rejected);
+    window.configure(&config.config);
+
+    assert_eq!(window.surface.screen[0], packed(dracula.background()));
+    let shown = window.connection().config_problem().expect("a problem");
+    assert!(
+        shown.contains("line 1: theme: there is no Theme named \"Draculla\""),
+        "{shown}"
+    );
+    assert!(
+        window
+            .surface
+            .title
+            .starts_with("lab — neno — config file error"),
+        "{}",
+        window.surface.title
+    );
+}
+
+/// What the golden images show: the 16 colours as text, bold text in
+/// colours 0–7, the 16 colours as backgrounds, and styles over the
+/// Theme's default colours. The prompt and the cursor follow.
+fn colour_chart() -> Vec<u8> {
+    let mut bytes = b"normal ".to_vec();
+    for i in 0..8 {
+        bytes.extend(format!("\x1b[3{i}m {i}").bytes());
+    }
+    bytes.extend(b"\x1b[0m\r\nbright ");
+    for i in 0..8 {
+        bytes.extend(format!("\x1b[9{i}m {}", i + 8).bytes());
+    }
+    bytes.extend(b"\x1b[0m\r\nbold   ");
+    for i in 0..8 {
+        bytes.extend(format!("\x1b[1;3{i}m {i}").bytes());
+    }
+    bytes.extend(b"\x1b[0m \x1b[1mbold\x1b[0m\r\nback   ");
+    for i in 0..8 {
+        bytes.extend(format!("\x1b[4{i}m  ").bytes());
+    }
+    for i in 0..8 {
+        bytes.extend(format!("\x1b[10{i}m  ").bytes());
+    }
+    bytes.extend(
+        b"\x1b[0m\r\nstyles \x1b[7minverse\x1b[0m \x1b[2mfaint\x1b[0m \
+          \x1b[4munderline\x1b[0m plain\r\n",
+    );
+    bytes
+}
+
+/// A window drawn with `config`, showing the colour chart.
+fn chart_window(config: &str) -> Window {
+    let config = ConfigFile::new(config);
+    let mut window = Window::open(480, 200);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    window.show("chart", &colour_chart());
+    window
+}
+
+/// Compares the window's screen with `tests/golden/<name>.png` (`cargo
+/// xtask golden --update` rewrites it).
+fn check_golden(window: &Window, name: &str) {
+    assert_eq!(window.surface.damage_misses, 0);
+    let (width, height) = window.surface.size;
+    let frame = Frame::from_pixels(width, height, window.surface.screen.clone());
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    if let Err(error) = neno_render::golden::check(&dir, name, &frame) {
+        panic!("{error}");
+    }
+}
+
+#[test]
+fn tokyo_night_colours_the_terminal_golden() {
+    let window = chart_window("");
+    check_golden(&window, "theme_tokyo_night");
+}
+
+#[test]
+fn catppuccin_latte_colours_the_terminal_golden() {
+    let window = chart_window("theme = \"Catppuccin Latte\"\n");
+    check_golden(&window, "theme_catppuccin_latte");
+}
+
+#[test]
+fn bold_text_keeps_its_colour_by_default_golden() {
+    // The default chart already has bold brightening off.
+    let window = chart_window("bold-is-bright = false\n");
+    check_golden(&window, "theme_tokyo_night");
+}
+
+#[test]
+fn bold_is_bright_draws_bold_text_in_bright_colours_golden() {
+    let window = chart_window("bold-is-bright = true\n");
+    check_golden(&window, "bold_is_bright_on");
+}

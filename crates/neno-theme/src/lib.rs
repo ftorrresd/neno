@@ -28,7 +28,8 @@ mod toml_theme;
 mod xterm;
 
 pub use catalogue::{
-    BundledTheme, DEFAULT_THEME, ThemeSource, bundled_themes, default_theme, theme_sources,
+    BundledTheme, DEFAULT_THEME, ThemeSource, bundled_theme, bundled_themes, default_theme,
+    theme_sources,
 };
 pub use chrome::{Chrome, ChromeRole, MINIMUM_CONTRAST};
 pub use diagnostic::{Diagnostic, LoadedTheme, ThemeFileError};

@@ -194,6 +194,11 @@ fn every_example_in_the_skill_passes_neno_config_check() {
         .filter(|text| text.contains("[keys]"))
         .count();
     assert!(keys >= 3, "only {keys} key binding examples in the skill");
+    let themes = checked
+        .iter()
+        .filter(|text| text.starts_with("theme = "))
+        .count();
+    assert!(themes >= 2, "only {themes} Theme examples in the skill");
 }
 
 /// The check itself: it must catch a broken example and a TOML block that

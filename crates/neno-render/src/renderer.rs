@@ -2,7 +2,9 @@
 //! redrawing only the rows that changed.
 
 use cosmic_text::{SwashContent, Weight, fontdb};
-use neno_vt::{Cell, CellWidth, Colors, CursorStyle, Dirty, RenderState, Rgb, Underline};
+use neno_vt::{
+    Cell, CellWidth, Colors, CursorStyle, Dirty, RenderState, Rgb, StyleColor, Underline,
+};
 
 use crate::fonts::{EMBEDDED_FAMILY, FontError, FontSettings, Fonts};
 use crate::frame::{Frame, Rect, mix};
@@ -122,6 +124,7 @@ pub struct TerminalRenderer {
     needs_full: bool,
     last_cursor: Option<DrawnCursor>,
     cells: Vec<Cell>,
+    bold_is_bright: bool,
 }
 
 impl TerminalRenderer {
@@ -146,6 +149,7 @@ impl TerminalRenderer {
             needs_full: true,
             last_cursor: None,
             cells: Vec::new(),
+            bold_is_bright: false,
         })
     }
 
@@ -166,6 +170,21 @@ impl TerminalRenderer {
             self.scale = scale;
             self.reload();
         }
+    }
+
+    /// Draws bold text in colours 0–7 in colours 8–15 (`true`), or in its
+    /// own colour (`false`, the default). libghostty-vt resolves colours
+    /// without it. A change redraws the next frame in full.
+    pub fn set_bold_is_bright(&mut self, on: bool) {
+        if on != self.bold_is_bright {
+            self.bold_is_bright = on;
+            self.needs_full = true;
+        }
+    }
+
+    /// Whether bold text in colours 0–7 is drawn in colours 8–15.
+    pub fn bold_is_bright(&self) -> bool {
+        self.bold_is_bright
     }
 
     /// The font settings in use.
@@ -365,7 +384,7 @@ impl TerminalRenderer {
             let block = cursor
                 .filter(|c| c.shape == CursorShape::Block && usize::from(c.col) == x)
                 .map(|c| c.color);
-            resolved.push(cell_colors(cell, colors, block));
+            resolved.push(cell_colors(cell, colors, block, self.bold_is_bright));
         }
 
         // Backgrounds.
@@ -556,10 +575,22 @@ fn span_cells(cell: &Cell) -> i32 {
     if cell.width == CellWidth::Wide { 2 } else { 1 }
 }
 
-/// A cell's `(foreground, background)` after inverse, selection, faint and
-/// a block cursor on it.
-fn cell_colors(cell: &Cell, colors: &Colors, block_cursor: Option<Rgb>) -> (Rgb, Rgb) {
+/// A cell's `(foreground, background)` after bold brightening, inverse,
+/// selection, faint and a block cursor on it.
+fn cell_colors(
+    cell: &Cell,
+    colors: &Colors,
+    block_cursor: Option<Rgb>,
+    bold_is_bright: bool,
+) -> (Rgb, Rgb) {
     let mut fg = cell.fg.unwrap_or(colors.foreground);
+    if bold_is_bright
+        && cell.style.bold
+        && let StyleColor::Palette(index @ 0..=7) = cell.style.fg
+    {
+        // The palette as the terminal has it: with colours programs set.
+        fg = colors.palette[usize::from(index) + 8];
+    }
     let mut bg = cell.bg.unwrap_or(colors.background);
     if cell.style.inverse {
         std::mem::swap(&mut fg, &mut bg);
