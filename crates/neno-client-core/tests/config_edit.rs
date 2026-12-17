@@ -58,6 +58,7 @@ fn adding_a_host_keeps_everything_else_as_it_was() {
         user: None,
         port: Some(2222),
         identity_file: Some("~/.ssh/db_ed25519".into()),
+        clipboard_write: true,
     });
     edit.save().unwrap();
 
@@ -85,6 +86,7 @@ fn changing_a_host_keeps_its_comments_and_other_keys() {
         user: None,
         port: Some(22),
         identity_file: None,
+        clipboard_write: true,
     });
     edit.save().unwrap();
 
@@ -94,6 +96,32 @@ fn changing_a_host_keeps_its_comments_and_other_keys() {
             .replace("\"web.example.com\"", "\"web2.example.com\"")
             .replace("user = 'deploy'\n", "port = 22\n")
     );
+}
+
+#[test]
+fn a_host_that_may_not_write_the_clipboard_says_so_and_only_then() {
+    let dir = Dir::new();
+    dir.write(HAND_WRITTEN);
+
+    let mut edit = ConfigEdit::open(dir.path()).unwrap();
+    edit.set_host(&Host {
+        clipboard_write: false,
+        ..Host::alias("dev")
+    });
+    edit.save().unwrap();
+    assert_eq!(
+        dir.read(),
+        format!("{HAND_WRITTEN}clipboard-write = false\n")
+    );
+    let config = config::load(&dir.path(), &CheckContext::default())
+        .unwrap()
+        .config;
+    assert!(!config.host("dev").unwrap().clipboard_write);
+
+    let mut edit = ConfigEdit::open(dir.path()).unwrap();
+    edit.set_host(&Host::alias("dev"));
+    edit.save().unwrap();
+    assert_eq!(dir.read(), HAND_WRITTEN);
 }
 
 #[test]

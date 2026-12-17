@@ -37,9 +37,36 @@ identity-file = "~/.ssh/web_ed25519"
                 user: Some("deploy".into()),
                 port: Some(2222),
                 identity_file: Some(PathBuf::from("~/.ssh/web_ed25519")),
+                clipboard_write: true,
             },
             Host::alias("dev"),
         ]
+    );
+}
+
+#[test]
+fn programs_on_a_host_may_write_the_clipboard_unless_it_is_turned_off() {
+    let config = parse(
+        "[hosts.trusted]\n[hosts.locked]\nclipboard-write = false\n[hosts.open]\nclipboard-write = true\n",
+    );
+
+    assert!(config.host("trusted").unwrap().clipboard_write);
+    assert!(!config.host("locked").unwrap().clipboard_write);
+    assert!(config.host("open").unwrap().clipboard_write);
+    assert!(Host::alias("from-ssh-config").clipboard_write);
+}
+
+#[test]
+fn clipboard_write_is_true_or_false() {
+    let problems = problems("[hosts.web]\nclipboard-write = \"no\"\n");
+
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, 2);
+    assert!(
+        problems[0]
+            .1
+            .starts_with("hosts.web.clipboard-write: invalid type: string \"no\""),
+        "{problems:?}"
     );
 }
 
