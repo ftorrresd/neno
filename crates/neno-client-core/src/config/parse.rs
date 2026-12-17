@@ -143,6 +143,11 @@ impl<'a> Source<'a> {
         self.span(path, Part::Key)
             .map_or(usize::MAX, |span| span.start)
     }
+
+    /// The line and column of byte `offset`.
+    pub(super) fn location(&self, offset: usize) -> Location {
+        Location::of_offset(self.text, offset)
+    }
 }
 
 impl<'s, 'a> Problems<'s, 'a> {
@@ -168,6 +173,22 @@ impl<'s, 'a> Problems<'s, 'a> {
         self.list.push(Diagnostic {
             severity,
             location,
+            message: format!("{}: {}", display_path(path), message.as_ref()),
+        });
+    }
+
+    /// Records a problem with the entry at `path`, prefixed by the path,
+    /// at byte `offset` of the file (`None`: no line).
+    pub(super) fn add_at(
+        &mut self,
+        severity: Severity,
+        path: &[Segment],
+        offset: Option<usize>,
+        message: impl AsRef<str>,
+    ) {
+        self.list.push(Diagnostic {
+            severity,
+            location: offset.map(|offset| self.source.location(offset)),
             message: format!("{}: {}", display_path(path), message.as_ref()),
         });
     }

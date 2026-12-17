@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 neno-client-core = { path = "../neno-client-core" }
+# Commands and the keys bound to them.
 neno-commands = { path = "../neno-commands" }
 neno-platform = { path = "../neno-platform" }
 neno-proto = { path = "../neno-proto" }

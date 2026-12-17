@@ -15,9 +15,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use neno::app::{Client, Connector, Look};
+use neno::app::{AppConfig, Client, Connector, Look};
 use neno_client_core::bridge::BridgeOptions;
-use neno_client_core::config::{self, CheckContext, Config, ConfigError, Diagnostic, Host};
+use neno_client_core::config::{
+    self, CheckContext, Config, ConfigError, Diagnostic, Host, LiveConfig,
+};
 use neno_client_core::install::{InstallOptions, ServerRelease};
 use neno_client_core::releases::{
     ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER, UpdateAnswers,
@@ -129,26 +131,28 @@ fn connect(name: &str) -> ExitCode {
         Ok(path) => path,
         Err(code) => return code,
     };
-    let config = match config::load(&path, &CheckContext::for_current_user()) {
-        Ok(parsed) => {
-            for warning in &parsed.warnings {
+    // The app reloads it whenever it is saved.
+    let live = LiveConfig::load(&path);
+    match live.problem() {
+        None => {
+            for warning in live.warnings() {
                 eprintln!("{}", located(&path, warning));
             }
-            parsed.config
         }
-        Err(ConfigError::Invalid { invalid, .. }) => {
+        Some(ConfigError::Invalid { invalid, .. }) => {
             for diagnostic in &invalid.diagnostics {
                 eprintln!("{}", located(&path, diagnostic));
             }
             eprintln!("neno: fix the config file first (`neno config check` checks it)");
             return ExitCode::FAILURE;
         }
-        Err(error) => {
+        Some(error) => {
             eprintln!("neno: {error}");
             return ExitCode::FAILURE;
         }
-    };
-    let host = config
+    }
+    let host = live
+        .config()
         .host(name)
         .cloned()
         .unwrap_or_else(|| Host::alias(name));
@@ -172,7 +176,10 @@ fn connect(name: &str) -> ExitCode {
             answers: UpdateAnswers::default_path(),
         }),
     };
-    let app = Client::new(connector, vec![host]).with_look(Look::from_config(&config));
+    let look = Look::from_config(live.config());
+    let app = Client::new(connector, vec![host])
+        .with_look(look)
+        .with_config(AppConfig::new(live));
     match neno_platform::run(app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

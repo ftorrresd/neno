@@ -5,8 +5,9 @@
 //!   the primary selection, as other terminals on Linux do. While a program
 //!   has asked for mouse reports only a Shift drag selects; the rest is the
 //!   program's (ticket 23). Typing clears the selection.
-//! - Ctrl+Shift+C copies the selection. Ctrl+Shift+V pastes the clipboard,
-//!   the middle button the primary selection: the window asks the platform
+//! - `clipboard.copy` (Ctrl+Shift+C) copies the selection;
+//!   `clipboard.paste` (Ctrl+Shift+V) pastes the clipboard, the middle
+//!   button the primary selection: the window asks the platform
 //!   for the text and sends it when it comes, encoded for the program
 //!   (bracketed when it turned on mode 2004, with the control characters
 //!   that could break out of the bracket removed). Only with Control.
@@ -15,20 +16,13 @@
 //!   it holds Control, unless its Host's `clipboard-write` is off.
 //!   Programs never read the clipboard: the worker answers no OSC 52
 //!   query, and the window reads the clipboard only to paste.
-//!
-//! The keys are the defaults of `clipboard.copy` and `clipboard.paste`
-//! (neno-commands); the `[keys]` table and the other commands come with
-//! the window's command routing (tickets 25 and 29).
 
 use std::time::Duration;
 
-use neno_commands::{KeyBindings, Registry, ids};
 use neno_platform::Clipboard;
 use neno_proto::{ClipboardLocation, ClipboardWrite};
-use neno_render::ui::{KeyInput, PointerButton, PointerEvent};
-use neno_vt::{
-    ClickSettings, KeyAction, KeyEvent, Mods, PointerAt, SelectionLayout, Terminal, encode_paste,
-};
+use neno_render::ui::{PointerButton, PointerEvent};
+use neno_vt::{ClickSettings, Mods, PointerAt, SelectionLayout, Terminal, encode_paste};
 
 use super::Connection;
 use crate::app::surface::Surface;
@@ -51,8 +45,8 @@ const MOUSE_MODES: [u16; 4] = [9, 1000, 1002, 1003];
 const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
 /// The window's selection and clipboard state.
+#[derive(Default)]
 pub(super) struct ClipboardState {
-    bindings: KeyBindings,
     /// The left button went down over the terminal for a selection.
     selecting: bool,
     /// A paste waiting for the clipboard's text.
@@ -65,54 +59,7 @@ struct Paste {
     clipboard: Clipboard,
 }
 
-/// What a key does here.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClipboardKey {
-    Copy,
-    Paste,
-}
-
-impl ClipboardState {
-    pub fn new() -> ClipboardState {
-        ClipboardState {
-            bindings: KeyBindings::defaults(&Registry::builtin()),
-            selecting: false,
-            paste: None,
-        }
-    }
-
-    fn command(&self, key: &KeyEvent) -> Option<ClipboardKey> {
-        // A release belongs to whatever its press did.
-        let press = KeyEvent {
-            action: KeyAction::Press,
-            ..key.clone()
-        };
-        let event = KeyInput::from_vt(&press)?.event?;
-        match self.bindings.command_for(&event)?.as_str() {
-            ids::CLIPBOARD_COPY => Some(ClipboardKey::Copy),
-            ids::CLIPBOARD_PASTE => Some(ClipboardKey::Paste),
-            _ => None,
-        }
-    }
-}
-
 impl Connection {
-    /// Takes `key` if it copies or pastes; `false` leaves it to the
-    /// terminal.
-    pub(super) fn clipboard_key(&mut self, key: &KeyEvent, surface: &mut dyn Surface) -> bool {
-        let Some(command) = self.clipboard.command(key) else {
-            return false;
-        };
-        if key.action == KeyAction::Release {
-            return true;
-        }
-        match command {
-            ClipboardKey::Copy => self.copy(surface),
-            ClipboardKey::Paste => self.paste(Clipboard::Standard, surface),
-        }
-        true
-    }
-
     /// A key or text went to the active Tab's program: the selection goes.
     pub(super) fn typed(&mut self, surface: &mut dyn Surface) {
         if let Some(terminal) = self.active_terminal()
@@ -291,7 +238,8 @@ impl Connection {
         }
     }
 
-    fn copy(&mut self, surface: &mut dyn Surface) {
+    /// Puts the selection on the clipboard.
+    pub(super) fn copy(&mut self, surface: &mut dyn Surface) {
         let Some(terminal) = self.active_terminal() else {
             return;
         };
@@ -302,7 +250,9 @@ impl Connection {
         }
     }
 
-    fn paste(&mut self, clipboard: Clipboard, surface: &mut dyn Surface) {
+    /// Pastes the text on `clipboard` into the active Tab, once the
+    /// platform brings it.
+    pub(super) fn paste(&mut self, clipboard: Clipboard, surface: &mut dyn Surface) {
         let Some(tab) = self.active else {
             return;
         };

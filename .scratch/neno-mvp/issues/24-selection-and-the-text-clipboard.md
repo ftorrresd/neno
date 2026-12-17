@@ -19,7 +19,7 @@
 - Verified headless (Seam 2, `crates/neno/tests/clipboard.rs`) and in neno-vt/golden tests; the platform's clipboard round trip ran on X11 (WSLg, Xvfb). Pointer events from a real display, real GNOME/KDE desktops and Weston were not checked.
 - On Wayland a clipboard write (Ctrl+Shift+C, OSC 52) before this process's first key press or click waits for that input: the compositor wants an input serial.
 - A selection also goes on the primary selection, and the middle button pastes it, as in other Linux terminals. Ctrl+Alt drags a block. While a program takes mouse reports, only a Shift drag selects (reports themselves are ticket 23).
-- Only the default Ctrl+Shift+C/V are handled (no `[keys]` table yet); other bound keys still reach the terminal until the command routing lands (tickets 25, 29).
+- Copy and paste are the `clipboard.copy` and `clipboard.paste` commands, so the `[keys]` table rebinds them. Paste also checks Control itself; the command context doesn't know about Control yet (ticket 29).
 - Pastes over 192 KiB are refused with a message on stderr (the worker drops input larger than its 256 KiB queue); no in-window notice yet.
 - Not built: autoscroll while dragging past the edge and selecting in scrollback (no scrollback scrolling yet), paste confirmation.
 - `neno-platform` got a minimal `Event::Pointer` for this ticket; ticket 23 extends it.
