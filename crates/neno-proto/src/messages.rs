@@ -60,6 +60,8 @@
 //!     Alert alert = 140;
 //!     RunCommands run_commands = 141;
 //!     CommandsRunning commands_running = 142;
+//!     OpenRecipeSession open_recipe_session = 143;
+//!     RecipeSessionOpened recipe_session_opened = 144;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -138,6 +140,7 @@
 //!   uint64 created_at = 7;
 //!   Interruption interruption = 130; optional uint64 stopped_at = 131;
 //!   RecipeLink recipe = 140; repeated Alert alerts = 141;
+//!   optional uint64 attached_at = 142;
 //! }
 //! enum SessionState { SESSION_STATE_UNSPECIFIED = 0; RUNNING = 1; INTERRUPTED = 2; }
 //! enum Interruption {
@@ -150,6 +153,8 @@
 //! }
 //! message RecipeLink { string recipe = 1; string tab = 2; }
 //! message SessionCreated { SessionSummary session = 1; }
+//! message OpenRecipeSession { CreateSession create = 1; }
+//! message RecipeSessionOpened { SessionSummary session = 1; bool created = 2; }
 //! message GetStorage {}
 //! message Storage { uint64 used = 1; uint64 quota = 2; }
 //! message PutFile {
@@ -334,7 +339,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140, 141, 142"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140, 141, 142, 143, 144"
     )]
     pub body: Option<Body>,
 }
@@ -531,6 +536,15 @@ pub enum Body {
     /// commands.
     #[prost(message, tag = "142")]
     CommandsRunning(CommandsRunning),
+
+    /// Client to bridge: the Session of a Recipe's Tab, created only if
+    /// none records that Recipe and Tab. The reply is a
+    /// [`RecipeSessionOpened`].
+    #[prost(message, tag = "143")]
+    OpenRecipeSession(OpenRecipeSession),
+    /// Bridge to Client: the reply to [`OpenRecipeSession`].
+    #[prost(message, tag = "144")]
+    RecipeSessionOpened(RecipeSessionOpened),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -1148,6 +1162,10 @@ pub struct SessionSummary {
     /// attached, oldest first.
     #[prost(message, repeated, tag = "141")]
     pub alerts: Vec<Alert>,
+    /// When something last attached to it, in seconds since the Unix
+    /// epoch; absent if nothing ever did.
+    #[prost(uint64, optional, tag = "142")]
+    pub attached_at: Option<u64>,
 }
 
 /// What Interrupted a Session: how its worker stopped.
@@ -1238,8 +1256,33 @@ pub struct RecipeLink {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SessionCreated {
     /// The new Session.
+    #[prost(message, optional, boxed, tag = "1")]
+    pub session: Option<Box<SessionSummary>>,
+}
+
+/// Asks a bridge for the Session of a Recipe's Tab (ADR 0017): a Session
+/// that records the Recipe and Tab of `create` (the most recently attached,
+/// if an earlier race left several), else a new one created as `create`
+/// says. The bridge decides under a lock on its machine for that Recipe and
+/// Tab, so two Clients asking at once get the same Session.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct OpenRecipeSession {
+    /// The Session to create if none matches. Its `recipe` and `tab` must
+    /// be set.
     #[prost(message, optional, tag = "1")]
-    pub session: Option<SessionSummary>,
+    pub create: Option<CreateSession>,
+}
+
+/// The reply to [`OpenRecipeSession`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RecipeSessionOpened {
+    /// The Session: running, or Interrupted if an existing one is.
+    #[prost(message, optional, boxed, tag = "1")]
+    pub session: Option<Box<SessionSummary>>,
+    /// Whether the bridge created it now (so its commands run), rather than
+    /// finding it.
+    #[prost(bool, tag = "2")]
+    pub created: bool,
 }
 
 /// Asks a bridge how much storage neno's saved state takes on its machine.
@@ -1481,8 +1524,8 @@ pub struct MoveSession {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SessionMoved {
     /// The Session as it is now.
-    #[prost(message, optional, tag = "1")]
-    pub session: Option<SessionSummary>,
+    #[prost(message, optional, boxed, tag = "1")]
+    pub session: Option<Box<SessionSummary>>,
 }
 
 /// Asks a bridge what may keep neno from working on its machine: what

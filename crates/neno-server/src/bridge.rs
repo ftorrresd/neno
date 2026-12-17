@@ -12,7 +12,9 @@
 //! bridge" in `neno_proto`'s messages):
 //!
 //! - **Control channel:** `ListSessions`, `CreateSession`, `GetStorage`,
-//!   `RenameSession`/`Terminate` naming a Session, `RemoveUnusedReleases`
+//!   `OpenRecipeSession` (under a lock per Recipe Tab, see
+//!   [`crate::recipe::lock`]), `RenameSession`/`Terminate` naming a
+//!   Session, `RemoveUnusedReleases`
 //!   ([`crate::releases`]), `MoveSession` ([`crate::moving`]) and
 //!   `Diagnose` ([`crate::doctor`]). Each request runs on a thread of its
 //!   own and is answered by its request ID, so a slow Terminate doesn't
@@ -47,8 +49,9 @@ use std::time::{Duration, SystemTime};
 
 use neno_proto::{
     Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
-    PROTOCOL_REVISION, Pong, ProtocolError, RecipeLink, ReleasesRemoved, SessionCreated,
-    SessionEnded, SessionList, SessionMoved, SessionState, Storage, decode_payload, frame_len,
+    PROTOCOL_REVISION, Pong, ProtocolError, RecipeLink, RecipeSessionOpened, ReleasesRemoved,
+    SessionCreated, SessionEnded, SessionList, SessionMoved, SessionState, Storage, decode_payload,
+    frame_len,
 };
 
 use crate::connect::{ConnectError, connect};
@@ -197,7 +200,8 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
                 | Body::Terminate(_)
                 | Body::RemoveUnusedReleases(_)
                 | Body::MoveSession(_)
-                | Body::Diagnose(_)),
+                | Body::Diagnose(_)
+                | Body::OpenRecipeSession(_)),
             ) => {
                 control = true;
                 running.retain(|handle| !handle.is_finished());
@@ -311,6 +315,9 @@ fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, Protocol
             }))
         }
         Body::CreateSession(request) => create_session(shared, layout, request_id, &request),
+        Body::OpenRecipeSession(request) => {
+            open_recipe_session(shared, layout, request_id, request.create)
+        }
         Body::GetStorage(_) => Ok(Body::Storage(Storage {
             used: storage::used(layout),
             quota: shared.storage_quota,
@@ -347,7 +354,7 @@ fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, Protocol
                 .map_err(|e| internal(request_id, &e))?
                 .ok_or_else(|| internal(request_id, &"the Moved Session ended at once"))?;
             Ok(Body::SessionMoved(SessionMoved {
-                session: Some(summary_message(&summary)),
+                session: Some(Box::new(summary_message(&summary))),
             }))
         }
         Body::Diagnose(_) => Ok(Body::Diagnosis(diagnosis())),
@@ -427,8 +434,45 @@ fn create_session(
         .map_err(|e| internal(request_id, &e))?
         .ok_or_else(|| internal(request_id, &"the new Session ended at once"))?;
     Ok(Body::SessionCreated(SessionCreated {
-        session: Some(summary_message(&summary)),
+        session: Some(Box::new(summary_message(&summary))),
     }))
+}
+
+/// The Session of a Recipe's Tab: the one that records it, else a new one.
+/// Looking and creating happen under the Tab's lock on this machine, so
+/// two Clients opening the Recipe at once create one Session.
+fn open_recipe_session(
+    shared: &Shared,
+    layout: &Layout,
+    request_id: u64,
+    create: Option<neno_proto::CreateSession>,
+) -> Result<Body, ProtocolError> {
+    let invalid =
+        |message: String| ProtocolError::new(ErrorCode::InvalidArgument, request_id, message);
+    let create = create.ok_or_else(|| invalid("no Session to create was given".to_owned()))?;
+    let link = recipe::recipe_link(&create.recipe, &create.tab)
+        .map_err(|error| invalid(error.to_string()))?
+        .ok_or_else(|| invalid("a Recipe's Session needs the Recipe's and Tab's names".into()))?;
+    let _lock = recipe::lock(layout, &link).map_err(|error| {
+        internal(
+            request_id,
+            &format!("cannot lock the Recipe's Tab: {error}"),
+        )
+    })?;
+    let sessions = sessions::list_sessions(layout).map_err(|e| internal(request_id, &e))?;
+    if let Some(session) = recipe::session_of(sessions, &link) {
+        return Ok(Body::RecipeSessionOpened(RecipeSessionOpened {
+            session: Some(Box::new(summary_message(&session))),
+            created: false,
+        }));
+    }
+    match create_session(shared, layout, request_id, &create)? {
+        Body::SessionCreated(created) => Ok(Body::RecipeSessionOpened(RecipeSessionOpened {
+            session: created.session,
+            created: true,
+        })),
+        _ => Err(internal(request_id, &"creating a Session gave no Session")),
+    }
 }
 
 fn summary_message(summary: &SessionSummary) -> neno_proto::SessionSummary {
@@ -453,6 +497,7 @@ fn summary_message(summary: &SessionSummary) -> neno_proto::SessionSummary {
             tab: recipe.tab.clone(),
         }),
         alerts: summary.alerts.clone(),
+        attached_at: summary.attached_at,
         interruption: match summary.interruption {
             None => neno_proto::Interruption::Unspecified,
             Some(Interruption::Reboot) => neno_proto::Interruption::Reboot,
