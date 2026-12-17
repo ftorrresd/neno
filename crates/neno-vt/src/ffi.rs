@@ -264,6 +264,7 @@ pub const GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT: GhosttyTerminalData = 25;
 
 /// `GhosttyTerminalScreen`.
 pub type GhosttyTerminalScreen = c_int;
+pub const GHOSTTY_TERMINAL_SCREEN_ALTERNATE: GhosttyTerminalScreen = 1;
 
 /// `GhosttyColorRgb`.
 #[repr(C)]
