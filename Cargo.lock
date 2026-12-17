@@ -1530,17 +1530,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "neno"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "neno-client-core",
+ "tempfile",
+]
+
+[[package]]
 name = "neno-client-core"
 version = "0.1.0"
 dependencies = [
  "hmac",
  "neno-test-hosts",
  "russh",
+ "serde",
  "sha1",
  "ssh2-config",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "zeroize",
 ]
 

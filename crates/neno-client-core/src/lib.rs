@@ -3,7 +3,10 @@
 //!
 //! - [`ssh`]: neno's built-in SSH client, with neno's own host-key checking
 //!   (ADR 0008) and the user's ssh_config.
+//! - [`config`]: the config file with the Client's Hosts and settings
+//!   (ADR 0013).
 
+pub mod config;
 mod secret;
 pub mod ssh;
 
