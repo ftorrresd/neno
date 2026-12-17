@@ -66,7 +66,10 @@ fn the_state_file_is_replaced_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let path = state_file(dir.path());
     let one = workspace(&[("dev", &["1111111111111111"])]);
-    let two = workspace(&[("web", &["2222222222222222", "3333333333333333"]), ("db", &[])]);
+    let two = workspace(&[
+        ("web", &["2222222222222222", "3333333333333333"]),
+        ("db", &[]),
+    ]);
     one.save(&path).unwrap();
 
     let done = Arc::new(AtomicBool::new(false));
@@ -83,7 +86,9 @@ fn the_state_file_is_replaced_atomically() {
         })
     };
     for round in 0..100 {
-        if round % 2 == 0 { &two } else { &one }.save(&path).unwrap();
+        if round % 2 == 0 { &two } else { &one }
+            .save(&path)
+            .unwrap();
     }
     done.store(true, Ordering::Relaxed);
     assert!(reader.join().unwrap() > 0);
@@ -102,7 +107,10 @@ fn a_damaged_state_file_is_an_error() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{\"format\": 1, \"connections\": [{\"host\": ").unwrap();
 
-    assert!(matches!(Workspace::load(&path), Err(WorkspaceError::Invalid { .. })));
+    assert!(matches!(
+        Workspace::load(&path),
+        Err(WorkspaceError::Invalid { .. })
+    ));
 }
 
 #[test]
@@ -117,11 +125,17 @@ fn fields_from_newer_versions_are_ignored_but_a_newer_format_is_not_read() {
             "tabs": [{"session": "abc", "pinned": true}], "active_tab": 0}]}"#,
     )
     .unwrap();
-    assert_eq!(Workspace::load(&path).unwrap(), workspace(&[("dev", &["abc"])]));
+    assert_eq!(
+        Workspace::load(&path).unwrap(),
+        workspace(&[("dev", &["abc"])])
+    );
 
     std::fs::write(&path, r#"{"format": 2, "connections": []}"#).unwrap();
     let error = Workspace::load(&path).unwrap_err();
-    assert!(matches!(error, WorkspaceError::Newer { format: 2, .. }), "{error:?}");
+    assert!(
+        matches!(error, WorkspaceError::Newer { format: 2, .. }),
+        "{error:?}"
+    );
 }
 
 /// Prints `Workspace::default_path()`; run by the next test with its own

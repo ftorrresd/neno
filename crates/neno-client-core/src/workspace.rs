@@ -119,7 +119,8 @@ impl Workspace {
             path: path.to_owned(),
             reason,
         };
-        let value: Value = serde_json::from_slice(&text).map_err(|error| invalid(error.to_string()))?;
+        let value: Value =
+            serde_json::from_slice(&text).map_err(|error| invalid(error.to_string()))?;
         match value.get("format").and_then(Value::as_u64) {
             Some(FORMAT) => {}
             Some(format) => {

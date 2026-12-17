@@ -2,8 +2,10 @@
 //! good configuration in effect and reports the error.
 
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use neno_client_core::config::{ConfigError, Host, LiveConfig, Reload};
+use neno_client_core::config::{ConfigError, ConfigWatcher, Host, LiveConfig, Reload};
 
 struct Dir {
     dir: tempfile::TempDir,
@@ -117,4 +119,41 @@ fn an_unreadable_file_is_reported() {
     assert_eq!(live.reload(), Reload::Rejected);
     assert_eq!(host_names(&live), ["dev"]);
     assert!(matches!(live.problem(), Some(ConfigError::Read { .. })));
+}
+
+#[test]
+fn saving_the_file_reloads_it() {
+    let dir = Dir::new();
+    dir.write("[hosts.dev]\n");
+    let mut live = LiveConfig::load(dir.config_path());
+    let (saved, saves) = mpsc::channel();
+    let _watcher = ConfigWatcher::start(live.path(), move || {
+        let _ = saved.send(());
+    })
+    .unwrap();
+
+    // What the GUI does: reload whenever the watcher says so.
+    let mut reload_after_save = |text: &str| {
+        dir.write(text);
+        loop {
+            saves
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the save is noticed");
+            match live.reload() {
+                Reload::Unchanged => continue,
+                outcome => return outcome,
+            }
+        }
+    };
+
+    assert_eq!(
+        reload_after_save("[hosts.dev]\n[hosts.web]\n"),
+        Reload::Applied
+    );
+    assert_eq!(
+        reload_after_save("[hosts.dev]\n[hosts.web\n"),
+        Reload::Rejected
+    );
+    assert_eq!(reload_after_save("[hosts.web]\n"), Reload::Applied);
+    assert_eq!(live.config().hosts, [Host::alias("web")]);
 }
