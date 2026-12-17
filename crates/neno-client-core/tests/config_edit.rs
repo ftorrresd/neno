@@ -240,3 +240,23 @@ fn a_file_with_a_mistake_elsewhere_can_still_be_edited() {
     edit.set(&["hosts", "dev", "port"], 0);
     assert!(matches!(edit.save(), Err(EditError::Invalid { .. })));
 }
+
+#[test]
+fn a_key_binding_can_be_written_and_a_conflicting_one_is_refused() {
+    let dir = Dir::new();
+    dir.write("[hosts.dev]\n");
+
+    let mut edit = ConfigEdit::open(dir.path()).unwrap();
+    edit.set(&["keys", "palette.open"], "Ctrl+P");
+    edit.set(&["keys", "tab.new"], Vec::<String>::new());
+    edit.save().unwrap();
+    assert_eq!(
+        dir.read(),
+        "[hosts.dev]\n\n[keys]\n\"palette.open\" = \"Ctrl+P\"\n\"tab.new\" = []\n"
+    );
+
+    let mut edit = ConfigEdit::open(dir.path()).unwrap();
+    edit.set(&["keys", "tab.close"], "Ctrl+P");
+    let error = edit.save().unwrap_err();
+    assert!(matches!(error, EditError::Invalid { .. }), "{error:?}");
+}

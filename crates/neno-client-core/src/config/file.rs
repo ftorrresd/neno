@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
+use neno_commands::KeysTable;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
@@ -41,6 +42,18 @@ pub(super) struct ConfigFile {
     /// shows it.
     #[schemars(extend("propertyNames" = { "pattern": NAME_PATTERN }))]
     pub recipes: BTreeMap<String, RecipeEntry>,
+    /// Key bindings: which keys run which of neno's commands, by command
+    /// ID. Each entry replaces the command's default keys with one key
+    /// (`"palette.open" = "Ctrl+P"`) or a list of keys, the first of which
+    /// the command palette shows. An empty list (`"tab.new" = []`) unbinds
+    /// the command, so that its key reaches the program in the terminal;
+    /// every key no command has goes there too. A key is one combination
+    /// of modifiers (Ctrl, Alt, Shift, Super) and a key, joined by `+`:
+    /// `Ctrl+Shift+P`, `Ctrl+PageDown`, `Alt+F1`. A letter or other
+    /// character means the key that types it on the current keyboard
+    /// layout. A key can run only one command.
+    #[schemars(schema_with = "super::keys::schema")]
+    pub keys: KeysTable,
 }
 
 /// The names of Recipes and their Tabs: ASCII letters, digits, `-` and

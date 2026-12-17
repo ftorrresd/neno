@@ -243,3 +243,27 @@ fn a_reload_sees_an_alias_added_to_ssh_config() {
     assert_eq!(live.reload(), Reload::Applied);
     assert_eq!(recipe_tabs(&live, "api")[0].1, "web");
 }
+
+#[test]
+fn a_bad_keys_table_keeps_the_last_good_key_bindings() {
+    let shown_key = |live: &LiveConfig| {
+        live.config()
+            .key_bindings()
+            .shown_key("palette.open")
+            .map(|key| key.to_string())
+    };
+    let dir = Dir::new();
+    dir.write("[keys]\n\"palette.open\" = \"Ctrl+P\"\n");
+    let mut live = LiveConfig::load_with_ssh_config(dir.config_path(), None);
+    assert_eq!(shown_key(&live).as_deref(), Some("Ctrl+P"));
+
+    dir.write("[keys]\n\"palette.open\" = \"Ctrl+O\"\n\"tab.nwe\" = []\n");
+    assert_eq!(live.reload(), Reload::Rejected);
+    assert_eq!(shown_key(&live).as_deref(), Some("Ctrl+P"));
+    let shown = live.problem().unwrap().to_string();
+    assert!(shown.contains("line 3: keys.\"tab.nwe\""), "{shown}");
+
+    dir.write("[keys]\n\"palette.open\" = \"Ctrl+O\"\n");
+    assert_eq!(live.reload(), Reload::Applied);
+    assert_eq!(shown_key(&live).as_deref(), Some("Ctrl+O"));
+}
