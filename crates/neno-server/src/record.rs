@@ -89,6 +89,11 @@ pub struct SessionRecord {
     pub worker: ProcessIdentity,
     /// The Session's shell.
     pub shell: ShellRecord,
+    /// The last presentation facts an attacher in Control sent, which
+    /// answer programs' queries while nothing is attached. Absent until one
+    /// arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<PresentationRecord>,
 }
 
 /// The shell a Session runs.
@@ -98,6 +103,36 @@ pub struct ShellRecord {
     pub path: PathBuf,
     /// Its process ID.
     pub pid: u32,
+}
+
+/// Presentation facts as stored in `session.json` (ADR 0006). Colours are
+/// `#rrggbb`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentationRecord {
+    /// The default background colour.
+    pub background: String,
+    /// The default text colour.
+    pub foreground: String,
+    /// The cursor colour.
+    pub cursor: String,
+    /// All 256 terminal colours.
+    pub palette: Vec<String>,
+    /// Cell width in pixels.
+    pub cell_width: u32,
+    /// Cell height in pixels.
+    pub cell_height: u32,
+    /// The Theme's light/dark value.
+    pub appearance: AppearanceRecord,
+}
+
+/// A Theme's light/dark value in `session.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceRecord {
+    /// Dark text on a light background.
+    Light,
+    /// Light text on a dark background.
+    Dark,
 }
 
 impl SessionRecord {
