@@ -1,0 +1,4 @@
+#!/bin/sh
+# Container entry point: sshd in the foreground, logging to stderr.
+mkdir -p /run/sshd
+exec /usr/sbin/sshd -D -e

@@ -1,0 +1,181 @@
+//! Build chores and CI checks: `cargo xtask <command>`.
+//!
+//! Every CI job in `.github/workflows/ci.yml` runs one `cargo xtask ci <job>`
+//! command, so each check can be run locally the same way.
+
+mod elf;
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const SERVER_TARGET: &str = "x86_64-unknown-linux-musl";
+
+const USAGE: &str = "\
+usage: cargo xtask <command>
+
+commands:
+  build-server [--release-id ID]   build the static neno-server (release, musl)
+  ci test                          cargo test --workspace (no containers, no display)
+  ci static-server [--release-id ID]
+                                   build neno-server and audit that it is fully static
+  ci hosts [--server-bin PATH] [--distro NAME]...
+                                   run neno-server on every container Host image
+                                   (builds the images; needs podman)
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["build-server", rest @ ..] => {
+            build_server(release_id(rest)).map(|path| println!("{}", path.display()))
+        }
+        ["ci", "test"] => ci_test(),
+        ["ci", "static-server", rest @ ..] => ci_static_server(release_id(rest)),
+        ["ci", "hosts", rest @ ..] => ci_hosts(rest),
+        _ => Err(USAGE.to_owned()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("xtask: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn release_id<'a>(args: &[&'a str]) -> Option<&'a str> {
+    option_value(args, "--release-id").into_iter().next()
+}
+
+/// Every value given for `--name VALUE`.
+fn option_value<'a>(args: &[&'a str], name: &str) -> Vec<&'a str> {
+    args.windows(2)
+        .filter(|pair| pair[0] == name)
+        .map(|pair| pair[1])
+        .collect()
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_owned()
+}
+
+fn cargo() -> Command {
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command.current_dir(workspace_root());
+    command
+}
+
+fn run(command: &mut Command) -> Result<(), String> {
+    eprintln!("xtask: running {command:?}");
+    let status = command
+        .status()
+        .map_err(|e| format!("running {command:?}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{command:?} failed: {status}"))
+    }
+}
+
+/// Builds the static `neno-server` and returns its path.
+fn build_server(release_id: Option<&str>) -> Result<PathBuf, String> {
+    let mut command = cargo();
+    command.args([
+        "build",
+        "--release",
+        "--package",
+        "neno-server",
+        "--target",
+        SERVER_TARGET,
+    ]);
+    if let Some(id) = release_id {
+        command.env("NENO_RELEASE_ID", id);
+    }
+    run(&mut command)?;
+    Ok(target_dir().join(SERVER_TARGET).join("release/neno-server"))
+}
+
+fn target_dir() -> PathBuf {
+    match env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) => workspace_root().join(dir),
+        None => workspace_root().join("target"),
+    }
+}
+
+fn ci_test() -> Result<(), String> {
+    run(cargo().args(["test", "--workspace"]))
+}
+
+fn ci_static_server(release_id: Option<&str>) -> Result<(), String> {
+    let server = build_server(release_id)?;
+    let bytes = std::fs::read(&server).map_err(|e| format!("{}: {e}", server.display()))?;
+    let problems = elf::static_problems(&bytes);
+    if !problems.is_empty() {
+        return Err(format!(
+            "{} is not fully static:\n  {}",
+            server.display(),
+            problems.join("\n  ")
+        ));
+    }
+    if !contains(&bytes, b"mimalloc") {
+        return Err(format!("{} does not link mimalloc", server.display()));
+    }
+    let output = Command::new(&server)
+        .arg("version")
+        .output()
+        .map_err(|e| format!("running {}: {e}", server.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} version failed: {}",
+            server.display(),
+            output.status
+        ));
+    }
+    println!(
+        "{}: fully static, mimalloc, {:.1} MiB\n{}",
+        server.display(),
+        bytes.len() as f64 / (1024.0 * 1024.0),
+        String::from_utf8_lossy(&output.stdout).trim_end()
+    );
+    Ok(())
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// Runs the container Host tests (`crates/neno-test-hosts/tests/hosts.rs`)
+/// against a static `neno-server`.
+fn ci_hosts(args: &[&str]) -> Result<(), String> {
+    let server = match option_value(args, "--server-bin").first() {
+        Some(path) => PathBuf::from(path),
+        None => build_server(None)?,
+    };
+    let server = server
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", server.display()))?;
+    let mut command = cargo();
+    command
+        .args([
+            "test",
+            "--package",
+            "neno-test-hosts",
+            "--test",
+            "hosts",
+            "--",
+        ])
+        .env("NENO_CONTAINER_TESTS", "1")
+        .env("NENO_SERVER_BIN", &server);
+    // Test names are the distro names with `_` for `-` and `.`.
+    for distro in option_value(args, "--distro") {
+        command.arg(distro.replace(['-', '.'], "_"));
+    }
+    run(&mut command)
+}

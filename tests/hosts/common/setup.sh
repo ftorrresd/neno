@@ -1,0 +1,21 @@
+#!/bin/sh
+# Turns a base image with OpenSSH installed into a neno test Host. Runs as
+# root at image build time, on every distribution, so it sticks to POSIX sh
+# and tools every image has.
+set -eu
+
+# The unprivileged test account. Its password equals its name.
+useradd --create-home --shell /bin/bash neno-test
+echo 'neno-test:neno-test' | chpasswd
+
+ssh-keygen -A
+
+# Without CAP_AUDIT_WRITE, pam_loginuid fails and sshd refuses every login.
+if [ -f /etc/pam.d/sshd ]; then
+    sed -i 's/^session[[:space:]]*required[[:space:]]*pam_loginuid\.so/session optional pam_loginuid.so/' /etc/pam.d/sshd
+fi
+
+# systemd leaves these behind in some images; they block non-root logins.
+rm -f /run/nologin /var/run/nologin
+
+install -m 0755 /tmp/neno-host/start /usr/local/sbin/neno-host-start

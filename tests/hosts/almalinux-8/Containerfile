@@ -1,0 +1,6 @@
+FROM docker.io/library/almalinux:8
+RUN dnf -y install openssh-server && dnf clean all
+COPY common/ /tmp/neno-host/
+RUN sh /tmp/neno-host/setup.sh && rm -rf /tmp/neno-host
+EXPOSE 22
+CMD ["/usr/local/sbin/neno-host-start"]

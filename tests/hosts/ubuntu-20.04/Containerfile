@@ -1,0 +1,8 @@
+FROM docker.io/library/ubuntu:20.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server \
+ && rm -rf /var/lib/apt/lists/*
+COPY common/ /tmp/neno-host/
+RUN sh /tmp/neno-host/setup.sh && rm -rf /tmp/neno-host
+EXPOSE 22
+CMD ["/usr/local/sbin/neno-host-start"]

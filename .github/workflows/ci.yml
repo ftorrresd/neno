@@ -1,0 +1,46 @@
+# Each job runs one `cargo xtask ci <job>`; run the same command locally.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "6"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci test
+
+  static-server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci static-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neno-server
+          path: target/x86_64-unknown-linux-musl/release/neno-server
+          if-no-files-found: error
+
+  hosts:
+    needs: static-server
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [almalinux-8, almalinux-9, ubuntu-20.04, ubuntu-24.04, debian-11, centos-7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - uses: actions/download-artifact@v4
+        with:
+          name: neno-server
+          path: server
+      - run: cargo xtask ci hosts --server-bin server/neno-server --distro ${{ matrix.distro }}
