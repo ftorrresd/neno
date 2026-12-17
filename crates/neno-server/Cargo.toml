@@ -1,0 +1,17 @@
+[package]
+name = "neno-server"
+description = "The remote half of neno: Session workers, the bridge and Transfers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+mimalloc = { version = "0.1", default-features = false }
+neno-proto = { path = "../neno-proto" }
+neno-vt = { path = "../neno-vt" }
+
+[lints]
+workspace = true

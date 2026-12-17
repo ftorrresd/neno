@@ -1,0 +1,25 @@
+#!/bin/sh
+# C compiler for the x86_64-unknown-linux-musl target: `zig cc` with Zig's
+# own musl headers. Cargo uses it through CC_x86_64_unknown_linux_musl in
+# .cargo/config.toml. Finds Zig like crates/neno-vt/build.rs does.
+zig="${NENO_ZIG:-}"
+if [ -z "$zig" ]; then
+    if command -v zig >/dev/null 2>&1; then
+        zig=zig
+    elif [ -x "$HOME/.local/bin/zig" ]; then
+        zig="$HOME/.local/bin/zig"
+    else
+        echo "zig-cc: Zig not found; install the version in .zig-version or set NENO_ZIG" >&2
+        exit 127
+    fi
+fi
+# cc-rs passes an LLVM triple (--target=x86_64-unknown-linux-musl) that Zig
+# does not parse; Zig gets its own target below instead.
+for arg; do
+    shift
+    case "$arg" in
+        --target=*) ;;
+        *) set -- "$@" "$arg" ;;
+    esac
+done
+exec "$zig" cc -target x86_64-linux-musl -mcpu=baseline "$@"
