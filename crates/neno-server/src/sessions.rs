@@ -28,8 +28,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, RenameSession, Terminate,
-    read_frame, write_frame,
+    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, PromptState,
+    RenameSession, Terminate, read_frame, write_frame,
 };
 
 use crate::connect::{ConnectError, connect};
@@ -80,6 +80,9 @@ pub struct SessionSummary {
     pub attachers: Option<u32>,
     /// When it was created, in seconds since the Unix epoch.
     pub created_at: u64,
+    /// What its shell's integration last reported at a prompt; `None` if
+    /// it hasn't, or the worker is not running.
+    pub prompt: Option<PromptState>,
 }
 
 /// Every Session on this machine, oldest first.
@@ -127,6 +130,7 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
         cwd: record.cwd,
         attachers: None,
         created_at: record.created_at,
+        prompt: None,
     };
     if !record.worker.is_running() {
         return Some(summary);
@@ -142,6 +146,7 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
                 .filter(|cwd| !cwd.as_os_str().is_empty())
                 .or(summary.cwd);
             summary.attachers = Some(info.attachers);
+            summary.prompt = info.prompt;
         }
         Err(RequestError::Connect(ConnectError::NoSuchSession(_))) => return None,
         Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
@@ -191,6 +196,11 @@ fn list_json(sessions: &[SessionSummary]) -> String {
                 "cwd": session.cwd.as_ref().map(|cwd| cwd.to_string_lossy()),
                 "attachers": session.attachers,
                 "created_at": session.created_at,
+                "prompt": session.prompt.as_ref().map(|prompt| serde_json::json!({
+                    "shell": prompt.shell,
+                    "prompts": prompt.prompts,
+                    "exit_status": prompt.exit_status,
+                })),
             })
         })
         .collect();

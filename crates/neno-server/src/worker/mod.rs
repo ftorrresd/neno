@@ -19,6 +19,7 @@
 
 mod clients;
 mod control;
+mod integration;
 mod outbox;
 mod presentation;
 mod programs;
@@ -33,14 +34,15 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use neno_proto::{
     Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_FRAME_LEN, Output,
-    Resized, SessionEnded, SessionInfo,
+    PromptState, Resized, SessionEnded, SessionInfo,
 };
 use neno_vt::Terminal;
 use rustix::process::Signal;
@@ -54,6 +56,7 @@ use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord, ShellRecord, session_name};
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, ClientId, Clients};
+use integration::Integration;
 use presentation::Presentation;
 pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
 use replay::ReplayBuffer;
@@ -205,6 +208,10 @@ struct SessionState {
     /// Connections that asked to terminate the Session, with their request
     /// IDs. Each gets a `SessionEnded` reply once it has Ended.
     terminate_requests: Vec<(ClientId, u64)>,
+    /// The worker's end of the shell's integration, if it has one.
+    integration: Option<Integration>,
+    /// What the shell's integration last reported at a prompt.
+    prompt: Option<PromptState>,
 }
 
 impl Worker {
@@ -226,7 +233,13 @@ impl Worker {
             cols: args.cols.max(1),
             rows: args.rows.max(1),
         };
-        let login = LoginShell::for_session(&session)?;
+        let mut login = LoginShell::for_session(&session)?;
+        let integration =
+            integration::prepare(&dir, &login.path).map(|(injection, integration)| {
+                login.args = injection.args;
+                login.env.extend(injection.env);
+                integration
+            });
         let presentation = Presentation::fallback();
         let pty = pty::open(size.cols, size.rows, presentation.cell)?;
         let shell = spawn_shell(&login, pty.slave)?;
@@ -284,6 +297,8 @@ impl Worker {
                 pty_open: true,
                 clients: Clients::new(args.replay_buffer),
                 terminate_requests: Vec::new(),
+                integration,
+                prompt: None,
             },
             session,
         })
@@ -353,6 +368,7 @@ impl Worker {
                     }
                 }
                 _ = rebind.recv() => self.rebind(),
+                _ = integration::readable(&state.integration) => state.read_prompt_reports(),
             }
         }
     }
@@ -431,6 +447,14 @@ impl Worker {
     }
 }
 
+/// Whether two paths lead to the same file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
 /// Sleeps until `deadline`, or forever if there is none.
 async fn sleep_until_or_never(deadline: Option<Instant>) {
     match deadline {
@@ -457,6 +481,8 @@ fn spawn_shell(login: &LoginShell, slave: OwnedFd) -> io::Result<tokio::process:
     command
         .arg("exec-shell")
         .arg(&login.path)
+        .arg("--")
+        .args(&login.args)
         .env_clear()
         .envs(login.env.iter().map(|(name, value)| (name, value)))
         .current_dir(&login.cwd)
@@ -490,14 +516,24 @@ impl SessionState {
                 .map(|cwd| cwd.as_os_str().as_bytes().to_vec())
                 .unwrap_or_default(),
             attachers: self.clients.attached(),
+            prompt: self.prompt.clone(),
         }
     }
 
     /// Reads the shell's working directory and records it if it changed.
+    /// The directory the shell last reported at a prompt is kept while it
+    /// is the same one: it names it the way the user does, through any
+    /// symbolic links.
     fn refresh_cwd(&mut self) {
-        let Ok(cwd) = fs::read_link(format!("/proc/{}/cwd", self.record.shell.pid)) else {
+        let proc_cwd = format!("/proc/{}/cwd", self.record.shell.pid);
+        let Ok(cwd) = fs::read_link(&proc_cwd) else {
             return;
         };
+        if let Some(recorded) = &self.record.cwd
+            && same_file(recorded, Path::new(&proc_cwd))
+        {
+            return;
+        }
         if self.record.cwd.as_ref() != Some(&cwd) {
             self.record.cwd = Some(cwd);
             self.save_record();

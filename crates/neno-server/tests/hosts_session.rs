@@ -3,7 +3,9 @@
 //! the same shell still running from a third login. Then name it, list it,
 //! and terminate it while it is attached and running a background job. And
 //! a program started in a detached Session gets answers to its terminal
-//! queries. And Control moves between two logins attached at once.
+//! queries. And Control moves between two logins attached at once. And the
+//! Host's own bash, with neno's shell integration, starts up and draws its
+//! prompts as a plain login bash does, and reports them.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
 //! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
@@ -399,6 +401,183 @@ fn answers_queries_while_detached_on_debian_11() {
 #[test]
 fn answers_queries_while_detached_on_centos_7() {
     check_queries_answered_while_detached(Distro::CentOS7);
+}
+
+/// The screen a remote attach shows, without its banners, which name the
+/// Session.
+fn screen_without_banners(attach: &RemoteAttach) -> String {
+    screen_of(&attach.output.bytes())
+        .lines()
+        .filter(|line| !line.starts_with("[attached"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The Host's bash with neno's integration, against the same bash started
+/// as a plain login shell, both reading the distribution's own login files
+/// plus a Starship-like prompt: the same screen and the same state after
+/// start-up. Then neno's Session reports its prompts, keeps history, has a
+/// `neno` command, and the prompt hook's cost is measured on this bash.
+fn check_bash_integration_over_ssh(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let ssh = Ssh::connect(distro);
+    let profile = ssh.dir.join("profile");
+    std::fs::write(
+        &profile,
+        format!(
+            "case $- in *i*) until [ -e ~/.go ]; do sleep 0.1; done ;; esac\n\
+             {}export NENO_TEST_RC=read\n",
+            common::bash::STARSHIP_LIKE
+        ),
+    )
+    .unwrap();
+    ssh.host
+        .copy_in(&profile, "/home/neno-test/profile", TEST_USER)
+        .unwrap();
+    ssh.run(
+        "cat ~/profile >>~/.bashrc; mkdir ~/plain ~/real; \
+         ln -s /bin/bash ~/plain/bash-plain; ln -s real ~/link",
+    );
+    let neno = ssh
+        .run(&format!("{SERVER} session create"))
+        .trim()
+        .to_owned();
+    let plain = ssh
+        .run(&format!(
+            "SHELL=$HOME/plain/bash-plain {SERVER} session create"
+        ))
+        .trim()
+        .to_owned();
+    let mut attaches = [ssh.attach(&neno), ssh.attach(&plain)];
+    ssh.run("touch ~/.go");
+
+    // The same lines, one per prompt, in both shells.
+    let lines = [
+        "(exit 3)",
+        "",
+        "true",
+        "cd ~/link && (exit 4)",
+        "echo done-$((6 * 7))",
+    ];
+    for attach in &mut attaches {
+        for (typed, line) in lines.iter().enumerate() {
+            attach.wait_for("a prompt", |_| {
+                common::bash::prompts_drawn(&screen_without_banners(attach)) > typed
+            });
+            std::thread::sleep(Duration::from_millis(500));
+            attach.type_bytes(format!("{line}\r").as_bytes());
+        }
+        attach.wait_for_line("the last command", |line| line == "done-42");
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let neno_screen = screen_without_banners(&attaches[0]);
+        let plain_screen = screen_without_banners(&attaches[1]);
+        if neno_screen == plain_screen {
+            assert!(
+                neno_screen.contains("[3 ran quick] $\n[3 ran quick] $ true\n"),
+                "{neno_screen}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "neno's bash shows\n{neno_screen}\nwhere plain bash shows\n{plain_screen}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let listed = list(&ssh);
+    let session = listed
+        .iter()
+        .find(|entry| entry["session_id"] == neno)
+        .unwrap();
+    assert_eq!(session["prompt"]["shell"], "bash", "{session}");
+    assert_eq!(session["cwd"], format!("/home/{TEST_USER}/link"));
+    let history = ssh.run("cat ~/.bash_history");
+    assert!(
+        history
+            .lines()
+            .filter(|line| *line == "cd ~/link && (exit 4)")
+            .count()
+            == 1,
+        "{history}"
+    );
+
+    // The state after start-up.
+    for (attach, name) in attaches.iter_mut().zip(["neno", "plain"]) {
+        attach.type_bytes(format!("{}\r", common::bash::dump_state(name)).as_bytes());
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while ssh
+        .run("ls ~/state-neno ~/state-plain 2>/dev/null | wc -l")
+        .trim()
+        != "2"
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no state from neno's bash:\n{}\nor from plain bash:\n{}",
+            screen_without_banners(&attaches[0]),
+            screen_without_banners(&attaches[1])
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let dumps = ssh.run("cat ~/state-neno; echo '<<neno|plain>>'; cat ~/state-plain");
+    let (neno_dump, plain_dump) = dumps.split_once("<<neno|plain>>\n").unwrap();
+    common::bash::assert_same_state(neno_dump, plain_dump);
+    assert!(neno_dump.contains("NENO_TEST_RC=\"read\""), "{neno_dump}");
+
+    let [mut attach, _] = attaches;
+    attach.type_bytes(b"tr '\\0' ' ' </proc/$$/cmdline; echo\r");
+    attach.wait_for_line("the shell's command line", |line| line == "-bash --posix");
+    attach.type_bytes(b"neno version | grep release-id\r");
+    attach.wait_for_line("neno's Release", |line| line.starts_with("release-id: "));
+
+    attach.type_bytes(
+        b"TIMEFORMAT=%R; time for ((i = 0; i < 1000; i++)); do ${__neno_hook-}; done\r",
+    );
+    let seconds: f64 = attach
+        .wait_for_line("the time taken", |line| line.parse::<f64>().is_ok())
+        .parse()
+        .unwrap();
+    let per_prompt = Duration::from_secs_f64(seconds / 1000.0);
+    eprintln!(
+        "{}: neno's prompt hook takes {per_prompt:?} per prompt",
+        distro.name()
+    );
+    assert!(per_prompt < Duration::from_micros(250), "{per_prompt:?}");
+}
+
+#[test]
+fn integrates_bash_on_almalinux_8() {
+    check_bash_integration_over_ssh(Distro::AlmaLinux8);
+}
+
+#[test]
+fn integrates_bash_on_almalinux_9() {
+    check_bash_integration_over_ssh(Distro::AlmaLinux9);
+}
+
+#[test]
+fn integrates_bash_on_ubuntu_20_04() {
+    check_bash_integration_over_ssh(Distro::Ubuntu2004);
+}
+
+#[test]
+fn integrates_bash_on_ubuntu_24_04() {
+    check_bash_integration_over_ssh(Distro::Ubuntu2404);
+}
+
+#[test]
+fn integrates_bash_on_debian_11() {
+    check_bash_integration_over_ssh(Distro::Debian11);
+}
+
+#[test]
+fn integrates_bash_on_centos_7() {
+    check_bash_integration_over_ssh(Distro::CentOS7);
 }
 
 /// Ctrl+]: takes Control back in a read-only debug attach.
