@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::zsh::{assert_same_state, dump_state};
-use common::{Attacher, Sandbox, proc_list};
+use common::{Sandbox, proc_list};
 
 /// The zsh to test with, if this machine has one.
 fn zsh() -> Option<PathBuf> {
@@ -598,7 +598,7 @@ fn the_prompt_and_the_user_s_hooks_see_the_exit_status_as_without_neno() {
 }
 
 #[test]
-fn the_prompt_hook_costs_little() {
+fn the_prompt_hooks_cost_less_than_a_fork() {
     let Some(zsh) = zsh() else { return };
     for rc in [
         // zsh writes the history file on exit: neno's hook hands the
@@ -612,24 +612,19 @@ fn the_prompt_hook_costs_little() {
         let session = sandbox.create_session();
         let mut attacher = sandbox.attach(&session);
         let (before, _) = sandbox.next_prompt(&session, 0).0;
-        let per_prompt = time_prompt_hooks(&mut attacher);
-        eprintln!("neno's prompt hooks take {per_prompt:?} per prompt");
+        attacher.type_bytes(format!("{}\n", common::zsh::TIME_HOOKS).as_bytes());
+        let line = attacher.wait_for_line("the times taken", |line| {
+            common::zsh::hook_and_fork(line).is_some()
+        });
+        let (hook, fork) = common::zsh::hook_and_fork(&line).unwrap();
+        eprintln!("neno's prompt hooks take {hook:?} per prompt, a fork {fork:?}");
         assert!(
-            per_prompt < Duration::from_micros(250),
-            "{per_prompt:?} per prompt with {rc}"
+            hook < fork,
+            "{hook:?} per prompt, a fork {fork:?}, with {rc}"
         );
-        let (after, _) = sandbox.next_prompt(&session, before + 1000).0;
-        assert!(after > before + 1000);
+        let (after, _) = sandbox.next_prompt(&session, before + 3000).0;
+        assert!(after > before + 3000);
     }
-}
-
-/// What neno's hooks cost per prompt.
-fn time_prompt_hooks(attacher: &mut Attacher) -> Duration {
-    attacher.type_bytes(format!("{}\n", common::zsh::TIME_HOOKS).as_bytes());
-    let line = attacher.wait_for_line("the time taken", |line| {
-        common::zsh::per_prompt(line).is_some()
-    });
-    common::zsh::per_prompt(&line).unwrap()
 }
 
 #[test]

@@ -294,18 +294,18 @@ fn check_zsh_integration_over_ssh(distro: Distro, setup: Setup) {
     if setup == Setup::Plain {
         let before = prompts_reported(&ssh, &neno);
         attach.type_bytes(format!("{}\r", common::zsh::TIME_HOOKS).as_bytes());
-        let line = attach.wait_for_line("the time taken", |line| {
-            common::zsh::per_prompt(line).is_some()
+        let line = attach.wait_for_line("the times taken", |line| {
+            common::zsh::hook_and_fork(line).is_some()
         });
-        let per_prompt = common::zsh::per_prompt(&line).unwrap();
+        let (hook, fork) = common::zsh::hook_and_fork(&line).unwrap();
         eprintln!(
-            "{}: neno's zsh hooks take {per_prompt:?} per prompt",
+            "{}: neno's zsh hooks take {hook:?} per prompt, a fork {fork:?}",
             distro.name()
         );
-        assert!(per_prompt < Duration::from_micros(250), "{per_prompt:?}");
+        assert!(hook < fork, "{hook:?} per prompt, a fork {fork:?}");
         // Each round reported a prompt.
         wait_on_host(&ssh, "the reports", "true", |_| {
-            prompts_reported(&ssh, &neno) > before + 1000
+            prompts_reported(&ssh, &neno) > before + 3000
         });
     }
 }

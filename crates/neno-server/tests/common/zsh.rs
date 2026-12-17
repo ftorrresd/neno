@@ -99,17 +99,22 @@ pub fn assert_same_state(neno_dump: &str, plain_dump: &str) {
     );
 }
 
-/// A command line that runs neno's hooks as zsh runs them around a
-/// command, a thousand times, three times over, and prints `took=` and the
-/// seconds the fastest thousand took (the others may have shared the
-/// machine with other work). Each round reports a prompt.
-pub const TIME_HOOKS: &str = "zmodload zsh/datetime; typeset -F best=1e9 d; \
-    repeat 3 { s=$EPOCHREALTIME; repeat 1000 { __neno_addhistory x; __neno_preexec x x x; \
-    __neno_precmd }; (( d = EPOCHREALTIME - s, best = d < best ? d : best )) }; \
-    print took=$best";
+/// A command line that times neno's hooks, run as zsh runs them around a
+/// command, against a fork (`$(:)`, the least a hook that ran a program
+/// would cost), in the same shell, in turns, three times over; then prints
+/// the fastest times each took, in seconds: `hook=<s> fork=<s>`. A machine
+/// shared with other work slows both alike. Each hook round reports a
+/// prompt.
+pub const TIME_HOOKS: &str = "zmodload zsh/datetime; typeset -F h=1e9 f=1e9 d; repeat 3 { \
+    s=$EPOCHREALTIME; repeat 1000 { __neno_addhistory x; __neno_preexec x x x; __neno_precmd }; \
+    (( d = (EPOCHREALTIME - s) / 1000, h = d < h ? d : h )); \
+    s=$EPOCHREALTIME; repeat 100 { : $(:) }; (( d = (EPOCHREALTIME - s) / 100, f = d < f ? d : f )) \
+    }; print hook=$h fork=$f";
 
-/// The time one round of [`TIME_HOOKS`] took, from the line it printed.
-pub fn per_prompt(line: &str) -> Option<std::time::Duration> {
-    let seconds: f64 = line.strip_prefix("took=")?.parse().ok()?;
-    Some(std::time::Duration::from_secs_f64(seconds / 1000.0))
+/// What one round of neno's hooks and one fork took, from the line
+/// [`TIME_HOOKS`] printed.
+pub fn hook_and_fork(line: &str) -> Option<(std::time::Duration, std::time::Duration)> {
+    let (hook, fork) = line.strip_prefix("hook=")?.split_once(" fork=")?;
+    let seconds = |s: &str| s.parse().ok().map(std::time::Duration::from_secs_f64);
+    Some((seconds(hook)?, seconds(fork)?))
 }
