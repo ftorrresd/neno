@@ -1,0 +1,228 @@
+//! bash shell integration: a Session's bash starts as `-bash --posix` with
+//! `ENV` pointing at neno's script, which reads the user's login files as
+//! bash would and then installs neno's prompt hook. At each prompt the hook
+//! tells the worker, over a private channel, where the shell is and how the
+//! last command ended, and hands the command over for the Session's own
+//! history and the user's history file. The user's files are never edited.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::Sandbox;
+
+/// The directories of this sandbox's Sessions.
+fn session_dir(sandbox: &Sandbox, session: &str) -> PathBuf {
+    let machines = sandbox.state_home.join("neno/machines");
+    let machine = fs::read_dir(&machines)
+        .unwrap()
+        .next()
+        .expect("a machine directory")
+        .unwrap()
+        .path();
+    machine.join("sessions").join(session)
+}
+
+/// A NUL-separated `/proc/<pid>/<file>`, as a list.
+fn proc_list(pid: u32, file: &str) -> Vec<String> {
+    let bytes = fs::read(format!("/proc/{pid}/{file}")).unwrap();
+    bytes
+        .split(|&b| b == 0)
+        .filter(|item| !item.is_empty())
+        .map(|item| String::from_utf8_lossy(item).into_owned())
+        .collect()
+}
+
+fn write(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn bash_starts_in_posix_mode_with_neno_s_script_and_reads_the_login_files() {
+    let sandbox = Sandbox::new();
+    write(
+        &sandbox.home.join(".bash_profile"),
+        "PS1='$ '\nunset PROMPT_COMMAND\nread_by_login=bash_profile\n",
+    );
+    // bash reads only the first of these that exists.
+    write(&sandbox.home.join(".profile"), "read_by_login=profile\n");
+    // A login shell doesn't read .bashrc unless the profile says so.
+    write(&sandbox.home.join(".bashrc"), "read_bashrc=yes\n");
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let shell = attacher.shell_pid();
+
+    assert_eq!(proc_list(shell, "cmdline"), ["-bash", "--posix"]);
+    let env = proc_list(shell, "environ");
+    let script = env
+        .iter()
+        .find_map(|var| var.strip_prefix("ENV="))
+        .expect("bash starts with ENV set");
+    assert!(
+        Path::new(script).starts_with(session_dir(&sandbox, &session)),
+        "ENV={script} is not in the Session's private directory"
+    );
+
+    attacher.type_bytes(
+        b"echo \"posix=$(shopt -qo posix && echo on || echo off) \
+          login=$(shopt -q login_shell && echo yes || echo no) \
+          env=${ENV-unset} pc=${POSIXLY_CORRECT-unset} \
+          profile=$read_by_login rc=${read_bashrc-unread}\"\n",
+    );
+    attacher.wait_for_line("the shell's startup state", |line| {
+        line == "posix=off login=yes env=unset pc=unset profile=bash_profile rc=unread"
+    });
+}
+
+/// What `bash` holds after start-up: variables, functions, aliases,
+/// options, traps and umask, one entry per item, from the dump that
+/// [`DUMP_STATE`] wrote.
+fn shell_state(dump: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for line in dump.lines() {
+        let starts_entry = ["declare ", "alias ", "trap ", "flags=", "umask=", "shopt "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+            || entries.is_empty();
+        if starts_entry {
+            entries.push(line.to_owned());
+        } else {
+            // A value that spans lines.
+            let last = entries.last_mut().unwrap();
+            last.push('\n');
+            last.push_str(line);
+        }
+    }
+    entries
+}
+
+/// The variable or function an entry of [`shell_state`] is about.
+fn entry_name(entry: &str) -> Option<&str> {
+    let rest = entry.strip_prefix("declare ")?;
+    let rest = rest.split_once(' ')?.1;
+    Some(rest.split(['=', ' ', '\n']).next().unwrap_or(rest))
+}
+
+/// Dumps a shell's state to `~/state-$1`, renamed into place when done.
+const DUMP_STATE: &str = "{ declare -p; declare -F; alias; \
+    shopt | sed 's/^/shopt /'; set -o | sed 's/^/shopt -o /'; trap -p; \
+    echo \"flags=$-\"; echo \"umask=$(umask)\"; } >~/.state 2>&1; mv ~/.state ~/state-";
+
+/// Variables that differ between any two shells, or that only say which
+/// program runs.
+const DYNAMIC: &[&str] = &[
+    "_",
+    "BASH",
+    "BASHPID",
+    "BASH_ARGC",
+    "BASH_ARGV",
+    "BASH_ARGV0",
+    "BASH_COMMAND",
+    "BASH_LINENO",
+    "BASH_SOURCE",
+    "COLUMNS",
+    "EPOCHREALTIME",
+    "EPOCHSECONDS",
+    "FUNCNAME",
+    "HISTCMD",
+    "LINENO",
+    "LINES",
+    "NENO_SESSION_ID",
+    "OLDPWD",
+    "PIPESTATUS",
+    "PPID",
+    "RANDOM",
+    "SECONDS",
+    "SHELL",
+    "SRANDOM",
+];
+
+#[test]
+fn bash_starts_up_like_a_plain_login_shell() {
+    let sandbox = Sandbox::new();
+    // Like many distributions' skeleton files: the profile reads .bashrc.
+    write(
+        &sandbox.home.join(".bash_profile"),
+        "if [ -f ~/.bashrc ]; then . ~/.bashrc; fi\n\
+         PATH=\"$HOME/bin:$PATH\"\n\
+         export EDITOR=vi\n\
+         shopt -s globstar\n",
+    );
+    write(
+        &sandbox.home.join(".bashrc"),
+        "PS1='$ '\n\
+         unset PROMPT_COMMAND\n\
+         HISTCONTROL=ignoreboth\n\
+         declare -i counter=1\n\
+         alias ll='ls -l'\n\
+         greet() { echo hello; }\n\
+         set -o noclobber\n",
+    );
+    // The same bash under another name is a plain login shell to neno.
+    let plain_bash = sandbox.root.join("plain/bash-plain");
+    fs::create_dir_all(plain_bash.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/bin/bash", &plain_bash).unwrap();
+
+    let neno = sandbox.create_session();
+    let plain = sandbox.create_session_with(|command| {
+        command.env("SHELL", &plain_bash);
+    });
+    for (session, name) in [(&neno, "neno"), (&plain, "plain")] {
+        let mut attacher = sandbox.attach(session);
+        attacher.shell_pid();
+        attacher.type_bytes(format!("{DUMP_STATE}{name}\n").as_bytes());
+        common::wait_for("the shell's state", || {
+            sandbox
+                .home
+                .join(format!("state-{name}"))
+                .exists()
+                .then_some(())
+        });
+    }
+    let read = |name: &str| fs::read_to_string(sandbox.home.join(format!("state-{name}"))).unwrap();
+    let (neno_dump, plain_dump) = (read("neno"), read("plain"));
+    let neno_state = shell_state(&neno_dump);
+    let plain_state = shell_state(&plain_dump);
+    let comparable = |state: &[String]| -> Vec<String> {
+        state
+            .iter()
+            .filter(|entry| match entry_name(entry) {
+                Some(name) => {
+                    !DYNAMIC.contains(&name)
+                        && !name.starts_with("__neno")
+                        && name != "neno"
+                        && name != "PROMPT_COMMAND"
+                }
+                None => true,
+            })
+            .cloned()
+            .collect()
+    };
+    let neno_only: Vec<String> = comparable(&neno_state)
+        .into_iter()
+        .filter(|entry| !plain_state.contains(entry))
+        .collect();
+    let plain_only: Vec<String> = comparable(&plain_state)
+        .into_iter()
+        .filter(|entry| !neno_state.contains(entry))
+        .collect();
+    assert!(
+        neno_only.is_empty() && plain_only.is_empty(),
+        "neno's bash differs from a plain login bash:\nonly in neno's: {neno_only:#?}\n\
+         only in the plain one: {plain_only:#?}"
+    );
+    // The files were read at all.
+    assert!(neno_state.iter().any(|entry| entry == "alias ll='ls -l'"));
+    assert!(
+        neno_state
+            .iter()
+            .any(|entry| entry.starts_with("declare -x EDITOR=\"vi\""))
+    );
+    assert!(
+        neno_state
+            .iter()
+            .any(|entry| entry.starts_with("declare -x PATH=\"")
+                && entry.contains(&format!("{}/bin:", sandbox.home.display())))
+    );
+}

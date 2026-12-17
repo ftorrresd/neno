@@ -10,6 +10,7 @@ mod release;
 mod sessions;
 mod worker;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -55,7 +56,12 @@ enum Command {
     },
     /// Become a Session's login shell (started by its worker on the PTY).
     #[command(hide = true)]
-    ExecShell { shell: PathBuf },
+    ExecShell {
+        shell: PathBuf,
+        /// The shell's arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -125,7 +131,7 @@ fn main() -> ExitCode {
             rows,
             name,
         }),
-        Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
+        Command::ExecShell { shell, args } => worker::shell::exec_login_shell(&shell, &args),
     }
 }
 

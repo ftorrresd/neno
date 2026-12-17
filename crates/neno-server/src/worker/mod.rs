@@ -18,6 +18,7 @@
 //!    `/dev/null`.
 
 mod clients;
+mod integration;
 mod programs;
 mod pty;
 pub mod shell;
@@ -203,7 +204,11 @@ impl Worker {
             cols: args.cols.max(1),
             rows: args.rows.max(1),
         };
-        let login = LoginShell::for_session(&session)?;
+        let mut login = LoginShell::for_session(&session)?;
+        if let Some(injection) = integration::prepare(&dir, &login.path)? {
+            login.args = injection.args;
+            login.env.extend(injection.env);
+        }
         let pty = pty::open(size.cols, size.rows)?;
         let shell = spawn_shell(&login, pty.slave)?;
         let shell_pid = shell
@@ -424,6 +429,8 @@ fn spawn_shell(login: &LoginShell, slave: OwnedFd) -> io::Result<tokio::process:
     command
         .arg("exec-shell")
         .arg(&login.path)
+        .arg("--")
+        .args(&login.args)
         .env_clear()
         .envs(login.env.iter().map(|(name, value)| (name, value)))
         .current_dir(&login.cwd)
