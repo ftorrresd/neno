@@ -3,7 +3,8 @@
 //! the same shell still running from a third login. Then name it, list it,
 //! and terminate it while it is attached and running a background job. And
 //! a program started in a detached Session gets answers to its terminal
-//! queries.
+//! queries. And a Session's saved screen can be exported once its worker
+//! was killed.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
 //! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
@@ -399,4 +400,68 @@ fn answers_queries_while_detached_on_debian_11() {
 #[test]
 fn answers_queries_while_detached_on_centos_7() {
     check_queries_answered_while_detached(Distro::CentOS7);
+}
+
+/// A Session's screen is saved on the Host: once its worker is killed, the
+/// Session is listed as interrupted and `session export` still prints its
+/// screen, read with the Host's own file system and kernel.
+fn check_export_after_the_worker_dies(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let ssh = Ssh::connect(distro);
+    let session = ssh.run(&format!("{SERVER} session create"));
+    let session = session.trim();
+    let mut attach = ssh.attach(session);
+    attach.type_bytes(b"echo saved-$((6*7))\r");
+    attach.wait_for_line("the output", |line| line == "saved-42");
+    attach.detach();
+
+    ssh.run(&format!(
+        "record=$(echo ~/.local/state/neno/machines/*/sessions/{session}/session.json); \
+         worker=$(tr -d ' \\n' < $record | sed 's/.*\"worker\":{{\"pid\":\\([0-9]*\\).*/\\1/'); \
+         kill -9 $worker; \
+         while kill -0 $worker 2>/dev/null; do sleep 0.1; done"
+    ));
+    assert_eq!(list(&ssh)[0]["state"], "interrupted");
+
+    let exported = ssh.run(&format!("{SERVER} session export {session}"));
+    let screen = screen_of(exported.as_bytes());
+    let lines: Vec<&str> = screen.lines().collect();
+    let echo = lines
+        .iter()
+        .position(|line| line.ends_with("echo saved-$((6*7))"))
+        .unwrap_or_else(|| panic!("no command line in the export:\n{screen}"));
+    assert_eq!(lines.get(echo + 1), Some(&"saved-42"), "{screen}");
+}
+
+#[test]
+fn exports_the_saved_screen_after_the_worker_dies_on_almalinux_8() {
+    check_export_after_the_worker_dies(Distro::AlmaLinux8);
+}
+
+#[test]
+fn exports_the_saved_screen_after_the_worker_dies_on_almalinux_9() {
+    check_export_after_the_worker_dies(Distro::AlmaLinux9);
+}
+
+#[test]
+fn exports_the_saved_screen_after_the_worker_dies_on_ubuntu_20_04() {
+    check_export_after_the_worker_dies(Distro::Ubuntu2004);
+}
+
+#[test]
+fn exports_the_saved_screen_after_the_worker_dies_on_ubuntu_24_04() {
+    check_export_after_the_worker_dies(Distro::Ubuntu2404);
+}
+
+#[test]
+fn exports_the_saved_screen_after_the_worker_dies_on_debian_11() {
+    check_export_after_the_worker_dies(Distro::Debian11);
+}
+
+#[test]
+fn exports_the_saved_screen_after_the_worker_dies_on_centos_7() {
+    check_export_after_the_worker_dies(Distro::CentOS7);
 }
