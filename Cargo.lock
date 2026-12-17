@@ -1716,6 +1716,7 @@ dependencies = [
  "neno-proto",
  "neno-test-hosts",
  "neno-vt",
+ "prost",
  "russh",
  "rustix",
  "schemars",
