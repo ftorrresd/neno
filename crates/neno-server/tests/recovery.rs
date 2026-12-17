@@ -876,3 +876,71 @@ fn terminating_a_session_recovered_meanwhile_ends_it_through_its_worker() {
     common::wait_for("the worker to end", || (!is_running(worker)).then_some(()));
     assert!(!dir.exists());
 }
+
+// ---- Shutting down ----
+
+/// A shell with something on its screen, typed through the debug attach.
+fn session_showing(sandbox: &Sandbox, text: &str) -> (String, u32, u32) {
+    let id = sandbox.create_session();
+    let mut attacher = sandbox.attach(&id);
+    attacher.type_bytes(format!("echo {text}-$((1+1))\n").as_bytes());
+    attacher.wait_for_line("the output", |line| line == format!("{text}-2"));
+    assert!(attacher.detach().success());
+    let worker = sandbox.worker_pid(&id).unwrap();
+    let shell = sandbox.shell_pid_of(&id).unwrap();
+    (id, worker, shell)
+}
+
+#[test]
+fn a_worker_told_to_stop_keeps_its_session_interrupted() {
+    let sandbox = Sandbox::booted();
+    let (id, worker, _) = session_showing(&sandbox, "stopped");
+    let socket = std::path::PathBuf::from(sandbox.record(&id).unwrap()["socket"].as_str().unwrap());
+    assert!(socket.exists());
+
+    kill(worker, "TERM");
+    common::wait_for("the worker to stop", || (!is_running(worker)).then_some(()));
+
+    assert!(!socket.exists(), "the worker removed its socket");
+    assert_eq!(sandbox.listed(&id).unwrap()["state"], "interrupted");
+    let export = sandbox.run(&["session", "export", &id]);
+    assert!(export.status.success(), "{export:?}");
+    assert!(String::from_utf8_lossy(&export.stdout).contains("stopped-2"));
+}
+
+#[test]
+fn a_shell_killed_by_a_shutdown_just_before_its_worker_leaves_the_session_interrupted() {
+    let sandbox = Sandbox::booted();
+    let (id, worker, shell) = session_showing(&sandbox, "shutdown");
+
+    // systemd stops a login's processes in no order the worker can count
+    // on: here the shell goes first.
+    kill(shell, "HUP");
+    std::thread::sleep(Duration::from_millis(100));
+    kill(worker, "TERM");
+    common::wait_for("the worker to stop", || (!is_running(worker)).then_some(()));
+
+    let listed = sandbox.listed(&id).expect("the Session is still there");
+    assert_eq!(listed["state"], "interrupted");
+    sandbox.reboot();
+    let attacher = sandbox.attach(&id);
+    attacher.wait_for_line("the banner", |line| line.contains("This machine restarted"));
+    assert!(
+        attacher.screen().contains("shutdown-2"),
+        "{}",
+        attacher.screen()
+    );
+}
+
+#[test]
+fn a_shell_killed_on_its_own_still_ends_its_session() {
+    let sandbox = Sandbox::booted();
+    let (id, worker, shell) = session_showing(&sandbox, "killed");
+
+    kill(shell, "KILL");
+
+    common::wait_for("the worker to end the Session", || {
+        (!is_running(worker)).then_some(())
+    });
+    assert!(sandbox.listed(&id).is_none(), "Ended: its state is gone");
+}

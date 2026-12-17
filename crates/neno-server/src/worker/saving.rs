@@ -264,6 +264,16 @@ impl Saving {
         }
     }
 
+    /// Waits for the running job and syncs what the journal holds: the
+    /// worker stops, and the Session stays Interrupted.
+    pub(super) async fn flush(&mut self) {
+        self.finish().await;
+        if self.sync_at.is_some() {
+            self.sync();
+            self.finish().await;
+        }
+    }
+
     /// Arms a snapshot for `at`, or keeps an earlier one, but never before
     /// [`Saving::not_before`].
     fn arm_snapshot(&mut self, at: Instant) {

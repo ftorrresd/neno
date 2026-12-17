@@ -16,6 +16,14 @@
 //!    write the Session record.
 //! 4. Report `ready` (or `error: <reason>`) on stdout, then point stdout at
 //!    `/dev/null`.
+//!
+//! The Session is Ended when its shell exits or is terminated: its state is
+//! deleted. SIGTERM stops the worker instead, as a shutdown does: the
+//! journal is synced and the socket removed, but the state stays, and the
+//! Session is Interrupted until it is Recovered. A shutdown signals every
+//! process at about the same time, so a shell killed by a signal may die
+//! just before its worker hears of the shutdown: the worker then waits
+//! [`SHUTDOWN_GRACE`] for a SIGTERM before it ends the Session.
 
 mod clients;
 mod control;
@@ -74,6 +82,11 @@ const READ_CHUNK: usize = 64 * 1024;
 /// How often a terminated Session's programs are killed again while its
 /// shell has not been reaped.
 const KILL_RETRY: Duration = Duration::from_millis(200);
+
+/// How long a worker whose shell was killed by a signal waits for its own
+/// SIGTERM before it ends the Session: in a shutdown, the shell may go
+/// first.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 /// The most input queued for the PTY. Input arriving while it is full is
 /// dropped whole, so an escape sequence is never torn.
@@ -403,6 +416,13 @@ impl Worker {
                 return ExitCode::FAILURE;
             }
         };
+        let mut stopping = match signal(SignalKind::terminate()) {
+            Ok(signal) => signal,
+            Err(error) => {
+                log(format_args!("cannot handle SIGTERM: {error}"));
+                return ExitCode::FAILURE;
+            }
+        };
         let mut buf = vec![0u8; READ_CHUNK];
         // Set once the Session is being terminated: when programs that
         // ignored the hang-up get killed.
@@ -412,8 +432,9 @@ impl Worker {
             let writing = state.pty_open && !state.pty_input.is_empty();
             tokio::select! {
                 status = self.shell.wait() => {
-                    return self.end(status, kill_at).await;
+                    return self.end(status, kill_at, &mut stopping).await;
                 }
+                _ = stopping.recv() => return self.stop().await,
                 accepted = self.listener.socket.accept() => match accepted {
                     Ok((stream, _)) => state.clients.accept(stream, &events_tx),
                     Err(error) => log(format_args!("accept failed: {error}")),
@@ -486,12 +507,35 @@ impl Worker {
         }
     }
 
+    /// SIGTERM: the machine is shutting down, or someone stopped the
+    /// worker. The Session stays, Interrupted: what was saved is synced, the
+    /// socket removed and the connections closed, without a word of an end.
+    async fn stop(mut self) -> ExitCode {
+        log(format_args!(
+            "stopped by SIGTERM: Session {} is Interrupted",
+            self.session
+        ));
+        self.listener.remove_file();
+        self.state.saving.flush().await;
+        self.state
+            .clients
+            .close_all(Duration::from_millis(500))
+            .await;
+        ExitCode::SUCCESS
+    }
+
     /// The shell exited, or was terminated: the Session is Ended. When it
     /// was terminated, the programs left in it are finished off. Attachers
     /// get the last output; then the Session's socket and state are deleted,
     /// and only then is everyone told, so whoever hears of the end no longer
-    /// finds the Session.
-    async fn end(mut self, status: io::Result<ExitStatus>, kill_at: Option<Instant>) -> ExitCode {
+    /// finds the Session. A shell killed by a signal may be a shutdown's
+    /// doing: a SIGTERM within [`SHUTDOWN_GRACE`] stops the worker instead.
+    async fn end(
+        mut self,
+        status: io::Result<ExitStatus>,
+        kill_at: Option<Instant>,
+        stopping: &mut tokio::signal::unix::Signal,
+    ) -> ExitCode {
         let state = &mut self.state;
         let terminated = kill_at.is_some();
         if let Some(kill_at) = kill_at {
@@ -508,6 +552,17 @@ impl Worker {
             Ok(status) => (status.code(), status.signal()),
             Err(_) => (None, None),
         };
+        // A shell that dies of a signal reports it, or exits with 128 plus
+        // its number (zsh after SIGHUP).
+        let killed = signal.is_some() || exit_code.is_some_and(|code| code > 128);
+        if !terminated
+            && killed
+            && tokio::time::timeout(SHUTDOWN_GRACE, stopping.recv())
+                .await
+                .is_ok()
+        {
+            return self.stop().await;
+        }
         log(format_args!(
             "Session {} ended: exit code {exit_code:?}, signal {signal:?}, terminated {terminated}",
             self.session
