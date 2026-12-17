@@ -172,6 +172,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-test-hosts", "hosts"),
     ("neno-client-core", "ssh"),
+    ("neno-client-core", "install"),
     ("neno-client-core", "ssh_config"),
     ("neno-server", "hosts_session"),
     ("neno-client-core", "auth"),

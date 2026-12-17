@@ -150,6 +150,20 @@ fn definition_hash(hosts: &Path, distro: Distro) -> io::Result<String> {
         .collect())
 }
 
+/// How to start a [`Host`] differently from its image's defaults.
+#[derive(Clone, Debug, Default)]
+pub struct HostOptions {
+    /// Extra `podman run` arguments, such as
+    /// `["--tmpfs", "/home/neno-test:rw,noexec"]`.
+    pub podman_args: Vec<String>,
+    /// Shell commands run as root inside the container before sshd starts,
+    /// such as editing `/etc/ssh/sshd_config`.
+    pub root_setup: Option<String>,
+    /// Extra sshd arguments, such as `["-o", "KbdInteractiveAuthentication=yes"]`.
+    /// Options on sshd's command line override its configuration files.
+    pub sshd_args: Vec<String>,
+}
+
 /// A running container Host. Dropping it removes the container.
 pub struct Host {
     distro: Distro,
@@ -161,16 +175,15 @@ impl Host {
     /// Starts a Host of `distro`, building its image first if needed, and
     /// waits until its sshd answers.
     pub fn start(distro: Distro) -> io::Result<Host> {
-        Host::start_with_sshd_options(distro, &[])
+        Host::start_with(distro, &HostOptions::default())
     }
 
-    /// Like [`Host::start`], with extra arguments for sshd, such as
-    /// `["-o", "KbdInteractiveAuthentication=yes"]`. Options given on the
-    /// command line override sshd's configuration files.
-    pub fn start_with_sshd_options(distro: Distro, sshd_options: &[&str]) -> io::Result<Host> {
+    /// Like [`Host::start`], with extra container arguments, root setup
+    /// commands and sshd arguments.
+    pub fn start_with(distro: Distro, options: &HostOptions) -> io::Result<Host> {
         let image = ensure_image(distro)?;
         ensure_network()?;
-        let mut args = vec![
+        let mut args: Vec<&str> = vec![
             "run",
             "--detach",
             "--network",
@@ -179,20 +192,20 @@ impl Host {
             "127.0.0.1::22",
             "--label",
             "neno-test-host",
-            &image,
         ];
-        if !sshd_options.is_empty() {
-            // The image's own entry point, plus the options.
-            args.extend([
-                "sh",
-                "-c",
-                "mkdir -p /run/sshd && exec /usr/sbin/sshd -D -e \"$@\"",
-                "sshd",
-            ]);
-            args.extend_from_slice(sshd_options);
+        args.extend(options.podman_args.iter().map(String::as_str));
+        args.push(&image);
+        let script;
+        if options.root_setup.is_some() || !options.sshd_args.is_empty() {
+            // The image's own entry point, after the setup, with the options.
+            script = format!(
+                "{}\nmkdir -p /run/sshd && exec /usr/sbin/sshd -D -e \"$@\"",
+                options.root_setup.as_deref().unwrap_or(":")
+            );
+            args.extend(["sh", "-c", &script, "sshd"]);
+            args.extend(options.sshd_args.iter().map(String::as_str));
         }
-        let output = podman(&args)?;
-        let id = checked_stdout(output, "podman run")?;
+        let id = checked_stdout(podman(&args)?, "podman run")?;
         let mut host = Host {
             distro,
             id,

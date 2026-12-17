@@ -18,7 +18,7 @@ use neno_client_core::ssh::{
     KnownHostsFiles, NewHostKey, PassphraseRequest, PasswordRequest, Passwords, Prompter,
     SshConnection, SshTarget, connect,
 };
-use neno_test_hosts::{Distro, Host, TEST_USER};
+use neno_test_hosts::{Distro, Host, HostOptions, TEST_USER};
 
 /// Starts a Host whose sshd runs with `sshd_options` (`-o Key=Value`
 /// pairs), or returns `None` when container tests are off.
@@ -27,7 +27,11 @@ fn start(distro: Distro, sshd_options: &[&str]) -> Option<Host> {
         eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
         return None;
     }
-    Some(Host::start_with_sshd_options(distro, sshd_options).expect("start the Host"))
+    let options = HostOptions {
+        sshd_args: sshd_options.iter().map(|arg| arg.to_string()).collect(),
+        ..HostOptions::default()
+    };
+    Some(Host::start_with(distro, &options).expect("start the Host"))
 }
 
 /// Every log record any test in this binary produces, at every level.
