@@ -19,10 +19,10 @@ pub struct DefaultColors {
 }
 
 impl Terminal {
-    /// Resizes the terminal to `cols` × `rows` cells (both at least 1) of
-    /// `cell_width_px` × `cell_height_px` pixels. The primary screen
-    /// reflows; programs that ask get the pixel size.
-    pub fn resize(
+    /// Like [`Terminal::resize`], with cells of `cell_width_px` ×
+    /// `cell_height_px` pixels, which programs that ask get (a Client's
+    /// replica knows its font metrics).
+    pub fn resize_with_cell_size(
         &mut self,
         cols: u16,
         rows: u16,
@@ -51,24 +51,24 @@ impl Terminal {
         // `GhosttyColorRgb`, or an array of 256 of them) or is NULL to
         // restore the default; the library copies it before returning.
         unsafe {
-            check(ffi::ghostty_terminal_set(
+            check(crate::ffi::ghostty_terminal_set(
                 self.raw.as_ptr(),
                 ffi::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
                 (&raw const foreground).cast(),
             ))?;
-            check(ffi::ghostty_terminal_set(
+            check(crate::ffi::ghostty_terminal_set(
                 self.raw.as_ptr(),
                 ffi::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
                 (&raw const background).cast(),
             ))?;
-            check(ffi::ghostty_terminal_set(
+            check(crate::ffi::ghostty_terminal_set(
                 self.raw.as_ptr(),
                 ffi::GHOSTTY_TERMINAL_OPT_COLOR_CURSOR,
                 cursor
                     .as_ref()
                     .map_or(std::ptr::null(), |c| std::ptr::from_ref(c).cast()),
             ))?;
-            check(ffi::ghostty_terminal_set(
+            check(crate::ffi::ghostty_terminal_set(
                 self.raw.as_ptr(),
                 ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
                 palette

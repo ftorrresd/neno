@@ -198,9 +198,9 @@ impl LocalShell {
         let cell = renderer.cell_size();
         if grid != self.grid {
             self.grid = grid;
-            let _ = self
-                .terminal
-                .resize(grid.cols, grid.rows, cell.width, cell.height);
+            let _ =
+                self.terminal
+                    .resize_with_cell_size(grid.cols, grid.rows, cell.width, cell.height);
             if let Some(pty) = &self.pty {
                 pty.resize(self.winsize());
             }

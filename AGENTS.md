@@ -19,16 +19,19 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 Cargo workspace. Rust is pinned in `rust-toolchain.toml`, Zig in `.zig-version`.
 
 - `crates/neno-vt`: libghostty-vt behind a safe API. `build.rs` builds the pinned `vt-1.x` release with Zig and caches it in `~/.cache/neno/libghostty-vt/`. The only crate allowed `unsafe`; the workspace lints forbid it everywhere else.
-- `crates/neno-proto`: the bridge protocol (`PROTOCOL_REVISION` so far).
-- `crates/neno-server`: the `neno-server` binary. Shipped fully static for `x86_64-unknown-linux-musl` with mimalloc; `neno-server version` prints the Release identity.
+- `crates/neno-proto`: the bridge protocol. Frames are a 4-byte big-endian length (at most 1 MiB) and a Protobuf `Envelope` (`version`, `request_id`, one body); errors carry an `ErrorCode`. Messages are hand-written prost structs (no `protoc`); the schema and field numbers are in `src/messages.rs`. Add fields and messages, never renumber.
+- `crates/neno-server`: the `neno-server` binary. Shipped fully static for `x86_64-unknown-linux-musl` with mimalloc; `neno-server version` prints the Release identity. One detached `neno-server worker` process per Session owns its PTY, login shell, headless terminal and Unix socket; there is no daemon (ADR 0001). `session create` starts one, `session attach ID` is a debug attach command. The module docs of `worker`, `create`, `connect` and `layout` describe start-up, the socket and file layout, and stale-socket handling. Tests drive the real binary in a sandboxed `XDG_*` tree (`tests/common/mod.rs`).
+- `crates/neno-client-core`: the headless Client, the main test seam (Seam 1). `ssh`: russh on its statically linked aws-lc-rs backend, key files and ssh-agents, neno's own known_hosts checking (ADR 0008).
+- `crates/neno-commands`: the command registry (stable IDs, ADR 0016), the `[keys]` table and key routing, and the command palette's fuzzy search and recent list. No display code; the GUI drives it with its own key events.
+- `crates/neno-theme`: Themes (ADR 0015) without display or config code: the Theme model, chrome colours worked out to 4.5:1 contrast, neno's TOML Theme format and Ghostty theme files, the themes folder and name lookup. `build.rs` generates the bundled catalogue from upstream files vendored verbatim under `catalogue/upstream/` at the commits in `catalogue/catalogue.toml` (SHA-256 checked).
 - `crates/neno-test-hosts`: container Hosts for tests (sshd, the unprivileged `neno-test` account, no outbound internet). Image definitions live in `tests/hosts/<distro>/`.
 - `xtask`: `cargo xtask build-server`, `cargo xtask ci test|static-server|hosts`. Each job in `.github/workflows/ci.yml` is one `cargo xtask ci <job>`, so run that command to check a CI job locally.
-- `licenses/`: licences of statically linked native code, for the release notices. Add an entry whenever you link a new native library.
-- Still to come, created by the ticket that first needs each: `neno-client-core`, `neno-render`, `neno-platform`, and the `neno` binary.
+- `licenses/`: licences of statically linked native code and of the bundled Themes, for the release notices. Add an entry whenever you link a new native library or bundle a Theme.
+- Still to come, created by the ticket that first needs each: `neno-render`, `neno-platform`, and the `neno` binary.
 
 Rules:
 
 - `export CARGO_BUILD_JOBS=6` before cargo; several agents share this machine.
-- `cargo test --workspace` runs without containers or a display. Container tests return early unless `NENO_CONTAINER_TESTS=1`, and need `NENO_SERVER_BIN` (a static `neno-server`); `cargo xtask ci hosts` sets both. Display tests are gated by `NENO_DISPLAY_TESTS=1`.
+- `cargo test --workspace` runs without containers or a display. Container tests return early unless `NENO_CONTAINER_TESTS=1`, and need `NENO_SERVER_BIN` (a static `neno-server`); `cargo xtask ci hosts` sets both. List each container test target in `CONTAINER_TESTS` in `xtask/src/main.rs`, and end each container test's name with its distro (`..._on_almalinux_9`): CI runs `ci hosts --distro NAME` once per distro, which keeps only the tests whose names contain it. Display tests are gated by `NENO_DISPLAY_TESTS=1`. `NENO_NETWORK_TESTS=1` runs tests that fetch from the internet (`cargo test -p neno-theme --test upstream` checks the vendored Theme sources).
 - C code for the musl target is compiled with `zig cc` through `tools/zig-cc-x86_64-linux-musl` (wired up in `.cargo/config.toml`).
 - Name things with the glossary's terms. Link no SQLite, OpenSSL, fontconfig/FreeType, GTK or Qt (ADRs 0005, 0010, 0013, 0014).

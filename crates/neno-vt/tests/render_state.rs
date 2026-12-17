@@ -218,7 +218,7 @@ fn resizing_the_terminal_resizes_the_render_state() {
     let mut terminal = Terminal::new(10, 2).unwrap();
     let mut state = RenderState::new().unwrap();
 
-    terminal.resize(30, 5, 8, 16).unwrap();
+    terminal.resize_with_cell_size(30, 5, 8, 16).unwrap();
     state.update(&mut terminal).unwrap();
 
     assert_eq!(state.size(), (30, 5));

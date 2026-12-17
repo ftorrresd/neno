@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "neno Theme",
+  "description": "A neno Theme: a TOML file in the themes folder next to the config file, named <Theme name>.toml. Colours are \"#rrggbb\". Only background and foreground are required.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["background", "foreground"],
+  "properties": {
+    "background": {
+      "$ref": "#/$defs/colour",
+      "description": "The terminal's default background."
+    },
+    "foreground": {
+      "$ref": "#/$defs/colour",
+      "description": "The terminal's default text colour."
+    },
+    "cursor": {
+      "$ref": "#/$defs/colour",
+      "description": "The cursor colour. Defaults to the foreground."
+    },
+    "cursor-text": {
+      "$ref": "#/$defs/colour",
+      "description": "The colour of text under the cursor. Without it, that text takes the colour behind it."
+    },
+    "selection-background": {
+      "$ref": "#/$defs/colour",
+      "description": "The background of selected text. Without selection colours, selection swaps the foreground and background."
+    },
+    "selection-foreground": {
+      "$ref": "#/$defs/colour",
+      "description": "The colour of selected text. Without it (but with selection-background), selected text keeps its own colours."
+    },
+    "appearance": {
+      "enum": ["light", "dark"],
+      "description": "Whether the Theme is light or dark, the answer programs get when they ask. Without it, the Theme is light when the background's brightness (0.2126 R + 0.7152 G + 0.0722 B) is above half, as Ghostty decides."
+    },
+    "palette": {
+      "type": "object",
+      "description": "Terminal colours by index, 0 to 255; usually 0-15. Indexes left out keep xterm's standard colours.",
+      "propertyNames": {
+        "pattern": "^0*(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
+      },
+      "additionalProperties": { "$ref": "#/$defs/colour" }
+    },
+    "chrome": {
+      "type": "object",
+      "description": "neno's own window colours, used exactly as given. Any left out are worked out from the terminal colours, with text made readable (at least 4.5:1 contrast). `neno config check` warns about text given here below 4.5:1 against its background.",
+      "additionalProperties": false,
+      "properties": {
+        "title-bar": {
+          "$ref": "#/$defs/colour",
+          "description": "neno's title bar. Worked out as the background moved slightly toward the foreground."
+        },
+        "title-bar-text": {
+          "$ref": "#/$defs/colour",
+          "description": "Text on the title bar. Worked out from the foreground."
+        },
+        "tab-strip": {
+          "$ref": "#/$defs/colour",
+          "description": "The strip behind the Tabs. Worked out as the background moved slightly toward the foreground."
+        },
+        "tab-text": {
+          "$ref": "#/$defs/colour",
+          "description": "Labels of the Tabs other than the active one. Worked out from the foreground."
+        },
+        "active-tab": {
+          "$ref": "#/$defs/colour",
+          "description": "The active Tab. Worked out as the background."
+        },
+        "active-tab-text": {
+          "$ref": "#/$defs/colour",
+          "description": "The active Tab's label. Worked out from the foreground."
+        },
+        "dialog": {
+          "$ref": "#/$defs/colour",
+          "description": "Dialogs and the command palette. Worked out as the background moved slightly toward the foreground."
+        },
+        "dialog-text": {
+          "$ref": "#/$defs/colour",
+          "description": "Text in dialogs and the command palette. Worked out from the foreground."
+        },
+        "list-selection": {
+          "$ref": "#/$defs/colour",
+          "description": "The selected entry in dialog and command palette lists. Worked out as the selection background."
+        },
+        "list-selection-text": {
+          "$ref": "#/$defs/colour",
+          "description": "Text of the selected list entry. Worked out from the selection foreground."
+        },
+        "alert": {
+          "$ref": "#/$defs/colour",
+          "description": "Alert markers. Worked out as terminal colour 3 (yellow)."
+        },
+        "control-bar": {
+          "$ref": "#/$defs/colour",
+          "description": "The bar shown while another Client holds Control. Worked out as terminal colour 4 (blue)."
+        },
+        "control-bar-text": {
+          "$ref": "#/$defs/colour",
+          "description": "Text on the Control bar. Worked out from the background or foreground, whichever reads better."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "colour": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    }
+  }
+}

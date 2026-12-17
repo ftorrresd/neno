@@ -184,20 +184,13 @@ pub struct GhosttyRenderStateColors {
 
 // ---- terminal.h (options this module sets) ----
 
-pub type GhosttyTerminalOption = c_int;
+use crate::ffi::GhosttyTerminalOption;
 pub const GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND: GhosttyTerminalOption = 12;
 pub const GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND: GhosttyTerminalOption = 13;
 pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: GhosttyTerminalOption = 14;
 pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: GhosttyTerminalOption = 15;
 
 unsafe extern "C" {
-    // terminal.h
-    pub fn ghostty_terminal_set(
-        terminal: GhosttyTerminal,
-        option: GhosttyTerminalOption,
-        value: *const c_void,
-    ) -> GhosttyResult;
-
     // render.h
     pub fn ghostty_render_state_new(
         allocator: *const GhosttyAllocator,

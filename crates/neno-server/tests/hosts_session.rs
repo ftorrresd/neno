@@ -1,0 +1,255 @@
+//! On every container Host, over real SSH: create a Session from one SSH
+//! login, attach from another, run `echo hi` and see it, detach, and find
+//! the same shell still running from a third login.
+//!
+//! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
+//! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
+
+mod common;
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{Collected, DETACH_KEY, screen_of};
+use neno_test_hosts::{Distro, Host, TEST_USER};
+
+const SERVER: &str = "/home/neno-test/neno-server";
+
+/// Logs in to a Host with the system `ssh` client and a fresh key.
+struct Ssh {
+    host: Host,
+    key: PathBuf,
+    dir: PathBuf,
+}
+
+impl Ssh {
+    fn connect(distro: Distro) -> Ssh {
+        let host = Host::start(distro).expect("start the Host");
+        let dir = std::env::temp_dir().join(format!(
+            "neno-session-{}-{}",
+            std::process::id(),
+            distro.name()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("id_ed25519");
+        let keygen = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(keygen.success());
+        let public_key = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        host.authorize_key(TEST_USER, public_key.trim()).unwrap();
+        host.copy_in(&neno_test_hosts::server_bin(), SERVER, TEST_USER)
+            .unwrap();
+        Ssh { host, key, dir }
+    }
+
+    /// `ssh` running `command` on the Host; `tty` forces a remote PTY.
+    fn command(&self, tty: bool, command: &str) -> Command {
+        let mut ssh = Command::new("ssh");
+        ssh.args([
+            "-F",
+            "/dev/null",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "IdentitiesOnly=yes",
+        ])
+        .args([
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+        ])
+        .args(["-o", "LogLevel=ERROR"])
+        .arg("-i")
+        .arg(&self.key)
+        .args(["-p", &self.host.ssh_addr().port().to_string()]);
+        if tty {
+            ssh.arg("-tt");
+        }
+        ssh.arg(format!("{TEST_USER}@127.0.0.1")).arg(command);
+        ssh
+    }
+
+    /// Runs a command without a PTY, as the bridge's exec channel will.
+    fn run(&self, command: &str) -> String {
+        let mut child = self
+            .command(false, command)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = Collected::collect(child.stdout.take().unwrap());
+        let stderr = Collected::collect(child.stderr.take().unwrap());
+        let status = wait_with_timeout(&mut child, &format!("ssh {command}"));
+        assert!(status.success(), "{command}: {}", stderr.text());
+        stdout.text()
+    }
+
+    /// Starts the debug attach command in a remote PTY.
+    fn attach(&self, session: &str) -> RemoteAttach {
+        let mut child = self
+            .command(true, &format!("{SERVER} session attach {session}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = Collected::collect(child.stdout.take().unwrap());
+        let attach = RemoteAttach {
+            stdin: child.stdin.take().unwrap(),
+            child,
+            output,
+        };
+        attach.wait_for("the attach banner", |text| text.contains("[attached"));
+        attach
+    }
+}
+
+impl Drop for Ssh {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct RemoteAttach {
+    child: Child,
+    stdin: ChildStdin,
+    output: Collected,
+}
+
+impl RemoteAttach {
+    fn type_bytes(&mut self, bytes: &[u8]) {
+        self.stdin.write_all(bytes).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn wait_for(&self, what: &str, done: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(&self.output.text()) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}:\n{}",
+                self.output.text()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn wait_for_line(&self, what: &str, matches: impl Fn(&str) -> bool) -> String {
+        self.wait_for(what, |_| {
+            screen_of(&self.output.bytes()).lines().any(&matches)
+        });
+        screen_of(&self.output.bytes())
+            .lines()
+            .find(|line| matches(line))
+            .unwrap()
+            .to_owned()
+    }
+
+    fn shell_pid(&mut self) -> String {
+        self.type_bytes(b"echo shell-pid=$$\r");
+        let line = self.wait_for_line("the shell's PID", |line| {
+            line.strip_prefix("shell-pid=")
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        });
+        line["shell-pid=".len()..].to_owned()
+    }
+
+    fn detach(mut self) {
+        self.type_bytes(&[DETACH_KEY]);
+        let status = wait_with_timeout(&mut self.child, "ssh to end after detaching");
+        assert!(status.success(), "{status:?}: {}", self.output.text());
+        assert!(self.output.text().contains("[detached"));
+    }
+}
+
+fn wait_with_timeout(child: &mut Child, what: &str) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("timed out waiting for {what}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn check_session_over_ssh(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let ssh = Ssh::connect(distro);
+
+    // One login creates the Session and ends. Without a PTY, ssh only
+    // returns once nothing holds the channel's pipes, so this also checks
+    // that the worker let go of them.
+    let session = ssh.run(&format!("{SERVER} session create"));
+    let session = session.trim();
+    assert_eq!(session.len(), 16, "{session:?}");
+
+    // A second login attaches, uses the shell, and detaches.
+    let mut attach = ssh.attach(session);
+    attach.type_bytes(b"echo hi\r");
+    attach.wait_for_line("the output of echo hi", |line| line == "hi");
+    let shell = attach.shell_pid();
+    attach.detach();
+
+    // A third login finds the same shell still running.
+    let mut again = ssh.attach(session);
+    assert_eq!(again.shell_pid(), shell);
+    again.detach();
+
+    // These images have an empty /etc/machine-id and no XDG_RUNTIME_DIR:
+    // state is keyed by the hostname, and the socket is in /tmp/neno-<uid>.
+    let found = ssh.run(&format!(
+        "test -s /etc/machine-id || echo host-$(cat /proc/sys/kernel/hostname); \
+         ls ~/.local/state/neno/machines; \
+         ls /tmp/neno-$(id -u); \
+         stat -c %a ~/.local/state/neno/machines/*/sessions/{session} /tmp/neno-$(id -u)"
+    ));
+    let lines: Vec<&str> = found.lines().collect();
+    assert_eq!(lines[0], lines[1], "state keyed by the hostname: {found}");
+    assert_eq!(lines[2], format!("{session}.sock"), "{found}");
+    assert_eq!(&lines[3..], ["700", "700"], "{found}");
+}
+
+#[test]
+fn keeps_a_session_over_ssh_on_almalinux_8() {
+    check_session_over_ssh(Distro::AlmaLinux8);
+}
+
+#[test]
+fn keeps_a_session_over_ssh_on_almalinux_9() {
+    check_session_over_ssh(Distro::AlmaLinux9);
+}
+
+#[test]
+fn keeps_a_session_over_ssh_on_ubuntu_20_04() {
+    check_session_over_ssh(Distro::Ubuntu2004);
+}
+
+#[test]
+fn keeps_a_session_over_ssh_on_ubuntu_24_04() {
+    check_session_over_ssh(Distro::Ubuntu2404);
+}
+
+#[test]
+fn keeps_a_session_over_ssh_on_debian_11() {
+    check_session_over_ssh(Distro::Debian11);
+}
+
+#[test]
+fn keeps_a_session_over_ssh_on_centos_7() {
+    check_session_over_ssh(Distro::CentOS7);
+}

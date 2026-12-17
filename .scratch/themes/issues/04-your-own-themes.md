@@ -15,3 +15,7 @@
 - [ ] Saved Theme files are reloaded and applied. An invalid file keeps the last good Theme and shows the error in the window.
 - [ ] `neno config check` validates Theme files with line numbers, and warns when explicit chrome colours fall below 4.5:1 contrast.
 - [ ] `neno config schema` covers the TOML Theme format, and the configuration skill teaches agents to write Themes (CI checks the examples).
+
+## Comments
+
+- G02 (branch `ticket/G02`) built the file side in `crates/neno-theme`: the TOML Theme reader (`[palette]`, `[chrome]` used as given, `appearance`, errors with line numbers, warnings on line for stated chrome text below 4.5:1), the Ghostty theme file reader (other keys ignored with line-numbered warnings; X11 colour names are not read), `read_themes_folder` and `theme_file_name` (`.toml` → name without extension, else the whole file name), `ThemeCatalogue` (case-insensitive names, user Themes replace bundled ones) and `toml_theme_schema()` (JSON Schema). Still for this ticket: watching and reloading, showing errors in the window, wiring `neno config check`/`schema`, the configuration skill. API: the shared notes `themes-core.md` and `cargo doc -p neno-theme`.

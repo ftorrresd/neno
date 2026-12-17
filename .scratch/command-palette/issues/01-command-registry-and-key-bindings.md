@@ -16,3 +16,7 @@
 - [ ] `neno config check` reports a key bound to two commands and unknown IDs, and suggests the new ID for an alias.
 - [ ] `neno config schema` lists every ID and alias. The configuration skill covers key bindings, and CI checks its examples.
 - [ ] Test: after unbinding a command, its key reaches a test program inside a Session.
+
+## Comments
+
+- G03 (groundwork, branch `ticket/G03`): the display-free core is in `crates/neno-commands`, with tests at its public API: the registry with stable IDs, aliases, conditions, the needs-Host flag, value steps and the built-in commands; `[keys]` parsing (dotted IDs, lists, `[]` to unbind); defaults (Ctrl+Shift+P for the palette); `check()` for unknown IDs, conflicts, malformed keys and aliases; `apply()`, which keeps the last good bindings; and `route()` from an abstract `KeyEvent` (the key's character on the layout). Still to do here: wiring into the config file and its reload, line numbers, `neno config check|schema`, the skill and its CI check, the platform `KeyEvent` mapping, and the Session test. API notes: `notes/commands-core.md`. No boxes ticked.
