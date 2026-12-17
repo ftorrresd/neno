@@ -1580,8 +1580,12 @@ name = "neno-render"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "neno-commands",
+ "neno-theme",
  "neno-vt",
  "png",
+ "unicode-segmentation",
+ "zeroize",
 ]
 
 [[package]]
