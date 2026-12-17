@@ -119,7 +119,9 @@ impl NamedKey {
             }
         }
         let digits = name.strip_prefix(['F', 'f'])?;
-        if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit())
+        if digits.is_empty()
+            || digits.starts_with('0')
+            || !digits.bytes().all(|b| b.is_ascii_digit())
         {
             return None;
         }
@@ -374,10 +376,12 @@ impl FromStr for KeyCombo {
                 return Err(KeyParseError::EmptyPart);
             }
             if modifier_from_name(last).is_some() {
-                return Err(match parts.iter().find(|p| modifier_from_name(p).is_none()) {
-                    Some(_) => KeyParseError::ModifierAfterKey(last.to_owned()),
-                    None => KeyParseError::NoKey,
-                });
+                return Err(
+                    match parts.iter().find(|p| modifier_from_name(p).is_none()) {
+                        Some(_) => KeyParseError::ModifierAfterKey(last.to_owned()),
+                        None => KeyParseError::NoKey,
+                    },
+                );
             }
             key_from_part(last).ok_or_else(|| KeyParseError::UnknownKey(last.to_owned()))?
         };

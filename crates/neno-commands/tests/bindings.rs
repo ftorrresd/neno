@@ -2,8 +2,8 @@
 //! the program in the terminal.
 
 use neno_commands::{
-    Command, CommandId, Key, KeyBindings, KeyCombo, KeyEvent, KeyParseError, KeyRoute,
-    KeysProblem, KeysTable, Modifiers, NamedKey, PaletteKey, Registry,
+    Command, CommandId, Key, KeyBindings, KeyCombo, KeyEvent, KeyParseError, KeyRoute, KeysProblem,
+    KeysTable, Modifiers, NamedKey, PaletteKey, Registry,
 };
 use serde::Deserialize;
 
@@ -112,7 +112,10 @@ fn one_line_binds_the_palette_to_ctrl_p_instead() {
         command(bindings.route(&ctrl('p'), false)).as_deref(),
         Some("palette.open")
     );
-    assert_eq!(bindings.route(&press("Ctrl+Shift+P"), false), KeyRoute::Terminal);
+    assert_eq!(
+        bindings.route(&press("Ctrl+Shift+P"), false),
+        KeyRoute::Terminal
+    );
     assert_eq!(bindings.shown_key("palette.open"), Some(combo("Ctrl+P")));
 }
 
@@ -175,7 +178,10 @@ fn an_empty_list_unbinds_a_command_and_frees_its_key_for_the_terminal() {
         "clipboard.copy" = []
         "#,
     );
-    assert_eq!(bindings.route(&press("Ctrl+Shift+C"), false), KeyRoute::Terminal);
+    assert_eq!(
+        bindings.route(&press("Ctrl+Shift+C"), false),
+        KeyRoute::Terminal
+    );
     assert_eq!(bindings.shown_key("clipboard.copy"), None);
     // Other defaults are untouched.
     assert_eq!(
@@ -198,7 +204,10 @@ fn commands_without_a_default_can_be_bound() {
         command(bindings.route(&press("Ctrl+Shift+F4"), false)).as_deref(),
         Some("session.terminate")
     );
-    assert_eq!(KeyBindings::defaults(&registry).shown_key("session.terminate"), None);
+    assert_eq!(
+        KeyBindings::defaults(&registry).shown_key("session.terminate"),
+        None
+    );
 }
 
 #[test]
@@ -377,7 +386,11 @@ fn while_the_palette_is_open_its_keys_win_and_nothing_reaches_the_terminal() {
         (named(NamedKey::Enter), PaletteKey::Accept),
         (named(NamedKey::Escape), PaletteKey::Back),
     ] {
-        assert_eq!(bindings.route(&event, true), KeyRoute::Palette(expected), "{event:?}");
+        assert_eq!(
+            bindings.route(&event, true),
+            KeyRoute::Palette(expected),
+            "{event:?}"
+        );
     }
 
     // Other bound keys still run their commands.
@@ -391,11 +404,18 @@ fn while_the_palette_is_open_its_keys_win_and_nothing_reaches_the_terminal() {
         named(NamedKey::Backspace),
         ctrl('c'),
     ] {
-        assert_eq!(bindings.route(&event, true), KeyRoute::PaletteField, "{event:?}");
+        assert_eq!(
+            bindings.route(&event, true),
+            KeyRoute::PaletteField,
+            "{event:?}"
+        );
     }
 
     // Closed, the same keys go back to the terminal (or the palette command).
-    assert_eq!(bindings.route(&named(NamedKey::Up), false), KeyRoute::Terminal);
+    assert_eq!(
+        bindings.route(&named(NamedKey::Up), false),
+        KeyRoute::Terminal
+    );
     assert_eq!(
         command(bindings.route(&ctrl('p'), false)).as_deref(),
         Some("palette.open")
@@ -408,6 +428,9 @@ fn a_table_can_be_built_in_code() {
     let table = KeysTable::new().bind("palette.open", ["Ctrl+P"]);
     let mut bindings = KeyBindings::defaults(&registry);
     assert_eq!(bindings.apply(&registry, &table), vec![]);
-    assert_eq!(bindings.command_for(&ctrl('p')).map(|c| c.as_str()), Some("palette.open"));
+    assert_eq!(
+        bindings.command_for(&ctrl('p')).map(|c| c.as_str()),
+        Some("palette.open")
+    );
     assert_eq!(table, keys_table("[keys]\n\"palette.open\" = \"Ctrl+P\""));
 }

@@ -4,7 +4,8 @@
 use neno_commands::{Key, KeyCombo, KeyEvent, KeyParseError, Modifiers, NamedKey};
 
 fn combo(s: &str) -> KeyCombo {
-    s.parse().unwrap_or_else(|e| panic!("{s:?} should parse: {e}"))
+    s.parse()
+        .unwrap_or_else(|e| panic!("{s:?} should parse: {e}"))
 }
 
 #[test]
@@ -17,13 +18,21 @@ fn ctrl_shift_p_parses_to_the_key_that_types_p_with_ctrl_and_shift() {
 
 #[test]
 fn names_are_case_insensitive_and_have_one_display_form() {
-    for written in ["ctrl+shift+p", "CTRL+SHIFT+P", "Control+Shift+p", "Shift+Ctrl+P"] {
+    for written in [
+        "ctrl+shift+p",
+        "CTRL+SHIFT+P",
+        "Control+Shift+p",
+        "Shift+Ctrl+P",
+    ] {
         assert_eq!(combo(written).to_string(), "Ctrl+Shift+P", "{written:?}");
     }
     assert_eq!(combo("ctrl+pagedown").to_string(), "Ctrl+PageDown");
     assert_eq!(combo("Ctrl+PgUp").to_string(), "Ctrl+PageUp");
     assert_eq!(combo("alt+f4").to_string(), "Alt+F4");
-    assert_eq!(combo("Super+Alt+Shift+Ctrl+X").to_string(), "Ctrl+Alt+Shift+Super+X");
+    assert_eq!(
+        combo("Super+Alt+Shift+Ctrl+X").to_string(),
+        "Ctrl+Alt+Shift+Super+X"
+    );
     assert_eq!(combo("Meta+Enter").to_string(), "Super+Enter");
     assert_eq!(combo("Esc").to_string(), "Escape");
     assert_eq!(combo("ctrl+shift+space").to_string(), "Ctrl+Shift+Space");
@@ -35,7 +44,10 @@ fn named_keys_and_symbols_parse() {
         combo("Ctrl+PageUp"),
         KeyCombo::new(Modifiers::CTRL, Key::Named(NamedKey::PageUp))
     );
-    assert_eq!(combo("F12"), KeyCombo::new(Modifiers::NONE, Key::Named(NamedKey::F(12))));
+    assert_eq!(
+        combo("F12"),
+        KeyCombo::new(Modifiers::NONE, Key::Named(NamedKey::F(12)))
+    );
     assert_eq!(combo("Ctrl+Shift+1").key(), Key::Char('1'));
     assert_eq!(combo("Ctrl+,").key(), Key::Char(','));
     assert_eq!(combo("Ctrl+Shift+é").to_string(), "Ctrl+Shift+É");
@@ -47,7 +59,10 @@ fn the_plus_key_is_written_plus_or_as_a_final_plus_sign() {
     assert_eq!(combo("Ctrl+Plus"), ctrl_plus);
     assert_eq!(combo("Ctrl++"), ctrl_plus);
     assert_eq!(ctrl_plus.to_string(), "Ctrl+Plus");
-    assert_eq!(combo("Ctrl+Plus").to_string().parse::<KeyCombo>(), Ok(ctrl_plus));
+    assert_eq!(
+        combo("Ctrl+Plus").to_string().parse::<KeyCombo>(),
+        Ok(ctrl_plus)
+    );
 }
 
 #[test]
@@ -60,7 +75,10 @@ fn malformed_key_strings_are_rejected_with_the_reason() {
         ("Ctrl+Shift", KeyParseError::NoKey),
         ("Ctrl+", KeyParseError::EmptyPart),
         ("Ctrl++P", KeyParseError::EmptyPart),
-        ("Ctrl+Ctrl+P", KeyParseError::RepeatedModifier("Ctrl".into())),
+        (
+            "Ctrl+Ctrl+P",
+            KeyParseError::RepeatedModifier("Ctrl".into()),
+        ),
         ("P+Ctrl", KeyParseError::ModifierAfterKey("Ctrl".into())),
         ("Ctrl+Foo", KeyParseError::UnknownKey("Foo".into())),
         ("Hyper+P", KeyParseError::UnknownKey("Hyper".into())),

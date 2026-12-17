@@ -129,7 +129,11 @@ fn no_default_takes_ctrl_p_or_another_key_terminal_programs_rely_on() {
             let text = key.to_string();
             let ctrl_shift = text.starts_with("Ctrl+Shift+");
             let tab_switch = text == "Ctrl+PageUp" || text == "Ctrl+PageDown";
-            assert!(ctrl_shift || tab_switch, "{} defaults to {text}", command.id());
+            assert!(
+                ctrl_shift || tab_switch,
+                "{} defaults to {text}",
+                command.id()
+            );
         }
     }
 }
@@ -162,7 +166,12 @@ fn a_read_only_tab_hides_commands_that_need_control_and_keeps_the_rest() {
     };
     let shown = shown(&registry, &read_only);
     assert!(!shown.contains(&"clipboard.paste".to_string()));
-    for still in ["palette.open", "clipboard.copy", "session.rename", "theme.choose"] {
+    for still in [
+        "palette.open",
+        "clipboard.copy",
+        "session.rename",
+        "theme.choose",
+    ] {
         assert!(shown.contains(&still.to_string()), "{still} in {shown:?}");
     }
 }
@@ -217,10 +226,16 @@ fn without_a_tab_tab_commands_are_hidden() {
     };
     let shown = shown(&registry, &no_tab);
     for hidden in ["tab.close", "tab.next", "clipboard.copy", "session.rename"] {
-        assert!(!shown.contains(&hidden.to_string()), "{hidden} in {shown:?}");
+        assert!(
+            !shown.contains(&hidden.to_string()),
+            "{hidden} in {shown:?}"
+        );
     }
     for kept in ["palette.open", "tab.new", "host.choose", "theme.choose"] {
-        assert!(shown.contains(&kept.to_string()), "{kept} missing from {shown:?}");
+        assert!(
+            shown.contains(&kept.to_string()),
+            "{kept} missing from {shown:?}"
+        );
     }
 }
 
@@ -240,13 +255,29 @@ fn while_the_host_is_not_connected_its_commands_are_disabled_and_local_ones_work
         "transfer.upload",
     ] {
         let command = registry.get(needs_host).unwrap();
-        assert_eq!(command.availability(&disconnected), disabled, "{needs_host}");
+        assert_eq!(
+            command.availability(&disconnected),
+            disabled,
+            "{needs_host}"
+        );
     }
-    for local in ["theme.choose", "host.choose", "config.show_path", "palette.open"] {
+    for local in [
+        "theme.choose",
+        "host.choose",
+        "config.show_path",
+        "palette.open",
+    ] {
         let command = registry.get(local).unwrap();
-        assert_eq!(command.availability(&disconnected), Availability::Enabled, "{local}");
+        assert_eq!(
+            command.availability(&disconnected),
+            Availability::Enabled,
+            "{local}"
+        );
     }
-    assert_eq!(DisabledReason::HostNotConnected.to_string(), "Host not connected");
+    assert_eq!(
+        DisabledReason::HostNotConnected.to_string(),
+        "Host not connected"
+    );
 }
 
 #[test]
@@ -276,8 +307,14 @@ fn rename_fills_in_the_current_session_name() {
 fn commands_that_need_a_value_continue_in_a_text_or_list_step() {
     let registry = Registry::builtin();
     let step = |name: &str| registry.get(name).unwrap().value_step().cloned();
-    assert!(matches!(step("transfer.upload"), Some(ValueStep::Text { .. })));
-    assert!(matches!(step("transfer.download"), Some(ValueStep::Text { .. })));
+    assert!(matches!(
+        step("transfer.upload"),
+        Some(ValueStep::Text { .. })
+    ));
+    assert!(matches!(
+        step("transfer.download"),
+        Some(ValueStep::Text { .. })
+    ));
     assert_eq!(
         step("theme.choose"),
         Some(ValueStep::List {
@@ -310,7 +347,10 @@ fn a_renamed_command_is_found_under_its_old_id() {
     assert_eq!(by_old.command.id().as_str(), "session.end");
     assert!(by_old.by_alias);
 
-    assert!(registry.get("session.kill").is_none(), "get takes current IDs only");
+    assert!(
+        registry.get("session.kill").is_none(),
+        "get takes current IDs only"
+    );
     assert!(registry.lookup("session.nope").is_none());
 }
 
@@ -319,7 +359,16 @@ fn ids_are_dotted_names() {
     for good in ["tab.new", "recipe.open.my-day_2", "a.b"] {
         assert!(CommandId::new(good).is_ok(), "{good}");
     }
-    for bad in ["", "tab", "tab.", ".tab", "tab..new", "tab.new tab", "tab/new", "tåb.new"] {
+    for bad in [
+        "",
+        "tab",
+        "tab.",
+        ".tab",
+        "tab..new",
+        "tab.new tab",
+        "tab/new",
+        "tåb.new",
+    ] {
         assert!(CommandId::new(bad).is_err(), "{bad:?}");
     }
 }
@@ -380,7 +429,10 @@ fn conditions_are_data() {
     let conditions = |name: &str| registry.get(name).unwrap().conditions().to_vec();
     assert_eq!(conditions("palette.open"), vec![]);
     assert_eq!(conditions("tab.close"), vec![Condition::InTab]);
-    assert_eq!(conditions("session.take_control"), vec![Condition::ReadOnlyTab]);
+    assert_eq!(
+        conditions("session.take_control"),
+        vec![Condition::ReadOnlyTab]
+    );
     assert_eq!(
         conditions("recipe.run_again"),
         vec![Condition::RecipeTab, Condition::HasControl]
