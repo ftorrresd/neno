@@ -102,6 +102,7 @@ fn attached(sync: SyncMethod, generation: u64, sequence: u64) -> Body {
         sync: sync as i32,
         name: "build".to_owned(),
         control_token: 3,
+        holder: String::new(),
     })
 }
 

@@ -251,6 +251,14 @@ impl Program {
 }
 
 impl Launcher {
+    /// Ends the link at once, and with it every channel on it: for a link
+    /// that stopped answering. Local bridges have no link to end.
+    pub(crate) fn shut_down(&self) {
+        if let Launcher::Ssh { connection, .. } = self {
+            connection.shut_down();
+        }
+    }
+
     /// Starts one bridge. `on_activity` is called after each frame arrives.
     pub(crate) async fn launch(
         &self,
