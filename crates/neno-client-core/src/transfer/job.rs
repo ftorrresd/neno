@@ -12,7 +12,7 @@ use neno_proto::{
     capability,
 };
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use std::io::{Read, Seek, Write};
 use tokio::sync::watch;
 
 use super::error::{TransferError, TransferErrorKind};
@@ -309,30 +309,46 @@ fn filter(incoming: Incoming, request_id: u64) -> Option<Event> {
     }
 }
 
-/// An upload's source, opened.
+/// Runs `work` on `state` in tokio's blocking pool: hashing and disk I/O
+/// never hold up the runtime, whose tasks also carry the Host's terminal
+/// channels.
+async fn off_runtime<S, R>(state: S, work: impl FnOnce(&mut S) -> R + Send + 'static) -> (S, R)
+where
+    S: Send + 'static,
+    R: Send + 'static,
+{
+    let mut state = state;
+    tokio::task::spawn_blocking(move || {
+        let result = work(&mut state);
+        (state, result)
+    })
+    .await
+    .unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+}
+
+/// An upload's source, opened, and the SHA-256 of what was read from it.
 struct Source {
     name: String,
     size: u64,
     modified: Option<SystemTime>,
     reader: SourceReader,
+    hasher: Sha256,
 }
 
 enum SourceReader {
-    File(tokio::fs::File, PathBuf),
+    File(std::fs::File, PathBuf),
     Bytes(Arc<[u8]>),
 }
 
 impl Source {
-    async fn open(source: &UploadSource) -> Result<Source, TransferError> {
+    fn open(source: &UploadSource) -> Result<Source, TransferError> {
         match source {
             UploadSource::File(path) => {
                 let what = || format!("cannot read {}", path.display());
-                let file = tokio::fs::File::open(path)
-                    .await
-                    .map_err(|e| TransferError::local(what(), &e))?;
+                let file =
+                    std::fs::File::open(path).map_err(|e| TransferError::local(what(), &e))?;
                 let meta = file
                     .metadata()
-                    .await
                     .map_err(|e| TransferError::local(what(), &e))?;
                 if !meta.is_file() {
                     return Err(TransferError::new(
@@ -348,6 +364,7 @@ impl Source {
                     size: meta.len(),
                     modified: meta.modified().ok(),
                     reader: SourceReader::File(file, path.clone()),
+                    hasher: Sha256::new(),
                 })
             }
             UploadSource::Bytes { name, data } => Ok(Source {
@@ -355,46 +372,35 @@ impl Source {
                 size: data.len() as u64,
                 modified: None,
                 reader: SourceReader::Bytes(data.clone()),
+                hasher: Sha256::new(),
             }),
         }
     }
 
-    /// A hasher fed the first `len` bytes, positioned after them.
-    async fn hash_prefix(&mut self, len: u64) -> Result<Sha256, TransferError> {
+    /// Hashes the first `len` bytes (already on the Host) and moves past
+    /// them. Blocking.
+    fn skip(&mut self, len: u64) -> Result<(), TransferError> {
         match &mut self.reader {
             SourceReader::File(file, path) => {
-                let hasher = {
-                    let path = path.clone();
-                    tokio::task::spawn_blocking(move || {
-                        local::hash_prefix(&path, len).map_err(|e| {
-                            TransferError::local(format!("cannot read {}", path.display()), &e)
-                        })
-                    })
-                    .await
-                    .unwrap_or_else(|error| {
-                        Err(TransferError::new(
-                            TransferErrorKind::Local,
-                            error.to_string(),
-                        ))
-                    })?
+                let read_error = |e: &std::io::Error| {
+                    TransferError::local(format!("cannot read {}", path.display()), e)
                 };
+                self.hasher = local::hash_prefix(path, len).map_err(|e| read_error(&e))?;
                 file.seek(std::io::SeekFrom::Start(len))
-                    .await
-                    .map_err(|e| {
-                        TransferError::local(format!("cannot read {}", path.display()), &e)
-                    })?;
-                Ok(hasher)
+                    .map_err(|e| read_error(&e))?;
             }
-            SourceReader::Bytes(data) => Ok(Sha256::new_with_prefix(&data[..len as usize])),
+            SourceReader::Bytes(data) => self.hasher.update(&data[..len as usize]),
         }
+        Ok(())
     }
 
-    /// The `len` bytes at `offset` (the next ones).
-    async fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, TransferError> {
-        match &mut self.reader {
+    /// Reads and hashes the `len` bytes at `offset` (the next ones).
+    /// Blocking.
+    fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, TransferError> {
+        let data = match &mut self.reader {
             SourceReader::File(file, path) => {
                 let mut buf = vec![0u8; len];
-                file.read_exact(&mut buf).await.map_err(|error| {
+                file.read_exact(&mut buf).map_err(|error| {
                     if error.kind() == std::io::ErrorKind::UnexpectedEof {
                         TransferError::new(
                             TransferErrorKind::Changed,
@@ -404,10 +410,12 @@ impl Source {
                         TransferError::local(format!("cannot read {}", path.display()), &error)
                     }
                 })?;
-                Ok(buf)
+                buf
             }
-            SourceReader::Bytes(data) => Ok(data[offset as usize..offset as usize + len].to_vec()),
-        }
+            SourceReader::Bytes(data) => data[offset as usize..offset as usize + len].to_vec(),
+        };
+        self.hasher.update(&data);
+        Ok(data)
     }
 }
 
@@ -442,7 +450,7 @@ async fn upload_attempt(
     restart: bool,
 ) -> Attempt {
     use Attempt::Done;
-    let mut source = match Source::open(&upload.source).await {
+    let mut source = match Source::open(&upload.source) {
         Ok(source) => source,
         Err(error) => return Done(Outcome::Failed(error)),
     };
@@ -482,10 +490,11 @@ async fn upload_attempt(
         status.done = offset;
         status.resumed_from = offset;
     });
-    let mut hasher = match source.hash_prefix(offset).await {
-        Ok(hasher) => hasher,
-        Err(error) => return Done(cancel_after(channel, request_id, error).await),
-    };
+    let skipped;
+    (source, skipped) = off_runtime(source, move |source| source.skip(offset)).await;
+    if let Err(error) = skipped {
+        return Done(cancel_after(channel, request_id, error).await);
+    }
     let size = source.size;
     let window = context.options.window.max(MAX_FILE_DATA as u64);
     let mut sent = offset;
@@ -504,11 +513,12 @@ async fn upload_attempt(
                 let len = (MAX_FILE_DATA as u64)
                     .min(size - sent)
                     .min(window - (sent - acked)) as usize;
-                let data = match source.read(sent, len).await {
+                let read;
+                (source, read) = off_runtime(source, move |source| source.read(sent, len)).await;
+                let data = match read {
                     Ok(data) => data,
                     Err(error) => return Done(cancel_after(channel, request_id, error).await),
                 };
-                hasher.update(&data);
                 let piece = Body::FileData(FileData { offset: sent, data });
                 if let Err(reason) = channel.send(request_id, piece).await {
                     return Done(Outcome::Interrupted(reason));
@@ -518,7 +528,7 @@ async fn upload_attempt(
             }
             None if sent == size && !ended => {
                 ended = true;
-                let digest = std::mem::take(&mut hasher).finalize().to_vec();
+                let digest = std::mem::take(&mut source.hasher).finalize().to_vec();
                 let end = Body::PutEnd(PutEnd { sha256: digest });
                 if let Err(reason) = channel.send(request_id, end).await {
                     return Done(Outcome::Interrupted(reason));
@@ -812,16 +822,19 @@ async fn download_attempt(
         status.done = offset;
         status.resumed_from = offset;
     });
-    let mut hasher = {
-        let path = partial_path.clone();
-        match tokio::task::spawn_blocking(move || local::hash_prefix(&path, offset)).await {
-            Ok(Ok(hasher)) => hasher,
-            Ok(Err(error)) => return local_error(error),
-            Err(error) => return local_error(std::io::Error::other(error.to_string())),
-        }
-    };
-    let mut file = tokio::fs::File::from_std(partial);
-    if let Err(error) = file.seek(std::io::SeekFrom::Start(offset)).await {
+    let path = partial_path.clone();
+    let (mut sink, started) = off_runtime(
+        Sink {
+            file: partial,
+            hasher: Sha256::new(),
+        },
+        move |sink| {
+            sink.hasher = local::hash_prefix(&path, offset)?;
+            sink.file.seek(std::io::SeekFrom::Start(offset)).map(drop)
+        },
+    )
+    .await;
+    if let Err(error) = started {
         return local_error(error);
     }
     let mut received = offset;
@@ -851,7 +864,14 @@ async fn download_attempt(
                         piece.offset
                     )));
                 }
-                if let Err(error) = file.write_all(&piece.data).await {
+                let len = piece.data.len() as u64;
+                let written;
+                (sink, written) = off_runtime(sink, move |sink| {
+                    sink.hasher.update(&piece.data);
+                    sink.file.write_all(&piece.data)
+                })
+                .await;
+                if let Err(error) = written {
                     let outcome = cancel_after(
                         channel,
                         request_id,
@@ -863,8 +883,7 @@ async fn download_attempt(
                     .await;
                     return Done(outcome);
                 }
-                hasher.update(&piece.data);
-                received += piece.data.len() as u64;
+                received += len;
                 let ack = Body::FileAck(FileAck { offset: received });
                 if let Err(reason) = channel.send(request_id, ack).await {
                     return Done(Outcome::Interrupted(reason));
@@ -877,7 +896,7 @@ async fn download_attempt(
                         "neno-server ended the download after {received} of {size} bytes"
                     )));
                 }
-                if hasher.finalize().as_slice() != end.sha256 {
+                if std::mem::take(&mut sink.hasher).finalize().as_slice() != end.sha256 {
                     let _ = std::fs::remove_file(&partial_path);
                     run.memo.local_partial = None;
                     run.memo.remote = None;
@@ -893,7 +912,8 @@ async fn download_attempt(
                     )));
                 }
                 return Done(
-                    finish_download(file, &partial_path, &target, download.if_exists, run).await,
+                    finish_download(sink.file, &partial_path, &target, download.if_exists, run)
+                        .await,
                 );
             }
             Event::Message(Body::Error(error)) => {
@@ -905,59 +925,49 @@ async fn download_attempt(
                 return Done(Outcome::Failed(error));
             }
             Event::Message(_) => {}
-            Event::Lost(reason) => {
-                let _ = file.flush().await;
-                return Done(Outcome::Interrupted(reason));
-            }
+            Event::Lost(reason) => return Done(Outcome::Interrupted(reason)),
         }
     }
 }
 
+/// Where a download's bytes go, and the SHA-256 of what was written.
+struct Sink {
+    file: std::fs::File,
+    hasher: Sha256,
+}
+
 /// Syncs the verified download and puts it in place.
 async fn finish_download(
-    mut file: tokio::fs::File,
+    file: std::fs::File,
     partial_path: &Path,
     target: &LocalTarget,
     if_exists: IfExists,
     run: &mut Run,
 ) -> Outcome {
-    let saved = async {
-        file.flush().await?;
-        file.sync_all().await
-    }
-    .await;
-    if let Err(error) = saved {
-        return Outcome::Failed(TransferError::local(
-            format!("cannot save {}", target.path().display()),
-            &error,
-        ));
-    }
-    drop(file);
     let partial = partial_path.to_owned();
     let dir = target.dir.clone();
     let name = target.name.clone();
-    let placed =
-        tokio::task::spawn_blocking(move || local::place(&partial, &dir, &name, if_exists)).await;
+    let (_, placed) = off_runtime(file, move |file| {
+        file.sync_all().map_err(PlaceError::Io)?;
+        local::place(&partial, &dir, &name, if_exists)
+    })
+    .await;
     match placed {
-        Ok(Ok(path)) => {
+        Ok(path) => {
             run.memo.local_partial = None;
             Outcome::Finished(path)
         }
-        Ok(Err(PlaceError::Exists(path))) => Outcome::Failed(TransferError::new(
+        Err(PlaceError::Exists(path)) => Outcome::Failed(TransferError::new(
             TransferErrorKind::Exists,
             format!("{} already exists", path.display()),
         )),
-        Ok(Err(PlaceError::IsDirectory(path))) => Outcome::Failed(TransferError::new(
+        Err(PlaceError::IsDirectory(path)) => Outcome::Failed(TransferError::new(
             TransferErrorKind::NotAFile,
             format!("{} is a directory", path.display()),
         )),
-        Ok(Err(PlaceError::Io(error))) => Outcome::Failed(TransferError::local(
+        Err(PlaceError::Io(error)) => Outcome::Failed(TransferError::local(
             format!("cannot save {}", target.path().display()),
             &error,
-        )),
-        Err(error) => Outcome::Failed(TransferError::new(
-            TransferErrorKind::Local,
-            error.to_string(),
         )),
     }
 }
