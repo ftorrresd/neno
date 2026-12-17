@@ -113,6 +113,10 @@ fn attach(session: &SessionId) -> Result<(), String> {
             // Leave without waiting for the blocked stdin reader thread.
             std::process::exit(0);
         }
+        Ending::Ended(ended) if ended.terminated => {
+            eprint!("[Session {session} was terminated]{newline}");
+            std::process::exit(0);
+        }
         Ending::Ended(ended) => {
             let how = match (ended.exit_code, ended.signal) {
                 (Some(code), _) => format!("its shell exited with status {code}"),

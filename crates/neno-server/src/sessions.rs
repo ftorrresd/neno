@@ -1,5 +1,5 @@
-//! Listing and naming Sessions from the command line: `neno-server session
-//! list` and `session rename`.
+//! Listing, naming and terminating Sessions from the command line:
+//! `neno-server session list`, `session rename` and `session terminate`.
 //!
 //! There is no daemon to ask (ADR 0001). A listing reads every Session
 //! record on this machine, and asks each running worker over its socket for
@@ -10,6 +10,12 @@
 //! Renaming is a request to the Session's worker, because only the worker
 //! writes the Session's metadata. A Session whose worker is not running
 //! can't be renamed.
+//!
+//! Terminating is a request to the worker too: it hangs up the shell and
+//! every program in the Session, kills what is left after a grace period,
+//! deletes the Session's state and replies once the Session has Ended. An
+//! Interrupted Session has no shell left to end, so terminating it just
+//! deletes its saved state.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -22,7 +28,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, RenameSession,
+    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, RenameSession, Terminate,
     read_frame, write_frame,
 };
 
@@ -33,6 +39,10 @@ use crate::release::ReleaseIdentity;
 
 /// How long a worker may take to answer a request.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a terminated Session may take to End: the worker's grace
+/// period, then killing what is left, with plenty to spare.
+const TERMINATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A Session's lifecycle state, as a listing sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +262,48 @@ pub fn run_rename(session: &str, name: &str) -> ExitCode {
             eprintln!("neno-server: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Runs `neno-server session terminate`.
+pub fn run_terminate(session: &str) -> ExitCode {
+    let result = parse_id(session).and_then(|session| {
+        let layout = Layout::from_env().map_err(|error| error.to_string())?;
+        terminate(&layout, &session)
+            .map_err(|error| format!("cannot terminate Session {session}: {error}"))
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("neno-server: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Ends a Session on purpose, and returns once it has Ended and its state
+/// is gone.
+pub fn terminate(layout: &Layout, session: &SessionId) -> Result<(), RequestError> {
+    let dir = layout.session_dir(session);
+    let ended = WorkerClient::open(layout, session)
+        .and_then(|mut worker| worker.request(Body::Terminate(Terminate {}), TERMINATE_TIMEOUT));
+    match ended {
+        Ok(Body::SessionEnded(_)) => Ok(()),
+        Ok(_) => Err(RequestError::Io(io::Error::other(
+            "the worker gave an unexpected reply",
+        ))),
+        Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
+            // Interrupted: only its saved state is left.
+            match fs::remove_dir_all(&dir) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    Err(RequestError::Io(error))
+                }
+                _ => Ok(()),
+            }
+        }
+        // It Ended by itself while we asked.
+        Err(RequestError::Io(_)) if !dir.exists() => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

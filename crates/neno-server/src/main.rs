@@ -36,7 +36,7 @@ struct Cli {
 enum Command {
     /// Print this Release's identity.
     Version,
-    /// Create and attach Sessions.
+    /// Create, list, name, attach and terminate Sessions.
     Session {
         #[command(subcommand)]
         command: SessionCommand,
@@ -93,6 +93,12 @@ enum SessionCommand {
         /// The new name.
         name: String,
     },
+    /// End a Session: hang up its shell and every program in it, kill what
+    /// is left after a grace period, and delete its saved state.
+    Terminate {
+        /// The Session's ID.
+        session: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -106,6 +112,7 @@ fn main() -> ExitCode {
             SessionCommand::Attach { session } => attach::run(&session),
             SessionCommand::List { json } => sessions::run_list(json),
             SessionCommand::Rename { session, name } => sessions::run_rename(&session, &name),
+            SessionCommand::Terminate { session } => sessions::run_terminate(&session),
         },
         Command::Worker {
             session,

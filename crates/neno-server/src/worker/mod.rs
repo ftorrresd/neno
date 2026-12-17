@@ -18,6 +18,7 @@
 //!    `/dev/null`.
 
 mod clients;
+mod programs;
 mod pty;
 pub mod shell;
 mod socket;
@@ -34,20 +35,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use neno_proto::{Body, Envelope, Output, SessionEnded, SessionInfo};
 use neno_vt::Terminal;
+use rustix::process::Signal;
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::identity::ProcessIdentity;
 use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord, ShellRecord, session_name};
 use crate::release::ReleaseIdentity;
-use clients::{ClientEvent, Clients};
+use clients::{ClientEvent, ClientId, Clients};
 use shell::LoginShell;
 use socket::Listener;
 
 /// The most PTY output read and forwarded in one go.
 const READ_CHUNK: usize = 64 * 1024;
+
+/// How often a terminated Session's programs are killed again while its
+/// shell has not been reaped.
+const KILL_RETRY: Duration = Duration::from_millis(200);
 
 /// The most input queued for the PTY. Input arriving while it is full is
 /// dropped whole, so an escape sequence is never torn.
@@ -172,6 +179,9 @@ struct SessionState {
     pty_input: VecDeque<u8>,
     pty_open: bool,
     clients: Clients,
+    /// Connections that asked to terminate the Session, with their request
+    /// IDs. Each gets a `SessionEnded` reply once it has Ended.
+    terminate_requests: Vec<(ClientId, u64)>,
 }
 
 impl Worker {
@@ -240,6 +250,7 @@ impl Worker {
                 pty_input: VecDeque::new(),
                 pty_open: true,
                 clients: Clients::default(),
+                terminate_requests: Vec::new(),
             },
             session,
         })
@@ -255,18 +266,33 @@ impl Worker {
             }
         };
         let mut buf = vec![0u8; READ_CHUNK];
+        // Set once the Session is being terminated: when programs that
+        // ignored the hang-up get killed.
+        let mut kill_at: Option<Instant> = None;
         loop {
             let state = &mut self.state;
             let writing = state.pty_open && !state.pty_input.is_empty();
             tokio::select! {
                 status = self.shell.wait() => {
-                    return self.end(status).await;
+                    return self.end(status, kill_at).await;
                 }
                 accepted = self.listener.socket.accept() => match accepted {
                     Ok((stream, _)) => state.clients.accept(stream, &events_tx),
                     Err(error) => log(format_args!("accept failed: {error}")),
                 },
-                Some(event) = events.recv() => state.handle(event),
+                Some(event) = events.recv() => {
+                    state.handle(event);
+                    if kill_at.is_none() && !state.terminate_requests.is_empty() {
+                        log(format_args!("terminating Session {}", state.session));
+                        programs::hang_up(state.record.shell.pid);
+                        kill_at = Some(Instant::now() + programs::GRACE);
+                    }
+                }
+                () = sleep_until_or_never(kill_at) => {
+                    // The shell itself ignored the hang-up.
+                    programs::signal_programs(state.record.shell.pid, Signal::KILL);
+                    kill_at = Some(Instant::now() + KILL_RETRY);
+                }
                 ready = state.pty_reader.readable(), if state.pty_open => {
                     let n = ready.and_then(|()| read_pty(&state.pty_reader, &mut buf));
                     match n {
@@ -320,10 +346,17 @@ impl Worker {
         }
     }
 
-    /// The shell exited: the Session is Ended. Attachers get the last output
-    /// and a Session-ended event, and the Session's state is deleted.
-    async fn end(mut self, status: io::Result<ExitStatus>) -> ExitCode {
+    /// The shell exited, or was terminated: the Session is Ended. When it
+    /// was terminated, the programs left in it are finished off. Attachers
+    /// get the last output; then the Session's socket and state are deleted,
+    /// and only then is everyone told, so whoever hears of the end no longer
+    /// finds the Session.
+    async fn end(mut self, status: io::Result<ExitStatus>, kill_at: Option<Instant>) -> ExitCode {
         let state = &mut self.state;
+        let terminated = kill_at.is_some();
+        if let Some(kill_at) = kill_at {
+            programs::finish(state.record.shell.pid, kill_at).await;
+        }
         let mut buf = vec![0u8; READ_CHUNK];
         while state.pty_open {
             match read_pty(&state.pty_reader, &mut buf) {
@@ -336,22 +369,40 @@ impl Worker {
             Err(_) => (None, None),
         };
         log(format_args!(
-            "Session {} ended: exit code {exit_code:?}, signal {signal:?}",
+            "Session {} ended: exit code {exit_code:?}, signal {signal:?}, terminated {terminated}",
             self.session
         ));
-        state
-            .clients
-            .broadcast(Envelope::event(Body::SessionEnded(SessionEnded {
-                exit_code,
-                signal,
-                terminated: false,
-            })));
-        state.clients.close_all(Duration::from_secs(2)).await;
         self.listener.remove_file();
         if let Err(error) = fs::remove_dir_all(&state.dir) {
             log(format_args!("cannot delete the Session's state: {error}"));
         }
+        let ended = SessionEnded {
+            exit_code,
+            signal,
+            terminated,
+        };
+        let requesters: Vec<ClientId> =
+            state.terminate_requests.iter().map(|&(id, _)| id).collect();
+        state.clients.broadcast_except(
+            Envelope::event(Body::SessionEnded(ended.clone())),
+            &requesters,
+        );
+        for &(id, request_id) in &state.terminate_requests {
+            state.clients.send(
+                id,
+                Envelope::request(request_id, Body::SessionEnded(ended.clone())),
+            );
+        }
+        state.clients.close_all(Duration::from_secs(2)).await;
         ExitCode::SUCCESS
+    }
+}
+
+/// Sleeps until `deadline`, or forever if there is none.
+async fn sleep_until_or_never(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 

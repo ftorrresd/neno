@@ -28,7 +28,8 @@ const MAX_CELLS: u32 = 4096;
 /// Messages queued for one connection before it counts as fallen behind.
 const QUEUE_LEN: usize = 128;
 
-type ClientId = u64;
+/// Identifies one connection while it is open.
+pub(super) type ClientId = u64;
 
 /// What a connection's reader task reports to the event loop.
 pub(super) enum ClientEvent {
@@ -96,10 +97,15 @@ impl Clients {
 
     /// Sends to every attached connection.
     pub(super) fn broadcast(&mut self, envelope: Envelope) {
+        self.broadcast_except(envelope, &[]);
+    }
+
+    /// Sends to every attached connection but those in `except`.
+    pub(super) fn broadcast_except(&mut self, envelope: Envelope, except: &[ClientId]) {
         let attached: Vec<ClientId> = self
             .clients
             .iter()
-            .filter(|(_, client)| client.stage == Stage::Attached)
+            .filter(|(id, client)| client.stage == Stage::Attached && !except.contains(id))
             .map(|(&id, _)| id)
             .collect();
         for id in attached {
@@ -109,7 +115,7 @@ impl Clients {
 
     /// Queues a message for one connection; disconnects it if its queue is
     /// full.
-    fn send(&mut self, id: ClientId, envelope: Envelope) {
+    pub(super) fn send(&mut self, id: ClientId, envelope: Envelope) {
         let Some(client) = self.clients.get(&id) else {
             return;
         };
@@ -276,7 +282,12 @@ impl SessionState {
                 self.clients
                     .send(id, Envelope::request(request_id, Body::SessionInfo(info)));
             }),
-            (_, Body::Terminate(_)) => Err(unexpected(request_id, "not supported yet")),
+            (_, Body::Terminate(_)) => {
+                // The reply comes once the Session has Ended (see
+                // `Worker::end`).
+                self.terminate_requests.push((id, request_id));
+                Ok(())
+            }
             (_, Body::Error(error)) => {
                 log(format_args!(
                     "a connection reported error {}: {}",
