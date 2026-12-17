@@ -32,8 +32,15 @@ pub const RELEASES: &str = "releases";
 /// transfer channel announces it in its own `Hello`.
 pub const TRANSFER: &str = "transfer";
 
+/// `Diagnose`: what `neno-server doctor` finds on the bridge's machine;
+/// and Session listings say what Interrupted each Interrupted Session
+/// (`SessionSummary.interruption`).
+pub const DOCTOR: &str = "doctor";
+
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, PING, RELEASES, TRANSFER];
+pub const BRIDGE: &[&str] = &[
+    SESSIONS, ATTACH, RECOVER, STORAGE, PING, RELEASES, TRANSFER, DOCTOR,
+];
 
 /// Everything a transfer channel of this Release offers.
 pub const TRANSFER_CHANNEL: &[&str] = &[TRANSFER];

@@ -15,6 +15,13 @@ neno-vt = { path = "../neno-vt" }
 # (ADR 0010).
 winit = { version = "=0.31.0-beta.5", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+# The loaders winit and softbuffer open the display libraries with, asked
+# directly by `display_libraries` so `neno --doctor` reports what they would
+# find (same versions as winit's, so nothing new is built).
+wayland-sys = { version = "0.31", features = ["client", "dlopen"] }
+x11-dl = "2.21"
+x11rb = { version = "0.14", default-features = false, features = ["allow-unsafe-code", "dl-libxcb"] }
+xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 
 [dev-dependencies]
 # The local-shell example: a PTY without unsafe code.

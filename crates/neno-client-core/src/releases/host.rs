@@ -12,6 +12,7 @@ use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, Launcher, NewSession,
     SessionSummary,
 };
+use crate::diagnostics::LogoutReport;
 use crate::install::{
     InstallError, InstallOptions, InstalledRelease, ensure_installed, ensure_installed_after, probe,
 };
@@ -314,6 +315,14 @@ impl HostSessions {
             .map(|session| (session.session_id.clone(), session.release_id.clone()))
             .collect();
         Ok(sessions)
+    }
+
+    /// The Sessions that didn't survive while the Host kept running (at a
+    /// logout, typically), with what `neno-server doctor` finds on the
+    /// Host; `None` if there are none. Asks the bridge of the Release new
+    /// Sessions use, which lists every Session whatever its Release.
+    pub async fn logout_report(&self) -> Result<Option<LogoutReport>, ReleaseError> {
+        Ok(self.bridge().await?.logout_report().await?)
     }
 
     /// Starts a new Session on the Release new Sessions use.
