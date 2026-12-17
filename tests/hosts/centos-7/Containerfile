@@ -1,0 +1,10 @@
+FROM quay.io/centos/centos:7
+# CentOS 7 is end of life: its packages only remain on vault.centos.org.
+RUN sed -i -e 's/^mirrorlist=/#mirrorlist=/' \
+        -e 's|^#\?baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' \
+        /etc/yum.repos.d/CentOS-*.repo \
+ && yum -y install openssh-server && yum clean all
+COPY common/ /tmp/neno-host/
+RUN sh /tmp/neno-host/setup.sh && rm -rf /tmp/neno-host
+EXPOSE 22
+CMD ["/usr/local/sbin/neno-host-start"]
