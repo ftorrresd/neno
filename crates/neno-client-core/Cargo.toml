@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # Default features: the aws-lc-rs crypto backend, statically linked; no OpenSSL.
 russh = "0.66.2"
+neno-proto = { path = "../neno-proto" }
+neno-vt = { path = "../neno-vt" }
 hmac = "0.13"
 sha1 = "0.11"
 thiserror = "2"
