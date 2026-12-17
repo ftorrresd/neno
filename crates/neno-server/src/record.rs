@@ -1,6 +1,14 @@
 //! Session IDs and the Session record: `session.json` in the Session's state
-//! directory. Only the Session's own worker writes it, replacing it
-//! atomically. Anyone may read it to find the worker and its socket.
+//! directory, the Session's metadata file. Only the Session's own worker
+//! writes it, replacing it atomically; everyone else asks the worker to
+//! change it (a rename, for example). Anyone may read it to find the worker
+//! and its socket, or to list the Session.
+//!
+//! Later Releases add fields to the record; they never rename or remove one.
+//! New fields are optional (`#[serde(default)]`), so a record written by an
+//! older Release still reads, and an older Release reading a newer record
+//! ignores what it doesn't know. [`SessionRecord::FORMAT`] changes only if a
+//! record can no longer be read that way.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -72,6 +80,40 @@ impl fmt::Display for InvalidSessionId {
 
 impl std::error::Error for InvalidSessionId {}
 
+/// Checks a Session name given by a user or a peer. Surrounding whitespace
+/// is removed; what is left must have at most
+/// [`neno_proto::MAX_SESSION_NAME_LEN`] bytes and no control characters,
+/// because names are shown in terminals and Tab titles. An empty name means
+/// "no name": `Ok(None)`.
+pub fn session_name(name: &str) -> Result<Option<String>, InvalidSessionName> {
+    let name = name.trim();
+    if name.len() > neno_proto::MAX_SESSION_NAME_LEN {
+        return Err(InvalidSessionName(format!(
+            "a Session name may have at most {} bytes, not {}",
+            neno_proto::MAX_SESSION_NAME_LEN,
+            name.len()
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(InvalidSessionName(
+            "a Session name may not contain control characters".to_owned(),
+        ));
+    }
+    Ok(Some(name.to_owned()).filter(|name| !name.is_empty()))
+}
+
+/// Why a string can't be a Session name.
+#[derive(Debug)]
+pub struct InvalidSessionName(pub String);
+
+impl fmt::Display for InvalidSessionName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidSessionName {}
+
 /// What `session.json` holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
@@ -89,6 +131,12 @@ pub struct SessionRecord {
     pub worker: ProcessIdentity,
     /// The Session's shell.
     pub shell: ShellRecord,
+    /// The Session's name, if it has one (see [`session_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The shell's working directory, as last seen by the worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
 }
 
 /// The shell a Session runs.
