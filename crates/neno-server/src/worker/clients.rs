@@ -489,7 +489,9 @@ impl SessionState {
                 | Body::RemoveUnusedReleases(_)
                 | Body::ReleasesRemoved(_)
                 | Body::Diagnose(_)
-                | Body::Diagnosis(_),
+                | Body::Diagnosis(_)
+                | Body::MoveSession(_)
+                | Body::SessionMoved(_),
             ) => Err(unexpected(
                 request_id,
                 "a worker serves one Session; ask a bridge about Sessions",

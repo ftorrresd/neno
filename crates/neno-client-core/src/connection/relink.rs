@@ -2,9 +2,10 @@
 //! after its channel dropped.
 //!
 //! The Connection publishes its link ([`Links`]): up, with the [`Route`]
-//! that opens channels on it (through the bridge of the Session's own
-//! Release, see [`crate::releases`]), down while it reconnects, or closed
-//! for good.
+//! that opens channels on it (through the bridge that attaching the
+//! Session would take, see [`crate::releases`]: its own Release's, or after
+//! a Move or for an Interrupted Session the newer one's), down while it
+//! reconnects, or closed for good.
 //! A Session that lost its channel asks its [`Relink`] for a new one: a
 //! task waits until the link is up, opens a channel on it, and hands it to
 //! the Session, which then attaches over it as a resumed attach (see
@@ -41,17 +42,17 @@ pub(crate) enum Links {
 pub(crate) enum Route {
     /// Through this launcher, whatever the Session's Release.
     Launcher(Launcher),
-    /// Through the bridge of the Session's own Release on the Host.
+    /// Through the bridge of the Session's Release on the Host.
     Releases(Arc<HostSessions>),
 }
 
 impl Route {
-    /// The launcher for a Session of `release` (`None`: not known yet).
-    async fn launcher(&self, release: Option<&str>) -> Result<Launcher, String> {
-        let bridge = match (self, release) {
-            (Route::Launcher(launcher), _) => return Ok(launcher.clone()),
-            (Route::Releases(sessions), Some(release)) => sessions.bridge_of(release).await,
-            (Route::Releases(sessions), None) => sessions.bridge().await,
+    /// The launcher for `session`, which last ran on `release` (`None`:
+    /// not known yet).
+    async fn launcher(&self, session: &str, release: Option<&str>) -> Result<Launcher, String> {
+        let bridge = match self {
+            Route::Launcher(launcher) => return Ok(launcher.clone()),
+            Route::Releases(sessions) => sessions.relink_bridge(session, release).await,
         };
         bridge
             .map(|bridge| bridge.launcher().clone())
@@ -150,6 +151,11 @@ impl Relink {
         self.failures = self.failures.saturating_add(1);
     }
 
+    /// Attaches in a row that failed before catching up.
+    pub(crate) fn failures(&self) -> u32 {
+        self.failures
+    }
+
     /// An attach caught up.
     pub(crate) fn succeeded(&mut self) {
         self.failures = 0;
@@ -183,6 +189,7 @@ impl Relink {
     pub(crate) fn request(
         &mut self,
         on_activity: Option<ActivityHandler>,
+        session: String,
         release: Option<String>,
     ) {
         let delay = if self.failures == 0 {
@@ -205,6 +212,7 @@ impl Relink {
                 policy,
                 storage_quota: quota,
                 on_activity: on_activity.clone(),
+                session,
                 release,
             };
             let result = find(links, looking).await;
@@ -251,7 +259,9 @@ struct Looking {
     policy: ReconnectPolicy,
     storage_quota: u64,
     on_activity: Option<ActivityHandler>,
-    /// The Session's Release, whose bridge serves it.
+    /// The Session.
+    session: String,
+    /// The Release the Session last ran on.
     release: Option<String>,
 }
 
@@ -261,6 +271,7 @@ async fn find(mut links: watch::Receiver<Links>, looking: Looking) -> Found {
         policy,
         storage_quota,
         on_activity,
+        session,
         release,
     } = looking;
     tokio::time::sleep(delay).await;
@@ -270,7 +281,7 @@ async fn find(mut links: watch::Receiver<Links>, looking: Looking) -> Found {
         match links_now {
             Links::Closed(reason) => return Found::Closed(reason),
             Links::Up { epoch, route } => {
-                let launched = match route.launcher(release.as_deref()).await {
+                let launched = match route.launcher(&session, release.as_deref()).await {
                     Ok(launcher) => launcher.launch(storage_quota, on_activity.clone()).await,
                     Err(error) => Err(BridgeError::Launch(error)),
                 };
