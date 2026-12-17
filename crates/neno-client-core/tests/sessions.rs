@@ -1,7 +1,7 @@
 //! Sessions on the container Hosts through the client core's Session API
 //! (Seam 1): connect to a Host from ssh_config, install the Release, start
 //! its bridge, then create, attach, type into, resize, detach, Recover and
-//! terminate Sessions, with the replica agreeing with the worker throughout.
+//! terminate Sessions, show programs in them the Client's Theme, with the replica agreeing with the worker throughout.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1` and needs
 //! `NENO_SERVER_BIN` (`cargo xtask ci hosts` sets both). Each test's name
@@ -21,6 +21,7 @@ use neno_client_core::install::{InstallOptions, InstallOutcome, ServerRelease};
 use neno_client_core::ssh::{
     BoxFuture, HostKeyDecision, LocalAccount, NewHostKey, Prompter, SshConfig,
 };
+use neno_proto::PresentationFacts;
 use neno_test_hosts::{Distro, Host, TEST_USER};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -258,6 +259,62 @@ fn sized(cols: u16, rows: u16) -> AttachOptions {
     }
 }
 
+/// The test program of neno-server's Theme tests: it asks the terminal its
+/// colours and shows the replies and colour-scheme reports it gets.
+const THEME_PROBE: &str = include_str!("../../neno-server/tests/programs/theme-probe.sh");
+
+/// Presentation facts with these default colours and light/dark value.
+fn theme_facts(background: u32, foreground: u32, light: bool) -> PresentationFacts {
+    PresentationFacts {
+        background,
+        foreground,
+        cursor: foreground,
+        palette: (0..256u32).map(|i| i << 16 | 0x4000 | (255 - i)).collect(),
+        cell_width: 8,
+        cell_height: 16,
+        appearance: if light {
+            neno_proto::Appearance::Light
+        } else {
+            neno_proto::Appearance::Dark
+        } as i32,
+    }
+}
+
+/// Programs in a Session on this Host get the Theme of the Client in
+/// Control, and a colour-scheme report when a new Theme is kept (themes
+/// spec; the full scenarios are neno-server's `tests/themes.rs`).
+async fn programs_see_the_theme(fixture: &Fixture, session: &mut AttachedSession) {
+    let local = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(local.path(), THEME_PROBE).unwrap();
+    fixture
+        .host
+        .copy_in(local.path(), "/home/neno-test/theme-probe.sh", TEST_USER)
+        .expect("install the probe");
+    session
+        .set_presentation(theme_facts(0xf0f1f2, 0x101112, true))
+        .unwrap();
+    run(session, "bash ~/theme-probe.sh", "probe ready").await;
+    session.input(b"r".to_vec()).unwrap();
+    wait_for_text(session, "reports on").await;
+    session.input(b"a".to_vec()).unwrap();
+    wait_for_text(session, "done 1").await;
+    let text = screen(session);
+    assert!(text.contains("reply ^[]11;rgb:f0f0/f1f1/f2f2^G"), "{text}");
+    assert!(text.contains("reply ^[]4;1;rgb:0101/4040/fefe^G"), "{text}");
+    assert!(text.contains("reply ^[[?997;2n"), "light: {text}");
+
+    // Keeping a dark Theme: a report, then the new colours.
+    session
+        .set_presentation(theme_facts(0x202122, 0xe0e1e2, false))
+        .unwrap();
+    session.input(b"a".to_vec()).unwrap();
+    wait_for_text(session, "done 2").await;
+    let text = screen(session);
+    assert!(text.contains("report ^[[?997;1n"), "{text}");
+    assert!(text.contains("reply ^[]11;rgb:2020/2121/2222^G"), "{text}");
+    session.input(b"x".to_vec()).unwrap();
+}
+
 /// On every distribution: connect, create and attach a Session, type into
 /// it and watch output stream with the replica agreeing, check that every
 /// channel shares one SSH connection, Recover the Session after its worker
@@ -328,6 +385,7 @@ fn sessions_through_the_bridge(distro: Distro) {
             .await
             .unwrap();
         run(&mut second, "echo second-$((2+2))", "second-4").await;
+        programs_see_the_theme(&fixture, &mut second).await;
         let processes = fixture.processes();
         let bridges: Vec<u32> = processes
             .iter()
