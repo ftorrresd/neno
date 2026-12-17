@@ -9,7 +9,7 @@ use neno_client_core::config::Host;
 use neno_commands::{Availability, CommandId, Context, TabContext};
 use neno_platform::Event;
 use neno_proto::PresentationFacts;
-use neno_render::{CellSize, Fonts, GridSize};
+use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_vt::{DefaultColors, KeyEncoder};
 
 use super::commands::{Commands, KeyRouter, KeyTarget};
@@ -193,6 +193,19 @@ impl Connection {
             _ => {}
         }
         Next::Open
+    }
+
+    /// Draws with `font` from now on (a family that isn't installed is
+    /// replaced by the embedded font, at `font`'s size). The window's grid
+    /// is fitted to the new cell size, and every Session in it takes the
+    /// new size and cell size, as after a resize.
+    pub fn set_font(&mut self, font: &FontSettings, surface: &mut dyn Surface) {
+        if *font == self.look.font {
+            return;
+        }
+        self.look.font = font.clone();
+        self.view.set_font(font);
+        self.resized(surface.size(), surface);
     }
 
     /// Handles what the client core sent, and reads every Session's events.

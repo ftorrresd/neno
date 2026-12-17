@@ -14,7 +14,7 @@ use common::keys::{ctrl, ctrl_shift, release, typing};
 use common::local::LocalHost;
 use neno::app::{AppConfig, Closing, Connection, Connector, Core, Look, Next, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
-use neno_client_core::config::{Host, LiveConfig, Reload};
+use neno_client_core::config::{CheckContext, Config, Host, LiveConfig, Reload};
 use neno_platform::Event;
 use neno_render::{Damage, FontSettings, Fonts, Frame, GridSize, TerminalRenderer};
 use neno_vt::KeyEvent;
@@ -283,9 +283,22 @@ impl Window {
 /// What fits in a window of `width × height` pixels at scale 1 with the
 /// default font: the renderer's own rule.
 fn grid(width: u32, height: u32) -> GridSize {
-    TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0)
+    grid_in(&FontSettings::default(), width, height)
+}
+
+/// What fits with the embedded font at `font`'s size.
+fn grid_in(font: &FontSettings, width: u32, height: u32) -> GridSize {
+    TerminalRenderer::new(Fonts::embedded(), font, 1.0)
         .unwrap()
         .grid_size(width, height)
+}
+
+/// The Look of a window with this config file.
+fn look_of(config: &str) -> Look {
+    let config = Config::parse(config, &CheckContext::default())
+        .expect("a valid config")
+        .config;
+    Look::from_config(&config)
 }
 
 #[test]
@@ -573,4 +586,68 @@ fn a_bad_keys_table_keeps_the_last_good_bindings_and_the_window_shows_why() {
     assert_eq!(window.surface.title, title);
     let new_tab = ctrl_shift('t');
     assert_eq!(window.record_key(2, &[new_tab, typing("x")[0].clone()]), X);
+}
+
+#[test]
+fn the_font_size_comes_from_the_config_file() {
+    let look = look_of("[font]\nsize = 18\n");
+    assert_eq!(
+        look.font,
+        FontSettings {
+            family: None,
+            size: 18.0
+        }
+    );
+    assert_eq!(look_of("").font, FontSettings::default());
+
+    let host = LocalHost::new();
+    let launcher = host.launcher();
+    let mut window = Window::open_with(host, launcher, &look, 640, 400);
+    window.wait_for_prompt();
+
+    let big = grid_in(&look.font, 640, 400);
+    assert!(big.cols < grid(640, 400).cols, "{big:?}");
+    window.run("stty size", &format!("{} {}", big.rows, big.cols));
+}
+
+#[test]
+fn a_font_family_that_is_not_installed_falls_back_to_the_embedded_font_at_its_size() {
+    let look = look_of("[font]\nfamily = \"No Such Font\"\nsize = 18\n");
+    assert_eq!(look.font.family.as_deref(), Some("No Such Font"));
+
+    let host = LocalHost::new();
+    let launcher = host.launcher();
+    let mut window = Window::open_with(host, launcher, &look, 640, 400);
+    window.wait_for_prompt();
+
+    let embedded = grid_in(
+        &FontSettings {
+            family: None,
+            size: 18.0,
+        },
+        640,
+        400,
+    );
+    window.run("stty size", &format!("{} {}", embedded.rows, embedded.cols));
+}
+
+#[test]
+fn a_new_font_refits_the_window_and_its_session() {
+    let mut window = Window::open(640, 400);
+    window.wait_for_prompt();
+    let small = grid(640, 400);
+    window.run("stty size", &format!("{} {}", small.rows, small.cols));
+
+    let font = FontSettings {
+        family: None,
+        size: 18.0,
+    };
+    let connection = window.connection.as_mut().expect("open");
+    connection.set_font(&font, &mut window.surface);
+    window.draw();
+
+    let big = grid_in(&font, 640, 400);
+    assert_ne!(small, big);
+    window.run("clear; stty size", &format!("{} {}", big.rows, big.cols));
+    assert_eq!(window.surface.damage_misses, 0);
 }

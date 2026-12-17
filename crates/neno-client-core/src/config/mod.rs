@@ -41,6 +41,7 @@ mod context;
 mod diagnostic;
 mod edit;
 mod file;
+mod font;
 mod host;
 mod keys;
 mod live;
@@ -57,6 +58,7 @@ use neno_commands::{KeyBindings, KeysTable, Registry};
 pub use context::CheckContext;
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use edit::{ConfigEdit, EditError, EditValue};
+pub use font::Font;
 pub use host::Host;
 pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use recipe::{Recipe, RecipeTab};
@@ -77,6 +79,8 @@ pub struct Config {
     /// The `[keys]` table as written: which commands get keys other than
     /// their defaults. [`Config::key_bindings`] is the keys in effect.
     pub keys: KeysTable,
+    /// The terminal font.
+    pub font: Font,
 }
 
 /// A config file that can be used.
@@ -120,6 +124,7 @@ impl Config {
             hosts: host::hosts(file.hosts, &source, &mut problems),
             recipes: recipe::recipes(file.recipes, &host_names, context, &source, &mut problems),
             keys: KeysTable::default(),
+            font: font::font(file.font, context, &mut problems),
         };
         // `[keys]` can name the commands of the file's own Recipes.
         keys::check(&file.keys, &config.commands(), &source, &mut problems);

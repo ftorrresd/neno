@@ -103,6 +103,27 @@ impl Fonts {
         })
     }
 
+    /// What these fonts can draw of `font`: `font` itself, or with the
+    /// embedded family in place of a family that isn't loaded and the
+    /// default size in place of one that isn't a positive number, and why
+    /// (the family, if both were replaced). Every set of fonts but
+    /// [`Fonts::empty`] has the embedded family.
+    pub fn usable(&self, font: &FontSettings) -> (FontSettings, Option<FontError>) {
+        let mut usable = font.clone();
+        let mut error = None;
+        if !(font.size.is_finite() && font.size > 0.0) {
+            usable.size = FontSettings::default().size;
+            error = Some(FontError::InvalidSize);
+        }
+        if let Some(family) = font.family.as_deref()
+            && !self.has_family(family)
+        {
+            usable.family = None;
+            error = Some(FontError::UnknownFamily(family.to_owned()));
+        }
+        (usable, error)
+    }
+
     /// The family names of every loaded font, sorted, without duplicates.
     pub fn families(&self) -> Vec<String> {
         let mut names: Vec<String> = self

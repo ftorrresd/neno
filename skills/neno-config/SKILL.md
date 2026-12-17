@@ -1,6 +1,6 @@
 ---
 name: neno-config
-description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes, key bindings and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for a Recipe that opens a set of Tabs and runs commands in them, asks to change which keys run neno's commands (such as "open the palette with Ctrl+P"), or when neno reports a problem in its config file.
+description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes, key bindings and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for another terminal font or font size, asks for a Recipe that opens a set of Tabs and runs commands in them, asks to change which keys run neno's commands (such as "open the palette with Ctrl+P"), or when neno reports a problem in its config file.
 ---
 
 # Editing neno's configuration
@@ -53,6 +53,20 @@ address = "10.0.0.7"
 ## Recipes
 
 A Recipe is a named set of Tabs that neno opens in one step, typing commands into each new Session. Before writing or changing one, read [recipes.md](recipes.md): it says how the commands run and how to write them.
+
+## Font
+
+The terminal font is the `[font]` table: `family` and `size`. Without it, neno draws with JetBrainsMono Nerd Font Mono, which is built into neno, at 12 points.
+
+```toml config.toml
+[font]
+size = 13.5
+```
+
+- `size` is in points, from 4 to 144, whole or decimal. neno scales it for HiDPI displays by itself, so don't raise it for a HiDPI screen.
+- For `family`, run `neno config fonts`: it lists the font families neno finds on this computer, including the user's own fonts in `~/.local/share/fonts`. Copy a name from that list (case doesn't matter), and prefer a monospaced family.
+- Fancy prompts (Starship, Powerlevel10k, Oh My Posh) need Nerd Font icons: the built-in font has them, and so does any family whose name contains "Nerd Font". Characters a family lacks come from other installed fonts.
+- `neno config check` warns about a family that isn't installed; neno then uses its built-in font at the configured size. To go back to the built-in font, delete `family`.
 
 ## Key bindings
 

@@ -269,6 +269,113 @@ fn config_check_says_when_ssh_config_could_not_be_read() {
     );
 }
 
+/// Installs a font in the sandbox's own font folder
+/// (`~/.local/share/fonts`, which fonts.conf lists as `<dir
+/// prefix="xdg">fonts</dir>`): neno's embedded regular face, renamed
+/// to the family `NenoUserFonts Nerd Font Mono` so that it is found only
+/// there. (The name table holds the name in ASCII and UTF-16; a name of
+/// the same length keeps the file valid.)
+fn install_user_font(sandbox: &Sandbox) -> &'static str {
+    let font = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../neno-render/fonts/JetBrainsMonoNerdFontMono-Regular.ttf");
+    let mut bytes = std::fs::read(font).unwrap();
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+    let mut renamed = 0;
+    for (from, to) in [
+        (b"JetBrainsMono".to_vec(), b"NenoUserFonts".to_vec()),
+        (utf16("JetBrainsMono"), utf16("NenoUserFonts")),
+    ] {
+        let mut at = 0;
+        while let Some(found) = bytes[at..].windows(from.len()).position(|w| w == from) {
+            let start = at + found;
+            bytes[start..start + to.len()].copy_from_slice(&to);
+            at = start + to.len();
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0, "the font's name table has changed");
+    let dir = sandbox.home.join(".local/share/fonts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("NenoUserFonts-Regular.ttf"), bytes).unwrap();
+    "NenoUserFonts Nerd Font Mono"
+}
+
+#[test]
+fn config_check_warns_about_a_font_family_that_is_not_installed() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config("[font]\nsize = 13\nfamily = \"No Such Font Family\"\n");
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(
+        output.status.success(),
+        "a warning isn't an error: {output:?}"
+    );
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{}:3:10: warning: font.family: no font family \"No Such Font Family\" is \
+             installed, so neno uses its own font, JetBrainsMono Nerd Font Mono \
+             (`neno config fonts` lists the families it finds)\n",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn config_check_finds_fonts_in_the_users_font_folder() {
+    let sandbox = Sandbox::new();
+    let family = install_user_font(&sandbox);
+    let path = sandbox.write_config(&format!(
+        "[font]\nfamily = \"{}\"\nsize = 10.5\n",
+        family.to_lowercase()
+    ));
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!("{}: no problems found\n", path.display())
+    );
+}
+
+#[test]
+fn config_check_reports_a_bad_font_size() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config("[font]\nsize = 2\n");
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{}:2:8: error: font.size: invalid value: integer `2`, expected a size in \
+             points from 4 to 144\n",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn config_fonts_lists_the_families_neno_finds() {
+    let sandbox = Sandbox::new();
+    let family = install_user_font(&sandbox);
+
+    let output = run(&mut sandbox.neno(&["config", "fonts"]));
+
+    assert!(output.status.success(), "{output:?}");
+    let families: Vec<String> = stdout(&output).lines().map(str::to_owned).collect();
+    assert!(
+        families.iter().any(|f| f == "JetBrainsMono Nerd Font Mono"),
+        "the built-in font: {families:?}"
+    );
+    assert!(families.iter().any(|f| f == family), "{families:?}");
+    assert!(families.is_sorted(), "{families:?}");
+}
+
 #[test]
 fn config_check_reports_a_key_bound_twice_and_unknown_command_ids() {
     let sandbox = Sandbox::new();

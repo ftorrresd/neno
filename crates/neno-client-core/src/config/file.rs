@@ -54,6 +54,32 @@ pub(super) struct ConfigFile {
     /// layout. A key can run only one command.
     #[schemars(schema_with = "super::keys::schema")]
     pub keys: KeysTable,
+    /// The terminal font: `[font]`. Without it, neno draws with the font
+    /// built into it, JetBrainsMono Nerd Font Mono, at 12 points.
+    pub font: FontEntry,
+}
+
+/// The terminal font. Every key is optional.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[schemars(rename = "Font")]
+pub(super) struct FontEntry {
+    /// The font family, as installed on this computer, such as
+    /// `"DejaVu Sans Mono"`; case doesn't matter. neno finds fonts in the
+    /// folders fonts.conf lists (~/.local/share/fonts, /usr/share/fonts,
+    /// ...) without the fontconfig library; `neno config fonts` lists the
+    /// families it finds. Default: `"JetBrainsMono Nerd Font Mono"`, built
+    /// into neno, which has Nerd Font icons and Powerline symbols. Choose a
+    /// monospaced family; characters a family lacks come from other
+    /// installed fonts.
+    #[schemars(
+        regex(pattern = r"^\S(.*\S)?$"),
+        extend("allOf" = [{ "pattern": NO_CONTROL_PATTERN }])
+    )]
+    pub family: Option<String>,
+    /// The font size in points, such as `12` or `10.5`; neno scales it for
+    /// HiDPI displays. Default: 12.
+    pub size: Option<FontSize>,
 }
 
 /// The names of Recipes and their Tabs: ASCII letters, digits, `-` and
@@ -204,5 +230,75 @@ impl<'de> Deserialize<'de> for Port {
         }
 
         deserializer.deserialize_any(PortVisitor)
+    }
+}
+
+/// A font size in points, from [`FontSize::MIN`] to [`FontSize::MAX`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FontSize(pub f32);
+
+impl FontSize {
+    pub(super) const MIN: f32 = 4.0;
+    pub(super) const MAX: f32 = 144.0;
+}
+
+impl JsonSchema for FontSize {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "FontSize".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "number", "minimum": FontSize::MIN, "maximum": FontSize::MAX })
+    }
+}
+
+impl<'de> Deserialize<'de> for FontSize {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<FontSize, D::Error> {
+        struct SizeVisitor;
+
+        impl SizeVisitor {
+            fn check<E: de::Error>(
+                &self,
+                size: f64,
+                unexpected: de::Unexpected<'_>,
+            ) -> Result<FontSize, E> {
+                if (f64::from(FontSize::MIN)..=f64::from(FontSize::MAX)).contains(&size) {
+                    Ok(FontSize(size as f32))
+                } else {
+                    Err(E::invalid_value(unexpected, self))
+                }
+            }
+        }
+
+        impl Visitor<'_> for SizeVisitor {
+            type Value = FontSize;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(
+                    f,
+                    "a size in points from {} to {}",
+                    FontSize::MIN,
+                    FontSize::MAX
+                )
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<FontSize, E> {
+                self.check(value as f64, de::Unexpected::Signed(value))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<FontSize, E> {
+                self.check(value as f64, de::Unexpected::Unsigned(value))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<FontSize, E> {
+                self.check(value, de::Unexpected::Float(value))
+            }
+        }
+
+        deserializer.deserialize_any(SizeVisitor)
     }
 }
