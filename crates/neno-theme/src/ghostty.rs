@@ -230,6 +230,10 @@ fn parse_index(text: &str) -> Option<u8> {
 /// A colour the way Ghostty's `RGB.parse` reads it, minus X11 names.
 pub fn parse_colour(text: &str) -> Option<Rgb> {
     let text = text.trim_matches([' ', '\t']);
+    // Hex digits are ASCII; anything else would be sliced mid-character.
+    if !text.is_ascii() {
+        return None;
+    }
     if let Some(hex) = text.strip_prefix('#') {
         let width = match hex.len() {
             3 => 1,

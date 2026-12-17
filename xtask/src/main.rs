@@ -4,6 +4,7 @@
 //! command, so each check can be run locally the same way.
 
 mod elf;
+mod fuzz;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,8 @@ commands:
                                    (target/release-ids/ID), so Releases coexist
   golden [--update]                check the renderer's golden images; --update
                                    rewrites them (review the PNG diff)
+  fuzz [--seconds N] [TARGET...]   run the fuzz targets (all, or those named) for
+                                   N seconds each (default 60); installs cargo-fuzz
   ci test                          cargo test --workspace (no containers, no display)
   ci static-server [--release-id ID]
                                    build neno-server and audit that it is fully static
@@ -36,6 +39,7 @@ commands:
                                    keeps only the tests named after that distro.
                                    Also builds an older Release (ID 0.1.0-0.older)
                                    for the tests of Releases side by side
+  ci fuzz [--seconds N]            run every fuzz target for N seconds (default 60)
 ";
 
 fn main() -> ExitCode {
@@ -50,6 +54,8 @@ fn main() -> ExitCode {
         ["ci", "test"] => ci_test(),
         ["ci", "static-server", rest @ ..] => ci_static_server(release_id(rest)),
         ["ci", "hosts", rest @ ..] => ci_hosts(rest),
+        ["fuzz", rest @ ..] => fuzz::fuzz(rest),
+        ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
         _ => Err(USAGE.to_owned()),
     };
     match result {

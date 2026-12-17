@@ -99,7 +99,8 @@ impl JournalWriter {
         Ok(())
     }
 
-    /// Bytes in the file.
+    /// Bytes in the file. Never zero: the header comes first.
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> u64 {
         self.len
     }
