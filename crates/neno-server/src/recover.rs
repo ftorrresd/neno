@@ -9,8 +9,9 @@
 //! login shell in the last working directory the Session recorded (the home
 //! directory if that is gone). See [`crate::worker`]'s `--recover`.
 //!
-//! Bringing back the screen, scrollback and history, and the banner, build
-//! on the saved state (tickets 07 and 09).
+//! The fresh worker starts with an empty screen. Bringing back the screen,
+//! scrollback and history from the saved state ([`crate::saved`]), and the
+//! banner, is ticket 09's.
 
 use std::fs::{File, OpenOptions};
 use std::io;
