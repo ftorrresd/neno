@@ -507,7 +507,13 @@ impl SessionState {
             ));
         }
         let name = client_name(&attach.client_name, request_id)?;
-        if let Some(size) = requested_size(request_id, attach.cols, attach.rows)? {
+        let takes_control = self
+            .clients
+            .control
+            .attach_takes_control(attach.client_id, attach.resume);
+        let size = requested_size(request_id, attach.cols, attach.rows)?;
+        // A read-only attacher leaves the size to the holder.
+        if let Some(size) = size.filter(|_| takes_control) {
             self.resize(size)
                 .map_err(|error| internal(request_id, &error))?;
         }
@@ -519,8 +525,13 @@ impl SessionState {
         let catch_up = self
             .catch_up(id, Some((attach.generation, attach.sequence)))
             .map_err(|error| internal(request_id, &error))?;
-        // The latest attach takes Control.
-        let control_token = self.clients.control.attach(id, name);
+        // The latest attach takes Control, unless it resumes after a dropped
+        // link while another Client holds it.
+        let control_token = self
+            .clients
+            .control
+            .attach(id, name, attach.client_id, takes_control);
+        let holder = self.clients.control.changed_for(id).holder;
         let attached = Attached {
             session_id: self.session.as_str().to_owned(),
             cols: self.size.cols.into(),
@@ -530,6 +541,11 @@ impl SessionState {
             sync: catch_up.method as i32,
             name: self.record.name.clone().unwrap_or_default(),
             control_token,
+            holder: if control_token == 0 {
+                holder
+            } else {
+                String::new()
+            },
         };
         let Some(reply) = encode(&Envelope::request(request_id, Body::Attached(attached))) else {
             self.clients.control.leave(id);
@@ -543,7 +559,9 @@ impl SessionState {
         self.clients.set_stage(id, Stage::Attached);
         self.clients
             .sync(id, std::iter::once(reply).chain(catch_up.frames).collect());
-        self.clients.tell_control(Some(id));
+        if control_token != 0 {
+            self.clients.tell_control(Some(id));
+        }
         Ok(())
     }
 

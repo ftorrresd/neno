@@ -49,12 +49,14 @@
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
 //!   uint64 generation = 4; uint64 sequence = 5; bool plain_output = 6;
 //!   string client_name = 50;
+//!   uint64 client_id = 100; bool resume = 101;
 //! }
 //! message Attached {
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
 //!   uint64 generation = 4; uint64 sequence = 5; SyncMethod sync = 6;
 //!   string name = 30;
 //!   uint64 control_token = 50;
+//!   string holder = 100;
 //! }
 //! message Detach {}
 //! message Detached {}
@@ -140,6 +142,13 @@
 //! [`TakeControl`]. When the holder leaves, Control passes to the attacher
 //! that held it most recently before, which hears so in a `ControlChanged`
 //! event.
+//!
+//! A Client attaching again by itself after a dropped link sets
+//! `Attach.resume`: that attach takes Control only if no other Client
+//! holds it, so a Client that was read-only stays read-only and one that
+//! held Control gets it back from its own dead connection. Otherwise its
+//! `Attached` carries no token and names the `holder`, and the Session
+//! keeps its size.
 //!
 //! Only the holder's [`Input`], [`Resize`] and [`PresentationFacts`] are
 //! taken; anyone else's are refused with [`ErrorCode::NotInControl`]. Input
@@ -409,6 +418,18 @@ pub struct Attach {
     /// control characters. May be empty.
     #[prost(string, tag = "50")]
     pub client_name: String,
+    /// The attaching Client's ID, as its [`Input`] carries it; 0 if not
+    /// given. Lets the worker tell this Client's earlier connections from
+    /// other Clients'.
+    #[prost(uint64, tag = "100")]
+    pub client_id: u64,
+    /// This attach resumes after a dropped link: it takes Control only if
+    /// no other Client holds it (nobody does, or the holder is an earlier
+    /// connection of the same `client_id`). Otherwise the attacher is
+    /// read-only and the Session keeps its size. Workers before this field
+    /// take Control on every attach.
+    #[prost(bool, tag = "101")]
+    pub resume: bool,
 }
 
 /// The most bytes [`Attach::client_name`] may have.
@@ -442,9 +463,14 @@ pub struct Attached {
     #[prost(string, tag = "30")]
     pub name: String,
     /// The attacher holds Control now: the token its [`Input`] and
-    /// [`Resize`] carry.
+    /// [`Resize`] carry. 0 if a resumed attach left Control with another
+    /// Client.
     #[prost(uint64, tag = "50")]
     pub control_token: u64,
+    /// While `control_token` is 0: the name of the computer that holds
+    /// Control.
+    #[prost(string, tag = "100")]
+    pub holder: String,
 }
 
 /// Stop showing the Session. It keeps running.
