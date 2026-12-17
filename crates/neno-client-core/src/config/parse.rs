@@ -59,12 +59,15 @@ impl<'a> Source<'a> {
 
     /// Deserializes the whole file as `T`. After an error, the key it is
     /// about is left out and the rest is tried again, so that every bad
-    /// value is reported. The result leaves out every key with an error.
+    /// value is reported. An error about a table that lost a key that way
+    /// (a missing field, say) isn't the user's: it isn't reported, and the
+    /// table goes too. The result leaves out every key with an error.
     pub(super) fn deserialize<T: DeserializeOwned + Default>(
         &self,
         problems: &mut Problems<'_, '_>,
     ) -> T {
         let mut root = self.root.clone();
+        let mut removed: Vec<Vec<Segment>> = Vec::new();
         while problems.list.len() < MAX_PROBLEMS {
             let error = match T::deserialize(toml::de::Deserializer::from(root.clone())) {
                 Ok(value) => return value,
@@ -73,20 +76,26 @@ impl<'a> Source<'a> {
             let path = error
                 .span()
                 .and_then(|span| path_at(root.get_ref(), span.start));
-            let mut message = String::new();
-            if let Some(path) = path.as_deref().filter(|path| !path.is_empty()) {
-                write!(message, "{}: ", display_path(path)).unwrap();
+            let follows_removal = path
+                .as_deref()
+                .is_some_and(|path| removed.iter().any(|gone| gone.starts_with(path)));
+            if !follows_removal {
+                let mut message = String::new();
+                if let Some(path) = path.as_deref().filter(|path| !path.is_empty()) {
+                    write!(message, "{}: ", display_path(path)).unwrap();
+                }
+                message.push_str(error.message().trim_end());
+                problems.list.push(Diagnostic {
+                    severity: Severity::Error,
+                    location: error
+                        .span()
+                        .map(|span| Location::of_offset(self.text, span.start)),
+                    message,
+                });
             }
-            message.push_str(error.message().trim_end());
-            problems.list.push(Diagnostic {
-                severity: Severity::Error,
-                location: error
-                    .span()
-                    .map(|span| Location::of_offset(self.text, span.start)),
-                message,
-            });
-            if !path.is_some_and(|path| remove_key(root.get_mut(), &path)) {
-                break;
+            match path.and_then(|path| remove_key(root.get_mut(), &path)) {
+                Some(gone) => removed.push(gone),
+                None => break,
             }
         }
         T::default()
@@ -250,28 +259,114 @@ fn contains(span: &Range<usize>, offset: usize) -> bool {
     span.start <= offset && offset < span.end.max(span.start + 1)
 }
 
-/// Removes the innermost key on `path` (an array's items can't be removed
-/// one by one, so a key holding the array goes instead). Whether anything
-/// was removed.
-fn remove_key(root: &mut DeTable<'_>, path: &[Segment]) -> bool {
-    let Some(last_key) = path
+/// Removes the innermost key on `path`. An array's items can't be
+/// removed one by one, so for a bad item the key holding the array goes.
+/// The path of what was removed.
+fn remove_key(root: &mut DeTable<'_>, path: &[Segment]) -> Option<Vec<Segment>> {
+    let last_key = path
         .iter()
-        .rposition(|segment| matches!(segment, Segment::Key(_)))
-    else {
-        return false;
-    };
-    let Segment::Key(key) = &path[last_key] else {
-        return false;
-    };
-    let mut table = root;
-    for segment in &path[..last_key] {
-        let Segment::Key(parent) = segment else {
-            return false;
-        };
-        match table.get_mut(parent.as_str()).map(Spanned::get_mut) {
-            Some(DeValue::Table(inner)) => table = inner,
-            _ => return false,
-        }
+        .rposition(|segment| matches!(segment, Segment::Key(_)))?;
+    let path = &path[..=last_key];
+    remove_in_table(root, path).then(|| path.to_vec())
+}
+
+fn remove_in_table(table: &mut DeTable<'_>, path: &[Segment]) -> bool {
+    match path {
+        [Segment::Key(key)] => table.remove(key.as_str()).is_some(),
+        [Segment::Key(key), rest @ ..] => table
+            .get_mut(key.as_str())
+            .is_some_and(|value| remove_in_value(value.get_mut(), rest)),
+        _ => false,
     }
-    table.remove(key.as_str()).is_some()
+}
+
+fn remove_in_value(value: &mut DeValue<'_>, path: &[Segment]) -> bool {
+    match (value, path) {
+        (DeValue::Table(table), _) => remove_in_table(table, path),
+        (DeValue::Array(array), [Segment::Index(index), rest @ ..]) => array
+            .get_mut(*index)
+            .is_some_and(|item| remove_in_value(item.get_mut(), rest)),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The recovery works for any table later tickets add, arrays of
+    //! tables (Recipes' Tabs) and arrays of values (their commands)
+    //! included. The config file has none of those yet, so a shape of its
+    //! own is used here.
+
+    use std::collections::BTreeMap;
+
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Shape {
+        recipes: BTreeMap<String, Recipe>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Recipe {
+        tabs: Vec<Tab>,
+    }
+
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Tab {
+        name: String,
+        #[serde(default)]
+        commands: Vec<String>,
+    }
+
+    #[test]
+    fn every_bad_value_in_arrays_of_tables_is_reported() {
+        let text = r#"[recipes.api]
+[[recipes.api.tabs]]
+name = "server"
+commands = ["make run", 5]
+
+[[recipes.api.tabs]]
+name = 7
+directory = "~/api"
+"#;
+        let source = Source::parse(text).unwrap();
+        let mut problems = Problems::new(&source);
+
+        let _: Shape = source.deserialize(&mut problems);
+
+        let found: Vec<(usize, String)> = problems
+            .into_sorted()
+            .into_iter()
+            .map(|problem| (problem.location.unwrap().line, problem.message))
+            .collect();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0].0, 4);
+        assert!(
+            found[0]
+                .1
+                .starts_with("recipes.api.tabs[0].commands[1]: invalid type: integer `5`"),
+            "{found:?}"
+        );
+        assert_eq!(found[1].0, 7);
+        assert!(
+            found[1]
+                .1
+                .starts_with("recipes.api.tabs[1].name: invalid type: integer `7`"),
+            "{found:?}"
+        );
+        assert_eq!(found[2].0, 8);
+        assert!(
+            found[2]
+                .1
+                .starts_with("recipes.api.tabs[1].directory: unknown field"),
+            "{found:?}"
+        );
+    }
 }

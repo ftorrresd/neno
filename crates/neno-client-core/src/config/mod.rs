@@ -1,8 +1,35 @@
 //! The Client's configuration file (ADR 0013): Hosts and settings in one
-//! hand-editable TOML file.
+//! hand-editable TOML file at [`default_path`].
 //!
-//! [`Config::parse`] reads the file's text into a [`Config`], or reports
-//! every problem it finds as a [`Diagnostic`] with a line number.
+//! - [`Config::parse`] reads the file's text into a [`Config`], or reports
+//!   every problem it finds as a [`Diagnostic`] with a line number. This is
+//!   what `neno config check` prints.
+//! - [`LiveConfig`] is the configuration in effect. Reload it whenever a
+//!   [`ConfigWatcher`] says the file may have changed: a bad file leaves
+//!   the last good configuration in effect, and [`LiveConfig::problem`]
+//!   says what to show in the window.
+//! - [`ConfigEdit`] changes the file from code (the "Add host" form, the
+//!   Theme picker, key bindings), keeping comments and formatting. The
+//!   watcher then reloads it like any other save.
+//! - [`schema`] is the file's JSON Schema (`neno config schema`).
+//!
+//! # Adding a table or setting
+//!
+//! 1. Add a field to `ConfigFile` in `file.rs`, with `#[serde(default)]`.
+//!    Its doc comment is its description in the JSON Schema, for users and
+//!    coding agents. A type from another crate needs a JSON Schema:
+//!    `#[schemars(schema_with = "…")]` (for `[keys]`, list the command IDs
+//!    and aliases of `Registry::builtin()` as properties).
+//! 2. Add its checked form to [`Config`], built in [`Config::parse`].
+//! 3. Check it there: report through `Problems::error` or `Problems::add`
+//!    with the key's path (`["keys", "palette.open"]`), which finds the
+//!    line. Errors make the whole file invalid; warnings
+//!    ([`Severity::Warning`]) don't. Checks that need more than the text
+//!    (ssh_config aliases for Recipes, the themes folder) need a context
+//!    argument for `parse`, which `neno config check` and [`LiveConfig`]
+//!    pass alike.
+//! 4. Add valid and invalid samples to the schema-agreement test
+//!    (`tests/config_schema.rs`).
 
 mod diagnostic;
 mod edit;
