@@ -40,7 +40,7 @@ use tokio::sync::mpsc;
 
 use crate::identity::ProcessIdentity;
 use crate::layout::Layout;
-use crate::record::{SessionId, SessionRecord, ShellRecord};
+use crate::record::{SessionId, SessionRecord, ShellRecord, session_name};
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, Clients};
 use shell::LoginShell;
@@ -62,6 +62,8 @@ pub struct WorkerArgs {
     pub cols: u16,
     /// Initial height in cells.
     pub rows: u16,
+    /// The Session's name, if it starts with one.
+    pub name: Option<String>,
 }
 
 /// Runs a Session until its shell exits.
@@ -176,6 +178,10 @@ impl Worker {
     fn start(args: &WorkerArgs) -> io::Result<Worker> {
         let layout = Layout::from_env()?;
         let session = SessionId::parse(&args.session).map_err(io::Error::other)?;
+        let name = match &args.name {
+            Some(name) => session_name(name).map_err(io::Error::other)?,
+            None => None,
+        };
         let dir = layout.session_dir(&session);
         if !dir.is_dir() {
             return Err(io::Error::other(format!(
@@ -209,7 +215,7 @@ impl Worker {
                 path: login.path.clone(),
                 pid: shell_pid,
             },
-            name: None,
+            name,
             cwd: Some(login.cwd.clone()),
         };
         record.write(&dir)?;

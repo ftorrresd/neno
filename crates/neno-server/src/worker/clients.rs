@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use neno_proto::{
     Attach, Attached, Body, Detached, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, ProtocolError,
-    decode_payload, encode_frame, frame_len,
+    SessionChanged, SessionInfo, decode_payload, encode_frame, frame_len,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::{SessionState, Size, log};
+use crate::record::session_name;
 use crate::release::ReleaseIdentity;
 
 /// The largest width or height a Session accepts.
@@ -271,9 +272,11 @@ impl SessionState {
                     .send(id, Envelope::request(request_id, Body::SessionInfo(info)));
                 Ok(())
             }
-            (_, Body::RenameSession(_) | Body::Terminate(_)) => {
-                Err(unexpected(request_id, "not supported yet"))
-            }
+            (_, Body::RenameSession(rename)) => self.rename(request_id, &rename.name).map(|info| {
+                self.clients
+                    .send(id, Envelope::request(request_id, Body::SessionInfo(info)));
+            }),
+            (_, Body::Terminate(_)) => Err(unexpected(request_id, "not supported yet")),
             (_, Body::Error(error)) => {
                 log(format_args!(
                     "a connection reported error {}: {}",
@@ -331,6 +334,30 @@ impl SessionState {
             ),
         );
         Ok(())
+    }
+}
+
+impl SessionState {
+    /// Names the Session, or removes its name. The new name is in the
+    /// Session's metadata file before anyone hears of it; then every
+    /// attacher gets a `SessionChanged` event.
+    fn rename(&mut self, request_id: u64, name: &str) -> Result<SessionInfo, ProtocolError> {
+        let name = session_name(name).map_err(|error| {
+            ProtocolError::new(ErrorCode::InvalidArgument, request_id, error.to_string())
+        })?;
+        if name != self.record.name {
+            let mut record = self.record.clone();
+            record.name = name;
+            record
+                .write(&self.dir)
+                .map_err(|error| internal(request_id, &error))?;
+            self.record = record;
+            self.clients
+                .broadcast(Envelope::event(Body::SessionChanged(SessionChanged {
+                    name: self.record.name.clone().unwrap_or_default(),
+                })));
+        }
+        Ok(self.describe())
     }
 }
 

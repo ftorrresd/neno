@@ -1,10 +1,15 @@
-//! Listing Sessions from the command line: `neno-server session list`.
+//! Listing and naming Sessions from the command line: `neno-server session
+//! list` and `session rename`.
 //!
 //! There is no daemon to ask (ADR 0001). A listing reads every Session
 //! record on this machine, and asks each running worker over its socket for
 //! what only the worker knows: how many connections are attached, and where
 //! the shell is now. A record whose worker is not running is listed as
 //! Interrupted; its saved state is kept. Listing never deletes a Session.
+//!
+//! Renaming is a request to the Session's worker, because only the worker
+//! writes the Session's metadata. A Session whose worker is not running
+//! can't be renamed.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -17,7 +22,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, read_frame, write_frame,
+    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, RenameSession,
+    read_frame, write_frame,
 };
 
 use crate::connect::{ConnectError, connect};
@@ -223,6 +229,34 @@ fn list_table(sessions: &[SessionSummary]) -> String {
         text.push('\n');
     }
     text
+}
+
+/// Runs `neno-server session rename`.
+pub fn run_rename(session: &str, name: &str) -> ExitCode {
+    let result = parse_id(session).and_then(|session| {
+        let layout = Layout::from_env().map_err(|error| error.to_string())?;
+        WorkerClient::open(&layout, &session)
+            .and_then(|mut worker| {
+                worker.request(
+                    Body::RenameSession(RenameSession {
+                        name: name.to_owned(),
+                    }),
+                    REPLY_TIMEOUT,
+                )
+            })
+            .map_err(|error| format!("cannot rename Session {session}: {error}"))
+    });
+    match result {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("neno-server: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_id(session: &str) -> Result<SessionId, String> {
+    SessionId::parse(session).map_err(|error| error.to_string())
 }
 
 /// A connection to a Session's worker for one-off requests. It says `Hello`

@@ -50,6 +50,8 @@ enum Command {
         cols: u16,
         #[arg(long, default_value_t = 24)]
         rows: u16,
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Become a Session's login shell (started by its worker on the PTY).
     #[command(hide = true)]
@@ -66,6 +68,9 @@ enum SessionCommand {
         /// Height in cells until something attaches.
         #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=4096))]
         rows: u16,
+        /// The Session's name.
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Show a Session in this terminal (a debug tool). Ctrl+\ detaches and
     /// leaves the Session running.
@@ -80,6 +85,14 @@ enum SessionCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Give a Session a name that every Client shows. An empty name removes
+    /// it.
+    Rename {
+        /// The Session's ID.
+        session: String,
+        /// The new name.
+        name: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -89,24 +102,35 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Session { command } => match command {
-            SessionCommand::Create { cols, rows } => create(CreateOptions { cols, rows }),
+            SessionCommand::Create { cols, rows, name } => create(cols, rows, name),
             SessionCommand::Attach { session } => attach::run(&session),
             SessionCommand::List { json } => sessions::run_list(json),
+            SessionCommand::Rename { session, name } => sessions::run_rename(&session, &name),
         },
         Command::Worker {
             session,
             cols,
             rows,
+            name,
         } => worker::run(WorkerArgs {
             session,
             cols,
             rows,
+            name,
         }),
         Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
     }
 }
 
-fn create(options: CreateOptions) -> ExitCode {
+fn create(cols: u16, rows: u16, name: Option<String>) -> ExitCode {
+    let name = match name.as_deref().map(record::session_name).transpose() {
+        Ok(name) => name.flatten(),
+        Err(error) => {
+            eprintln!("neno-server: cannot create a Session: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let options = CreateOptions { cols, rows, name };
     let result = Layout::from_env().and_then(|layout| create::create_session(&layout, options));
     match result {
         Ok(session) => {
