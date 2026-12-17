@@ -63,6 +63,15 @@ pub enum Next {
     Close,
 }
 
+/// What a window asks of the app, beyond itself
+/// ([`Connection::take_requests`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// Show the host picker (`host.choose`): another Host's window opens
+    /// from it.
+    ChooseHost,
+}
+
 /// How far the window got in reaching its Host.
 enum Link {
     Connecting,
@@ -121,6 +130,8 @@ pub struct Connection {
     field_paste: Option<Clipboard>,
     /// Selection, copy and paste.
     clipboard: ClipboardState,
+    /// What the window asks of the app, until it takes it.
+    requests: Vec<WindowRequest>,
 }
 
 impl Connection {
@@ -170,6 +181,7 @@ impl Connection {
             ime_field: None,
             field_paste: None,
             clipboard: ClipboardState::default(),
+            requests: Vec::new(),
             host,
         };
         connection.view.fit_notice(grid);
@@ -184,6 +196,12 @@ impl Connection {
     /// The Host.
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    /// What the window asked of the app since the last call: the app
+    /// takes them after every event and wake.
+    pub fn take_requests(&mut self) -> Vec<WindowRequest> {
+        std::mem::take(&mut self.requests)
     }
 
     /// Takes the configuration in effect: the commands and the keys bound
@@ -472,15 +490,16 @@ impl Connection {
         if command.availability(&self.command_context()) != Availability::Enabled {
             return Next::Open;
         }
-        // Each command's ticket runs it here: the host picker (26), the palette and its value steps (command-palette 02
-        // and 04), Control (29), Update and Move (30), Terminate and the
-        // config file's location (31), Transfers (35), Themes (themes 06)
-        // and Recipes (recipes 05 and 07).
+        // Each command's ticket runs it here: the palette's value steps
+        // (command-palette 04), Control (29), Update and Move (30),
+        // Terminate and the config file's location (31), Transfers (35),
+        // Themes (themes 06) and Recipes (recipes 05 and 07).
         match id.as_str() {
             ids::PALETTE_OPEN => self.toggle_palette(surface),
             ids::CLIPBOARD_COPY => self.copy(surface),
             ids::CLIPBOARD_PASTE => self.paste(Clipboard::Standard, surface),
             ids::TAB_NEW => self.open_new_tab(surface),
+            ids::HOST_CHOOSE => self.requests.push(WindowRequest::ChooseHost),
             ids::TAB_CLOSE => {
                 if let Some(active) = self.active {
                     return self.close_tab(active, surface);
