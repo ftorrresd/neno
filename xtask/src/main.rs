@@ -214,6 +214,7 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     // Also needs a display (NENO_DISPLAY_TESTS=1); skipped without one.
     ("neno", "display"),
     ("neno-server", "hosts_zsh"),
+    ("neno-client-core", "recipe_commands"),
 ];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static
