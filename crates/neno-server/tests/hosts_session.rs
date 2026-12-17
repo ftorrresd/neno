@@ -1,6 +1,9 @@
 //! On every container Host, over real SSH: create a Session from one SSH
 //! login, attach from another, run `echo hi` and see it, detach, and find
-//! the same shell still running from a third login.
+//! the same shell still running from a third login. Then name it, list it,
+//! and terminate it while it is attached and running a background job. And
+//! a program started in a detached Session gets answers to its terminal
+//! queries.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
 //! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
@@ -10,6 +13,7 @@ mod common;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Collected, DETACH_KEY, screen_of};
@@ -26,11 +30,14 @@ struct Ssh {
 
 impl Ssh {
     fn connect(distro: Distro) -> Ssh {
+        // Tests on the same distro run at once: each gets its own key.
+        static LOGINS: AtomicUsize = AtomicUsize::new(0);
         let host = Host::start(distro).expect("start the Host");
         let dir = std::env::temp_dir().join(format!(
-            "neno-session-{}-{}",
+            "neno-session-{}-{}-{}",
             std::process::id(),
-            distro.name()
+            distro.name(),
+            LOGINS.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -153,13 +160,18 @@ impl RemoteAttach {
             .to_owned()
     }
 
+    /// The shell's PID, echoed after a marker that is new each time (a
+    /// re-attach shows earlier markers again).
     fn shell_pid(&mut self) -> String {
-        self.type_bytes(b"echo shell-pid=$$\r");
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let marker = format!("shell-pid-{n}=");
+        self.type_bytes(format!("echo {marker}$$\r").as_bytes());
         let line = self.wait_for_line("the shell's PID", |line| {
-            line.strip_prefix("shell-pid=")
+            line.strip_prefix(&marker)
                 .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
         });
-        line["shell-pid=".len()..].to_owned()
+        line[marker.len()..].to_owned()
     }
 
     fn detach(mut self) {
@@ -167,6 +179,23 @@ impl RemoteAttach {
         let status = wait_with_timeout(&mut self.child, "ssh to end after detaching");
         assert!(status.success(), "{status:?}: {}", self.output.text());
         assert!(self.output.text().contains("[detached"));
+    }
+
+    /// Waits for the attach command to end by itself, and returns what it
+    /// printed.
+    fn wait_for_end(mut self) -> String {
+        let status = wait_with_timeout(&mut self.child, "the attach command to end");
+        assert!(status.success(), "{status:?}: {}", self.output.text());
+        self.output.text()
+    }
+}
+
+/// `session list --json`, run over SSH.
+fn list(ssh: &Ssh) -> Vec<serde_json::Value> {
+    let output = ssh.run(&format!("{SERVER} session list --json"));
+    match serde_json::from_str(&output) {
+        Ok(serde_json::Value::Array(entries)) => entries,
+        other => panic!("session list printed {other:?}: {output}"),
     }
 }
 
@@ -205,8 +234,10 @@ fn check_session_over_ssh(distro: Distro) {
     let shell = attach.shell_pid();
     attach.detach();
 
-    // A third login finds the same shell still running.
+    // A third login shows the screen as it was, and finds the same shell
+    // still running.
     let mut again = ssh.attach(session);
+    again.wait_for_line("the earlier output", |line| line == "hi");
     assert_eq!(again.shell_pid(), shell);
     again.detach();
 
@@ -222,6 +253,42 @@ fn check_session_over_ssh(distro: Distro) {
     assert_eq!(lines[0], lines[1], "state keyed by the hostname: {found}");
     assert_eq!(lines[2], format!("{session}.sock"), "{found}");
     assert_eq!(&lines[3..], ["700", "700"], "{found}");
+
+    // Name it from one login; another lists it.
+    ssh.run(&format!("{SERVER} session rename {session} 'over ssh'"));
+    let listed = list(&ssh);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["session_id"], session);
+    assert_eq!(listed[0]["name"], "over ssh");
+    assert_eq!(listed[0]["state"], "running");
+    assert_eq!(listed[0]["attachers"], 0);
+    assert_eq!(listed[0]["cwd"], format!("/home/{TEST_USER}"));
+
+    // Terminate it while it is attached and runs a background job.
+    let mut attach = ssh.attach(session);
+    attach.type_bytes(b"sleep 1000 & echo job=$!\r");
+    let job = attach.wait_for_line("the job's PID", |line| {
+        line.strip_prefix("job=")
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let job = &job["job=".len()..];
+    assert_eq!(list(&ssh)[0]["attachers"], 1);
+    ssh.run(&format!("{SERVER} session terminate {session}"));
+    let printed = attach.wait_for_end();
+    assert!(
+        printed.contains(&format!("[Session {session} was terminated]")),
+        "{printed}"
+    );
+    assert!(list(&ssh).is_empty());
+    let gone = ssh.run(&format!(
+        "kill -0 {shell} {job} 2>/dev/null || echo gone; \
+         ls ~/.local/state/neno/machines/*/sessions"
+    ));
+    assert_eq!(
+        gone.trim(),
+        "gone",
+        "the shell, its job or its state is left"
+    );
 }
 
 #[test]
@@ -252,4 +319,84 @@ fn keeps_a_session_over_ssh_on_debian_11() {
 #[test]
 fn keeps_a_session_over_ssh_on_centos_7() {
     check_session_over_ssh(Distro::CentOS7);
+}
+
+const QUERY_PROBE: &str = include_str!("programs/query-probe.sh");
+
+/// The probe from `programs/query-probe.sh` runs in a Session with nothing
+/// attached, on the Host's own bash, and gets one answer per query from the
+/// static worker.
+fn check_queries_answered_while_detached(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let ssh = Ssh::connect(distro);
+    let probe = ssh.dir.join("query-probe.sh");
+    std::fs::write(&probe, QUERY_PROBE).unwrap();
+    ssh.host
+        .copy_in(&probe, "/home/neno-test/query-probe.sh", TEST_USER)
+        .unwrap();
+    let session = ssh.run(&format!("{SERVER} session create"));
+
+    let mut attach = ssh.attach(session.trim());
+    attach.type_bytes(b"bash query-probe.sh replies go\r");
+    attach.detach();
+    ssh.run("touch go");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let replies = loop {
+        let replies = ssh.run("cat replies 2>/dev/null || true");
+        if !replies.is_empty() {
+            break replies;
+        }
+        assert!(Instant::now() < deadline, "the probe never finished");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let reply = |name: &str| {
+        replies
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no {name} in {replies:?}"))
+            .to_owned()
+    };
+    assert_eq!(reply("da1"), "\x1b[?62;22c", "{replies:?}");
+    assert_eq!(reply("cursor-position"), "\x1b[5;7R");
+    // Tokyo Night, the default Theme, before any Client sent its own.
+    assert_eq!(reply("background"), "\x1b]11;rgb:1a1a/1b1b/2626\x07");
+    assert_eq!(reply("light-or-dark"), "\x1b[?997;1n");
+    assert_eq!(reply("cell-size"), "\x1b[6;16;8t");
+    assert_eq!(reply("text-area-cells"), "\x1b[8;24;80t");
+    assert_eq!(reply("clipboard-read"), "");
+    assert_eq!(reply("leftover"), "");
+}
+
+#[test]
+fn answers_queries_while_detached_on_almalinux_8() {
+    check_queries_answered_while_detached(Distro::AlmaLinux8);
+}
+
+#[test]
+fn answers_queries_while_detached_on_almalinux_9() {
+    check_queries_answered_while_detached(Distro::AlmaLinux9);
+}
+
+#[test]
+fn answers_queries_while_detached_on_ubuntu_20_04() {
+    check_queries_answered_while_detached(Distro::Ubuntu2004);
+}
+
+#[test]
+fn answers_queries_while_detached_on_ubuntu_24_04() {
+    check_queries_answered_while_detached(Distro::Ubuntu2404);
+}
+
+#[test]
+fn answers_queries_while_detached_on_debian_11() {
+    check_queries_answered_while_detached(Distro::Debian11);
+}
+
+#[test]
+fn answers_queries_while_detached_on_centos_7() {
+    check_queries_answered_while_detached(Distro::CentOS7);
 }

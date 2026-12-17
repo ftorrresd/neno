@@ -95,10 +95,23 @@ fn add_key_file(auth: &mut Vec<AuthMethod>, file: PathBuf) {
         let key_files = vec![file.clone()];
         auth.insert(index, AuthMethod::AgentKeys { socket, key_files });
     }
+    // Before the first key file; else after the agent; else first.
     let first_file = auth
         .iter()
-        .position(|method| matches!(method, AuthMethod::KeyFile(_)))
-        .unwrap_or(auth.len());
+        .position(|method| {
+            matches!(
+                method,
+                AuthMethod::KeyFile(_) | AuthMethod::Certificate { .. }
+            )
+        })
+        .or_else(|| {
+            auth.iter()
+                .rposition(|method| {
+                    matches!(method, AuthMethod::Agent(_) | AuthMethod::AgentKeys { .. })
+                })
+                .map(|agent| agent + 1)
+        })
+        .unwrap_or(0);
     auth.insert(first_file, AuthMethod::KeyFile(file));
 }
 

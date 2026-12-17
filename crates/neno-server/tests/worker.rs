@@ -26,8 +26,6 @@ fn creating_a_session_returns_without_the_worker_holding_the_creators_streams() 
 
     let status = creator.wait().unwrap();
     assert!(status.success(), "{}", stderr.text());
-    let session = stdout.text().trim().to_owned();
-    sandbox.track(&session);
 
     // Both pipes end once the creator has exited: the worker kept neither
     // its standard streams nor the leaked descriptors.
@@ -39,6 +37,10 @@ fn creating_a_session_returns_without_the_worker_holding_the_creators_streams() 
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Read only now: the collecting thread may not have read the ID yet
+    // when the creator exits.
+    let session = stdout.text().trim().to_owned();
+    sandbox.track(&session);
     assert!(sandbox.worker_pid(&session).is_some(), "the worker runs");
 }
 

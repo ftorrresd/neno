@@ -9,7 +9,9 @@
 //! logged.
 
 mod alloc;
+mod effects;
 mod ffi;
+mod sync;
 
 // Drawing and input for the Client (renderer and keyboard), kept in their
 // own files.
@@ -29,6 +31,9 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use alloc::rust_allocator;
+use effects::Effects;
+pub use effects::{Appearance, CellSize, ClipboardContent, ClipboardLocation, ClipboardWrite};
+pub use sync::SemanticDigest;
 
 /// The version of the linked libghostty-vt, such as `1.1.0`.
 pub fn library_version() -> &'static str {
@@ -186,6 +191,8 @@ impl Default for TerminalOptions {
 /// screen, scrollback, cursor and modes.
 pub struct Terminal {
     raw: NonNull<ffi::GhosttyTerminalImpl>,
+    /// From `Box::into_raw`, freed on drop; also the callbacks' USERDATA.
+    effects: NonNull<Effects>,
 }
 
 // SAFETY: a terminal has no thread affinity; it only must not be used from two
@@ -210,7 +217,7 @@ impl Terminal {
         // `raw` is a valid place for the handle.
         check(unsafe { ffi::ghostty_terminal_new(rust_allocator(), &mut raw, cols, rows) })?;
         let raw = NonNull::new(raw).ok_or(Error::OutOfMemory)?;
-        let terminal = Terminal { raw };
+        let terminal = Terminal::adopt(raw)?;
         terminal.set_size_option(ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, usize::MAX)?;
         terminal.set_size_option(
             ffi::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
@@ -220,6 +227,23 @@ impl Terminal {
             ffi::GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES,
             options.continuation_max_bytes,
         )?;
+        Ok(terminal)
+    }
+
+    /// Takes ownership of a live terminal handle allocated with the static
+    /// allocator and gives it its [`Effects`], with side effects off.
+    fn adopt(raw: NonNull<ffi::GhosttyTerminalImpl>) -> Result<Terminal, Error> {
+        let effects = NonNull::from(Box::leak(Box::<Effects>::default()));
+        let terminal = Terminal { raw, effects };
+        // SAFETY: the handle is live, and USERDATA takes the pointer itself;
+        // it stays valid until the terminal is freed.
+        check(unsafe {
+            ffi::ghostty_terminal_set(
+                terminal.raw.as_ptr(),
+                ffi::GHOSTTY_TERMINAL_OPT_USERDATA,
+                terminal.effects.as_ptr().cast_const().cast(),
+            )
+        })?;
         Ok(terminal)
     }
 
@@ -244,11 +268,14 @@ impl Terminal {
     }
 
     /// Changes the size to `cols` × `rows` cells (both at least 1). The
-    /// primary screen reflows.
+    /// primary screen reflows. With side effects on, a program that asked
+    /// for in-band size reports (mode 2048) gets one.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
-        // SAFETY: the handle is live. Cell pixel sizes are 0 until a Client
-        // tells the worker its font metrics.
-        check(unsafe { ffi::ghostty_terminal_resize(self.raw.as_ptr(), cols, rows, 0, 0) })
+        let cell = self.cell_size().unwrap_or(CellSize {
+            width: 0,
+            height: 0,
+        });
+        self.resize_with_cell_size(cols, rows, cell.width, cell.height)
     }
 
     /// How many rows of scrollback the primary screen holds above the
@@ -316,6 +343,9 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         // SAFETY: the handle is live and freed exactly once.
         unsafe { ffi::ghostty_terminal_free(self.raw.as_ptr()) }
+        // SAFETY: `effects` came from `Box::leak` and, with the terminal
+        // gone, no callback can reach it any more.
+        drop(unsafe { Box::from_raw(self.effects.as_ptr()) });
     }
 }
 

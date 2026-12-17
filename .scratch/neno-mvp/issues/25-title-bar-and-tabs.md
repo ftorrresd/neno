@@ -15,3 +15,7 @@
 - [ ] The new-tab menu lists the Host's detached and Interrupted Sessions above 'New session'.
 - [ ] A Tab closes when its Session Ends.
 - [ ] Golden images cover the tab strip and title bar states.
+
+## Comments
+
+- G04 (groundwork, branch `ticket/G04`): neno's widget kit is in `crates/neno-render/src/ui/` (`neno_render::ui`), not yet in a window. `TitleBar` draws the Host name, the Tabs (active, Alert dot, read-only lock, close button, overflow with scroll buttons that show an Alert dot for hidden Tabs), the new-tab `+` and `⌄` menu button, the drag area and minimise/maximise/close in a Theme's chrome colours at any scale; its layout and hit-testing are pure arithmetic. `WindowUi` routes pointer events to `UiAction`s (move on a 4 lp drag, double-click maximise, edge resize, window menu on right click, activate on press, rename on double-click, close on × or middle click, new Tab, open the new-tab menu below its button) and keys to commands or the terminal, and `ListPicker::menu()` is the new-tab menu. Golden images: `tests/golden/ui_title_bar_*` (Tokyo Night, Catppuccin Latte, overflow, unfocused, 1.5x, 2x). Still to do here: wiring into the window with real Sessions and commands, Tab drag-reordering, rename-in-place, the menu's Session list, and Seam 2 tests against a Host. API notes: `notes/widgets.md`. No boxes ticked.

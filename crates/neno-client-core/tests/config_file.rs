@@ -296,6 +296,8 @@ fn a_host_that_is_just_an_alias_takes_everything_from_ssh_config() {
             },
             AuthMethod::Agent(AgentSocket::Env),
             AuthMethod::KeyFile(home.file(".ssh/dev_key")),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
         ]
     );
 }
@@ -335,6 +337,8 @@ identity-file = "~/.ssh/work_key"
             AuthMethod::Agent(AgentSocket::Env),
             AuthMethod::KeyFile(home.file(".ssh/work_key")),
             AuthMethod::KeyFile(home.file(".ssh/dev_key")),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
         ]
     );
 }
@@ -352,8 +356,41 @@ fn a_hosts_key_file_is_used_even_without_an_agent() {
         .target;
 
     assert_eq!(target.host, "box");
+    // Public keys come before passwords, as in ssh's default
+    // PreferredAuthentications.
     assert_eq!(
         target.auth,
-        [AuthMethod::KeyFile(PathBuf::from("/keys/box"))]
+        [
+            AuthMethod::KeyFile(PathBuf::from("/keys/box")),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
+        ]
+    );
+}
+
+#[test]
+fn a_hosts_key_file_goes_through_the_agent_when_ssh_config_names_no_keys() {
+    let home = SshHome::with_config("");
+    let config = parse("[hosts.box]\nidentity-file = \"~/keys/box\"\n");
+
+    let target = config
+        .host("box")
+        .unwrap()
+        .resolve(&home.ssh_config())
+        .unwrap()
+        .target;
+
+    assert_eq!(
+        target.auth,
+        [
+            AuthMethod::AgentKeys {
+                socket: AgentSocket::Env,
+                key_files: vec![home.file("keys/box")],
+            },
+            AuthMethod::Agent(AgentSocket::Env),
+            AuthMethod::KeyFile(home.file("keys/box")),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
+        ]
     );
 }
