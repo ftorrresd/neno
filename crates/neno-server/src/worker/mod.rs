@@ -18,6 +18,7 @@
 //!    `/dev/null`.
 
 mod clients;
+mod control;
 mod integration;
 mod outbox;
 mod presentation;

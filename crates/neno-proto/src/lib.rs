@@ -32,6 +32,7 @@
 //!
 //! [`version`]: Envelope::version
 
+pub mod control;
 mod frame;
 mod messages;
 mod snapshot;
@@ -42,10 +43,10 @@ pub use frame::{
 };
 pub use messages::{
     Appearance, Attach, Attached, Body, ClipboardContent, ClipboardLocation, ClipboardWrite,
-    Compression, DescribeSession, Detach, Detached, Digest, Envelope, Error, ErrorCode, GetDigest,
-    Hello, Input, MAX_SESSION_NAME_LEN, Output, PresentationFacts, PromptState, RenameSession,
-    Resize, Resized, SessionChanged, SessionEnded, SessionInfo, SnapshotBegin, SnapshotChunk,
-    SnapshotEnd, SyncMethod, Terminate,
+    Compression, ControlChanged, DescribeSession, Detach, Detached, Digest, Envelope, Error,
+    ErrorCode, GetDigest, Hello, Input, MAX_CLIENT_NAME_LEN, MAX_SESSION_NAME_LEN, Output,
+    PresentationFacts, PromptState, RenameSession, Resize, Resized, SessionChanged, SessionEnded,
+    SessionInfo, SnapshotBegin, SnapshotChunk, SnapshotEnd, SyncMethod, TakeControl, Terminate,
 };
 pub use snapshot::{
     MAX_SNAPSHOT_LEN, SNAPSHOT_CHUNK_LEN, SnapshotError, SnapshotReceiver, encode_snapshot,

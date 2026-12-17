@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod bash;
+pub mod tty;
 
 use std::ffi::OsString;
 use std::fs;

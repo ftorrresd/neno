@@ -50,8 +50,8 @@ impl Attached {
         write_frame(&mut self.stream, &Envelope::request(1, body)).unwrap();
     }
 
-    /// The next message `wanted` accepts, skipping the screen: the catch-up
-    /// after attaching and terminal output.
+    /// The next message `wanted` accepts, skipping the screen (the catch-up
+    /// after attaching and terminal output) and who holds Control.
     fn next(&mut self, wanted: impl Fn(&Body) -> bool) -> Body {
         loop {
             let envelope = read_frame(&mut self.stream)
@@ -63,7 +63,8 @@ impl Attached {
                     | Body::Resized(_)
                     | Body::SnapshotBegin(_)
                     | Body::SnapshotChunk(_)
-                    | Body::SnapshotEnd(_),
+                    | Body::SnapshotEnd(_)
+                    | Body::ControlChanged(_),
                 ) => {}
                 Some(body) if wanted(&body) => return body,
                 other => panic!("unexpected message: {other:?}"),
@@ -128,7 +129,8 @@ fn the_listing_counts_attachers_and_follows_the_shells_working_directory() {
 
     let elsewhere = sandbox.root.join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    first.type_bytes(format!("cd {}\n", elsewhere.display()).as_bytes());
+    // The second attacher holds Control.
+    second.type_bytes(format!("cd {}\n", elsewhere.display()).as_bytes());
     common::wait_for("the listing to show the new directory", || {
         let entry = sandbox.listed(&session).unwrap();
         (entry["cwd"] == elsewhere.to_str().unwrap()).then_some(())
