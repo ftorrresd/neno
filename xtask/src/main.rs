@@ -6,6 +6,7 @@
 mod compat;
 mod elf;
 mod fuzz;
+mod perf;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,11 @@ commands:
                                    from its tag; --release names revisions to use
                                    instead of the tags
   ci fuzz [--seconds N]            run every fuzz target for N seconds (default 60)
+  ci perf [--sizes-only]           measure the spec's performance budgets on
+                                   release builds and report each against its
+                                   budget (needs podman, Xvfb and strip; see
+                                   docs/performance.md); --sizes-only measures
+                                   just the binary sizes
 ";
 
 fn main() -> ExitCode {
@@ -77,6 +83,7 @@ fn main() -> ExitCode {
         ["ci", "compat", rest @ ..] => compat::ci_compat(rest),
         ["fuzz", rest @ ..] => fuzz::fuzz(rest),
         ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
+        ["ci", "perf", rest @ ..] => perf::ci_perf(rest),
         _ => Err(USAGE.to_owned()),
     };
     match result {
