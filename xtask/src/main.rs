@@ -5,7 +5,8 @@
 
 mod elf;
 mod fuzz;
-mod zig;
+mod licenses;
+mod toolchains;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,9 @@ commands:
                                    rewrites them (review the PNG diff)
   fuzz [--seconds N] [TARGET...]   run the fuzz targets (all, or those named) for
                                    N seconds each (default 60); installs cargo-fuzz
+  licenses [--release-id ID]       print the LICENSES file a release would carry
+                                   (checks that every crate can be shipped and
+                                   licenses/ is complete)
   ci test                          cargo test --workspace (no containers, no display)
   audit-elf (--client|--server) FILE [--debug FILE] [--all]
                                    the release ELF audit of one executable (with
@@ -63,6 +67,7 @@ fn main() -> ExitCode {
         ["fuzz", rest @ ..] => fuzz::fuzz(rest),
         ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
         ["audit-elf", rest @ ..] => audit_elf(rest),
+        ["licenses", rest @ ..] => print_licenses(release_id(rest)),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -197,6 +202,21 @@ fn ci_static_server(release_id: Option<&str>) -> Result<(), String> {
         bytes.len() as f64 / (1024.0 * 1024.0),
         String::from_utf8_lossy(&output.stdout).trim_end()
     );
+    Ok(())
+}
+
+/// `cargo xtask licenses [--release-id ID]`: the `LICENSES` file a release
+/// would carry, after the same checks.
+fn print_licenses(release_id: Option<&str>) -> Result<(), String> {
+    let inventory = licenses::inventory()?;
+    licenses::check_licenses_dir(&inventory.components)?;
+    let id = release_id.map_or_else(
+        || format!("{}-dev", env!("CARGO_PKG_VERSION")),
+        str::to_owned,
+    );
+    let text = licenses::notices(&inventory, &id)?;
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(text.as_bytes());
     Ok(())
 }
 

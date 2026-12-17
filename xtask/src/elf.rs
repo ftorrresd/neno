@@ -751,7 +751,7 @@ mod tests {
     //! release's C code is built, and audits it.
 
     use super::{DISPATCHED, Dispatched, Elf, Role, audit};
-    use crate::zig;
+    use crate::toolchains;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -763,7 +763,7 @@ mod tests {
         let c = dir.join("main.c");
         let out = dir.join("main");
         std::fs::write(&c, source).unwrap();
-        run(Command::new(zig::find().unwrap())
+        run(Command::new(toolchains::zig().unwrap())
             .args(["cc", "-target", target, "-mcpu=baseline", "-O1", "-o"])
             .arg(&out)
             .arg(&c)
@@ -776,7 +776,7 @@ mod tests {
         let c = dir.join("library.c");
         let out = dir.join("libstub.so");
         std::fs::write(&c, format!("int {function}(void) {{ return 0; }}\n")).unwrap();
-        run(Command::new(zig::find().unwrap())
+        run(Command::new(toolchains::zig().unwrap())
             .args(["cc", "-target", GLIBC, "-shared", "-fPIC", "-o"])
             .arg(&out)
             .arg(format!("-Wl,-soname,{soname}"))
