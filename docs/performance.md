@@ -37,10 +37,12 @@ other builds:
 
 - Intel Core Ultra 9 185H, 22 CPUs, 15 GiB memory, WSL2 (Linux 6.18) with
   transparent huge pages on `madvise`, load average about 7.
-- Results (2026-12-17, ticket M40): cold start 31.2 ms, Client idle RSS
-  23.1 MiB, worker idle RSS 4.6 MiB, idle CPU 0.00% (Client) and 0.00%
-  (workers), `neno-server` 5.3 MiB, Client 32.9 MiB, input-to-PTY p95
-  0.7–3.1 ms (the best of a trial, from two runs), attach 29.6 ms.
+- Results (2026-12-17, ticket M40, with M39's compressed embedded
+  server): cold start 17.0 ms, Client idle RSS 23.1 MiB, worker idle RSS
+  4.7 MiB, idle CPU 0.00% (Client) and 0.00% (workers), `neno-server`
+  5.3 MiB, Client 29.9 MiB, input-to-PTY p95 0.5 ms, attach 30.3 ms. An
+  earlier run at the same load measured input-to-PTY p95 at 0.7 and 3.1 ms
+  and cold start at 31 ms: load moves timings by a few milliseconds.
 
 ## How each budget is measured
 
