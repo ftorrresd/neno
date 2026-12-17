@@ -12,6 +12,8 @@
 //!   Host over SSH, without SFTP (ADR 0004).
 //! - [`replica`]: the Client's copy of an attached Session's terminal, kept
 //!   in step with the worker's events and catch-ups.
+//! - [`transfer`]: Transfers and Drops: files between the Client's computer
+//!   and a Host through `neno-server transfer`, verified and resumable.
 //! - [`workspace`]: the Workspace state file, which neno restores at launch.
 
 mod atomic_file;
@@ -21,6 +23,7 @@ pub mod install;
 pub mod replica;
 mod secret;
 pub mod ssh;
+pub mod transfer;
 pub mod workspace;
 
 pub use secret::Secret;

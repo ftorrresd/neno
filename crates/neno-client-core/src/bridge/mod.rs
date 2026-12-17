@@ -37,7 +37,7 @@
 
 mod client;
 mod error;
-mod link;
+pub(crate) mod link;
 mod session;
 
 use std::collections::HashMap;
@@ -345,6 +345,12 @@ impl Bridge {
     /// `None` if the server doesn't report it.
     pub fn storage(&self) -> Option<StorageReport> {
         self.storage
+    }
+
+    /// How this bridge starts processes on the Host: give it to
+    /// [`crate::transfer::Transfers::new`] for the Host's Transfer queue.
+    pub fn launcher(&self) -> &Launcher {
+        &self.launcher
     }
 
     /// The options this bridge runs with.
