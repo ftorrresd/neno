@@ -3,9 +3,7 @@
 //! events, any event) and format (X10, UTF-8, SGR, URxvt, SGR pixels) it
 //! set decide the bytes. Expected bytes follow xterm's ctlseqs.
 
-use neno_vt::{
-    MouseAction, MouseButton, MouseEncoder, MouseEvent, MouseGeometry, Mods, Terminal,
-};
+use neno_vt::{Mods, MouseAction, MouseButton, MouseEncoder, MouseEvent, MouseGeometry, Terminal};
 
 /// 10 × 20 pixel cells with 4 pixels of padding, an 80 × 24 grid.
 const GEOMETRY: MouseGeometry = MouseGeometry {
@@ -96,7 +94,10 @@ fn sgr_reports_presses_and_releases_with_the_cell() {
     assert_eq!(p.send(&press(MouseButton::Left, (4, 2))), b"\x1b[<0;5;3M");
     assert_eq!(p.send(&release(MouseButton::Left, (4, 2))), b"\x1b[<0;5;3m");
     assert_eq!(p.send(&press(MouseButton::Middle, (0, 0))), b"\x1b[<1;1;1M");
-    assert_eq!(p.send(&press(MouseButton::Right, (79, 23))), b"\x1b[<2;80;24M");
+    assert_eq!(
+        p.send(&press(MouseButton::Right, (79, 23))),
+        b"\x1b[<2;80;24M"
+    );
 }
 
 #[test]
@@ -191,7 +192,10 @@ fn utf8_urxvt_and_sgr_pixel_formats() {
         y: 54.0,
     };
     let sent = String::from_utf8(p.send(&e)).unwrap();
-    assert!(sent.starts_with("\x1b[<0;") && sent.ends_with('M'), "{sent:?}");
+    assert!(
+        sent.starts_with("\x1b[<0;") && sent.ends_with('M'),
+        "{sent:?}"
+    );
 }
 
 #[test]
