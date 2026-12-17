@@ -276,6 +276,7 @@ impl Connection {
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
         self.menu = None;
+        self.palette = None;
         self.renaming = Some(id);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -358,6 +359,7 @@ impl Connection {
         picker.set_items(self.menu_items(&entries, Some("Looking for detached sessions…")));
         picker.set_selected(entries.len() - 1);
         self.renaming = None;
+        self.palette = None;
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()

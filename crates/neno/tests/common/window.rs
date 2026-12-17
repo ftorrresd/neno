@@ -8,13 +8,15 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use neno::app::{Closing, Connection, Connector, Core, Look, Next, Surface};
+use neno::app::{AppConfig, Closing, Connection, Connector, Core, Look, Next, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::Host;
 use neno_platform::{Clipboard, Event};
 use neno_render::{CellSize, Damage, FontSettings, Fonts, Frame, TerminalRenderer};
 
-use super::keys::typing;
+use neno_vt::KeyEvent;
+
+use super::keys::{release, typing};
 use super::local::LocalHost;
 
 pub const TIMEOUT: Duration = Duration::from_secs(20);
@@ -139,6 +141,23 @@ impl Window {
 
     pub fn connection(&self) -> &Connection {
         self.connection.as_ref().expect("open")
+    }
+
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        self.connection.as_mut().expect("open")
+    }
+
+    /// Gives the window the configuration in effect, as the Client does.
+    pub fn configure(&mut self, config: &AppConfig) {
+        let connection = self.connection.as_mut().expect("open");
+        connection.configure(config, &mut self.surface);
+        self.draw();
+    }
+
+    /// Presses and releases a key.
+    pub fn key(&mut self, key: KeyEvent) {
+        self.event(Event::Key(key.clone()));
+        self.event(Event::Key(release(&key)));
     }
 
     /// Hands `event` to the window, then answers clipboard reads and draws,
