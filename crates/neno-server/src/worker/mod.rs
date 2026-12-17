@@ -85,6 +85,9 @@ pub struct WorkerArgs {
     pub replay_buffer: usize,
     /// The Session's name, if it starts with one.
     pub name: Option<String>,
+    /// Recover the Interrupted Session whose directory this is, instead of
+    /// starting a new one (see [`crate::recover`]).
+    pub recover: bool,
 }
 
 /// Runs a Session until its shell exits.
@@ -211,10 +214,6 @@ impl Worker {
     fn start(args: &WorkerArgs) -> io::Result<Worker> {
         let layout = Layout::from_env()?;
         let session = SessionId::parse(&args.session).map_err(io::Error::other)?;
-        let name = match &args.name {
-            Some(name) => session_name(name).map_err(io::Error::other)?,
-            None => None,
-        };
         let dir = layout.session_dir(&session);
         if !dir.is_dir() {
             return Err(io::Error::other(format!(
@@ -222,11 +221,36 @@ impl Worker {
                 dir.display()
             )));
         }
+        // Recovering: what the Session's last worker recorded.
+        let previous = if args.recover {
+            Some(SessionRecord::read(&dir)?)
+        } else {
+            None
+        };
+        let name = match (&previous, &args.name) {
+            (Some(previous), _) => previous.name.clone(),
+            (None, Some(name)) => session_name(name).map_err(io::Error::other)?,
+            (None, None) => None,
+        };
         let size = Size {
             cols: args.cols.max(1),
             rows: args.rows.max(1),
         };
-        let login = LoginShell::for_session(&session)?;
+        let mut login = LoginShell::for_session(&session)?;
+        if let Some(cwd) = previous.as_ref().and_then(|previous| previous.cwd.as_ref()) {
+            if cwd.is_dir() {
+                login.cwd = cwd.clone();
+            } else {
+                log(format_args!(
+                    "the Session's working directory {} is gone; its shell starts in {}",
+                    cwd.display(),
+                    login.cwd.display()
+                ));
+            }
+        }
+        let generation = previous
+            .as_ref()
+            .map_or(sync::FIRST_GENERATION, |previous| previous.generation + 1);
         let presentation = Presentation::fallback();
         let pty = pty::open(size.cols, size.rows, presentation.cell)?;
         let shell = spawn_shell(&login, pty.slave)?;
@@ -243,10 +267,15 @@ impl Worker {
             format: SessionRecord::FORMAT,
             session_id: session.as_str().to_owned(),
             release_id: ReleaseIdentity::current().release_id.to_owned(),
-            created_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            created_at: previous.as_ref().map_or_else(
+                || {
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                },
+                |previous| previous.created_at,
+            ),
             socket: listener.path.clone(),
             worker: ProcessIdentity::current()?,
             shell: ShellRecord {
@@ -256,10 +285,16 @@ impl Worker {
             name,
             cwd: Some(login.cwd.clone()),
             presentation: None,
+            generation,
         };
         record.write(&dir)?;
         log(format_args!(
-            "Session {session} running {} (pid {shell_pid}), listening at {}",
+            "Session {session} {} {} (pid {shell_pid}), generation {generation}, listening at {}",
+            if args.recover {
+                "Recovered with"
+            } else {
+                "running"
+            },
             login.path.display(),
             listener.path.display()
         ));
@@ -277,7 +312,7 @@ impl Worker {
                 terminal,
                 size,
                 presentation,
-                generation: sync::FIRST_GENERATION,
+                generation,
                 sequence: 0,
                 replay: ReplayBuffer::new(args.replay_buffer),
                 pty_input: VecDeque::new(),

@@ -1,14 +1,17 @@
 //! `neno-server`: the program neno installs on each Host.
 
 mod attach;
+mod bridge;
 mod connect;
 mod create;
 mod identity;
 mod layout;
 mod query_filter;
 mod record;
+mod recover;
 mod release;
 mod sessions;
+mod storage;
 mod worker;
 
 use std::path::PathBuf;
@@ -60,6 +63,21 @@ enum Command {
         replay_buffer: usize,
         #[arg(long)]
         name: Option<String>,
+        /// Recover the Interrupted Session whose directory this is.
+        #[arg(long)]
+        recover: bool,
+    },
+    /// Serve a Client on stdin and stdout: list, create and attach this
+    /// machine's Sessions. Clients start it over SSH.
+    Bridge {
+        /// Speak the bridge protocol on stdin and stdout (the only way
+        /// today).
+        #[arg(long, required = true)]
+        stdio: bool,
+        /// The most bytes neno's saved state on this machine may take
+        /// before new Sessions are refused.
+        #[arg(long, default_value_t = storage::DEFAULT_TOTAL_QUOTA)]
+        storage_quota: u64,
     },
     /// Become a Session's login shell (started by its worker on the PTY).
     #[command(hide = true)]
@@ -134,13 +152,19 @@ fn main() -> ExitCode {
             rows,
             replay_buffer,
             name,
+            recover,
         } => worker::run(WorkerArgs {
             session,
             cols,
             rows,
             replay_buffer,
             name,
+            recover,
         }),
+        Command::Bridge {
+            stdio: _,
+            storage_quota,
+        } => bridge::run(bridge::BridgeArgs { storage_quota }),
         Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
     }
 }

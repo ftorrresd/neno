@@ -472,6 +472,18 @@ impl SessionState {
                 | Body::SessionChanged(_)
                 | Body::ControlChanged(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
+            (
+                _,
+                Body::ListSessions(_)
+                | Body::CreateSession(_)
+                | Body::GetStorage(_)
+                | Body::SessionList(_)
+                | Body::SessionCreated(_)
+                | Body::Storage(_),
+            ) => Err(unexpected(
+                request_id,
+                "a worker serves one Session; ask a bridge about Sessions",
+            )),
         };
         if let Err(error) = result {
             self.clients.send(id, error.to_envelope());

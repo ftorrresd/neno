@@ -32,6 +32,12 @@
 //!     Terminate terminate = 34;
 //!     TakeControl take_control = 50;
 //!     ControlChanged control_changed = 51;
+//!     ListSessions list_sessions = 60;
+//!     SessionList session_list = 61;
+//!     CreateSession create_session = 62;
+//!     SessionCreated session_created = 63;
+//!     GetStorage get_storage = 64;
+//!     Storage storage = 65;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -67,9 +73,9 @@
 //!   string session_id = 1; string name = 2; string release_id = 3;
 //!   bytes cwd = 4; uint32 attachers = 5;
 //! }
-//! message RenameSession { string name = 1; }
+//! message RenameSession { string name = 1; string session_id = 60; }
 //! message SessionChanged { string name = 1; }
-//! message Terminate {}
+//! message Terminate { string session_id = 60; }
 //! // Colours are 0xRRGGBB.
 //! message PresentationFacts {
 //!   uint32 background = 1; uint32 foreground = 2; uint32 cursor = 3;
@@ -98,6 +104,18 @@
 //! message Digest { uint64 generation = 1; uint64 sequence = 2; bytes digest = 3; }
 //! message TakeControl { uint32 cols = 1; uint32 rows = 2; }
 //! message ControlChanged { bool in_control = 1; uint64 control_token = 2; string holder = 3; }
+//! message ListSessions {}
+//! message SessionList { repeated SessionSummary sessions = 1; }
+//! message SessionSummary {
+//!   string session_id = 1; string name = 2; SessionState state = 3;
+//!   string release_id = 4; bytes cwd = 5; optional uint32 attachers = 6;
+//!   uint64 created_at = 7;
+//! }
+//! enum SessionState { SESSION_STATE_UNSPECIFIED = 0; RUNNING = 1; INTERRUPTED = 2; }
+//! message CreateSession { uint32 cols = 1; uint32 rows = 2; string name = 3; }
+//! message SessionCreated { SessionSummary session = 1; }
+//! message GetStorage {}
+//! message Storage { uint64 used = 1; uint64 quota = 2; }
 //! ```
 //!
 //! # Events and sync
@@ -136,6 +154,26 @@
 //! [`crate::control::Control`] keeps track of all this on the attacher's
 //! side.
 //!
+//! # The bridge
+//!
+//! `neno-server bridge --stdio` speaks this protocol on its standard input
+//! and output, over an SSH exec channel; its stdout carries nothing but
+//! frames. After `Hello` (whose `capabilities` list what the bridge offers,
+//! see [`crate::capability`]) a channel is one of two kinds, decided by its
+//! first request:
+//!
+//! - **A control channel** asks about the Host's Sessions: [`ListSessions`],
+//!   [`CreateSession`], [`GetStorage`], and [`RenameSession`] or
+//!   [`Terminate`] with a `session_id`. Requests are answered in any order,
+//!   each by its `request_id`.
+//! - **A terminal channel** starts with [`Attach`]. The bridge finds the
+//!   Session's worker, Recovering the Session first if it is Interrupted,
+//!   and from then on the channel carries that worker's connection as it is:
+//!   `Attached`, the catch-up, events, input, `Detach`. When the worker
+//!   closes the connection (after `Detached`, `SessionEnded` or
+//!   `FellBehind`), the bridge exits and the channel closes. A refused
+//!   `Attach` leaves the channel as it was.
+//!
 //! Field numbers are never reused. New messages and fields only add numbers
 //! (ADR 0009).
 
@@ -154,7 +192,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65"
     )]
     pub body: Option<Body>,
 }
@@ -246,6 +284,28 @@ pub enum Body {
     /// [`TakeControl`].
     #[prost(message, tag = "51")]
     ControlChanged(ControlChanged),
+
+    /// Client to bridge: which Sessions does this machine have? The reply
+    /// is a [`SessionList`].
+    #[prost(message, tag = "60")]
+    ListSessions(ListSessions),
+    /// Bridge to Client: the reply to [`ListSessions`].
+    #[prost(message, tag = "61")]
+    SessionList(SessionList),
+    /// Client to bridge: start a new Session. The reply is a
+    /// [`SessionCreated`].
+    #[prost(message, tag = "62")]
+    CreateSession(CreateSession),
+    /// Bridge to Client: the reply to [`CreateSession`].
+    #[prost(message, tag = "63")]
+    SessionCreated(SessionCreated),
+    /// Client to bridge: how much storage does neno use on this machine?
+    /// The reply is a [`Storage`].
+    #[prost(message, tag = "64")]
+    GetStorage(GetStorage),
+    /// Bridge to Client: the reply to [`GetStorage`].
+    #[prost(message, tag = "65")]
+    Storage(Storage),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -298,6 +358,9 @@ pub enum ErrorCode {
     /// The input belongs to another generation of the Session than the one
     /// running: it was meant for a Session that has since been Recovered.
     GenerationMismatch = 51,
+    /// neno's saved state on this machine takes more than the total storage
+    /// quota, so no new Session is started until some are terminated.
+    StorageFull = 60,
 }
 
 /// The first message each side sends.
@@ -682,6 +745,10 @@ pub struct RenameSession {
     /// characters, surrounding whitespace removed. Empty removes the name.
     #[prost(string, tag = "1")]
     pub name: String,
+    /// On a bridge's control channel: the Session to rename. A worker
+    /// renames its own Session and ignores this.
+    #[prost(string, tag = "60")]
+    pub session_id: String,
 }
 
 /// The most bytes a Session name may have.
@@ -702,7 +769,12 @@ pub struct SessionChanged {
 /// [`SessionEnded`] (`terminated` set). Attachers get the same event. It
 /// may be sent by a connection that has not attached.
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Terminate {}
+pub struct Terminate {
+    /// On a bridge's control channel: the Session to terminate. A worker
+    /// terminates its own Session and ignores this.
+    #[prost(string, tag = "60")]
+    pub session_id: String,
+}
 
 /// Moves Control of the Session to the attacher that sends it, and sets the
 /// Session to its size. The reply is a [`ControlChanged`] with the new token;
@@ -730,4 +802,94 @@ pub struct ControlChanged {
     /// The `client_name` the holder attached with; empty if it gave none.
     #[prost(string, tag = "3")]
     pub holder: String,
+}
+
+/// Asks a bridge for every Session on its machine.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListSessions {}
+
+/// Every Session on the bridge's machine, oldest first.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SessionList {
+    /// The Sessions.
+    #[prost(message, repeated, tag = "1")]
+    pub sessions: Vec<SessionSummary>,
+}
+
+/// One Session, as a bridge lists it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SessionSummary {
+    /// The Session's ID.
+    #[prost(string, tag = "1")]
+    pub session_id: String,
+    /// The Session's name; empty if it has none.
+    #[prost(string, tag = "2")]
+    pub name: String,
+    /// Its lifecycle state: a [`SessionState`].
+    #[prost(enumeration = "SessionState", tag = "3")]
+    pub state: i32,
+    /// The Release whose worker runs (or ran) the Session.
+    #[prost(string, tag = "4")]
+    pub release_id: String,
+    /// The shell's working directory, as last known: a path's bytes. Empty
+    /// if unknown.
+    #[prost(bytes = "vec", tag = "5")]
+    pub cwd: Vec<u8>,
+    /// How many connections are attached, if its worker said.
+    #[prost(uint32, optional, tag = "6")]
+    pub attachers: Option<u32>,
+    /// When the Session was created, in seconds since the Unix epoch.
+    #[prost(uint64, tag = "7")]
+    pub created_at: u64,
+}
+
+/// A Session's lifecycle state, as a bridge sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SessionState {
+    /// Not given, or a state this Release doesn't know.
+    Unspecified = 0,
+    /// Its worker runs. With nothing attached it is detached, not Ended.
+    Running = 1,
+    /// Its shell is gone (its Host rebooted, or its worker died) but its
+    /// saved state is there. Attaching it Recovers it.
+    Interrupted = 2,
+}
+
+/// Asks a bridge to start a new Session running the user's login shell.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CreateSession {
+    /// Width in cells until something attaches (1 to 4096).
+    #[prost(uint32, tag = "1")]
+    pub cols: u32,
+    /// Height in cells until something attaches (1 to 4096).
+    #[prost(uint32, tag = "2")]
+    pub rows: u32,
+    /// The Session's name; empty for none.
+    #[prost(string, tag = "3")]
+    pub name: String,
+}
+
+/// The reply to [`CreateSession`]: the new Session, running and detached.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SessionCreated {
+    /// The new Session.
+    #[prost(message, optional, tag = "1")]
+    pub session: Option<SessionSummary>,
+}
+
+/// Asks a bridge how much storage neno's saved state takes on its machine.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GetStorage {}
+
+/// The reply to [`GetStorage`]. While `used` is over `quota`, the bridge
+/// refuses to create Sessions ([`ErrorCode::StorageFull`]).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Storage {
+    /// Bytes of saved state (Session state and cache) on this machine.
+    #[prost(uint64, tag = "1")]
+    pub used: u64,
+    /// The total storage quota in bytes.
+    #[prost(uint64, tag = "2")]
+    pub quota: u64,
 }

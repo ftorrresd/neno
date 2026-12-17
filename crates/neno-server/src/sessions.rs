@@ -28,8 +28,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, RenameSession, Terminate,
-    read_frame, write_frame,
+    Body, DescribeSession, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, RenameSession,
+    SessionInfo, Terminate, read_frame, write_frame,
 };
 
 use crate::connect::{ConnectError, connect};
@@ -114,6 +114,16 @@ pub fn list_sessions(layout: &Layout) -> io::Result<Vec<SessionSummary>> {
         (a.created_at, a.session_id.as_str()).cmp(&(b.created_at, b.session_id.as_str()))
     });
     Ok(sessions)
+}
+
+/// One Session, as [`list_sessions`] shows it; `None` if there is no such
+/// Session (any more).
+pub fn summary(layout: &Layout, session: &SessionId) -> io::Result<Option<SessionSummary>> {
+    match SessionRecord::read(&layout.session_dir(session)) {
+        Ok(record) => Ok(summarise(layout, session.clone(), record)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// A Session as its record shows it, completed by its worker if it runs.
@@ -245,15 +255,7 @@ fn list_table(sessions: &[SessionSummary]) -> String {
 pub fn run_rename(session: &str, name: &str) -> ExitCode {
     let result = parse_id(session).and_then(|session| {
         let layout = Layout::from_env().map_err(|error| error.to_string())?;
-        WorkerClient::open(&layout, &session)
-            .and_then(|mut worker| {
-                worker.request(
-                    Body::RenameSession(RenameSession {
-                        name: name.to_owned(),
-                    }),
-                    REPLY_TIMEOUT,
-                )
-            })
+        rename(&layout, &session, name)
             .map_err(|error| format!("cannot rename Session {session}: {error}"))
     });
     match result {
@@ -262,6 +264,30 @@ pub fn run_rename(session: &str, name: &str) -> ExitCode {
             eprintln!("neno-server: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Names a Session (an empty name removes its name), and returns what it is
+/// like now. Only a running worker can do that.
+pub fn rename(
+    layout: &Layout,
+    session: &SessionId,
+    name: &str,
+) -> Result<SessionInfo, RequestError> {
+    let reply = WorkerClient::open(layout, session).and_then(|mut worker| {
+        worker.request(
+            Body::RenameSession(RenameSession {
+                name: name.to_owned(),
+                ..RenameSession::default()
+            }),
+            REPLY_TIMEOUT,
+        )
+    })?;
+    match reply {
+        Body::SessionInfo(info) => Ok(info),
+        _ => Err(RequestError::Io(io::Error::other(
+            "the worker gave an unexpected reply",
+        ))),
     }
 }
 
@@ -285,8 +311,9 @@ pub fn run_terminate(session: &str) -> ExitCode {
 /// is gone.
 pub fn terminate(layout: &Layout, session: &SessionId) -> Result<(), RequestError> {
     let dir = layout.session_dir(session);
-    let ended = WorkerClient::open(layout, session)
-        .and_then(|mut worker| worker.request(Body::Terminate(Terminate {}), TERMINATE_TIMEOUT));
+    let ended = WorkerClient::open(layout, session).and_then(|mut worker| {
+        worker.request(Body::Terminate(Terminate::default()), TERMINATE_TIMEOUT)
+    });
     match ended {
         Ok(Body::SessionEnded(_)) => Ok(()),
         Ok(_) => Err(RequestError::Io(io::Error::other(
