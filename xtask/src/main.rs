@@ -116,6 +116,8 @@ fn golden(update: bool) -> Result<(), String> {
         "golden",
         "--test",
         "ui_golden",
+        "--test",
+        "golden_selection",
     ]);
     if update {
         command.env("NENO_UPDATE_GOLDEN", "1");

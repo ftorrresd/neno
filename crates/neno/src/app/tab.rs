@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use neno_client_core::bridge::{AttachedSession, SessionEvent};
-use neno_proto::PresentationFacts;
+use neno_proto::{ClipboardWrite, PresentationFacts};
 use neno_render::GridSize;
 use neno_vt::DefaultColors;
 
@@ -20,6 +20,8 @@ pub(crate) struct Changes {
     pub lost: Option<String>,
     /// Events are left for the next time: the time budget ran out.
     pub more: bool,
+    /// Programs' clipboard writes (OSC 52), in order.
+    pub clipboard: Vec<ClipboardWrite>,
 }
 
 /// One Tab. Its Session is `None` while it is being started and attached.
@@ -107,8 +109,9 @@ impl Tab {
                 }
                 SessionEvent::Ended { .. } => changes.ended = true,
                 SessionEvent::Closed { reason } => changes.lost = Some(reason),
-                // Control (ticket 29), names (25), the clipboard (24) and
-                // refusals have no view yet.
+                SessionEvent::Clipboard(write) => changes.clipboard.push(write),
+                // Control (ticket 29), names (25) and refusals have no view
+                // yet.
                 _ => {}
             }
         }

@@ -1,29 +1,50 @@
-//! A Host's window (its Connection) drawn into a headless surface instead
-//! of a display (Seam 2), on a Host on this computer: `neno-server bridge`
-//! started directly, without SSH.
+//! A Host's window (its Connection) on a headless surface, against a Host
+//! on this computer (`common::local`): the event loop's part played by the
+//! test. The surface keeps its own clipboards, so copy and paste can be
+//! watched without a display.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use neno::app::{Connection, Connector, Core, Look, Next, Surface};
-use neno_client_core::bridge::{BridgeOptions, ClientIdentity};
+use neno::app::{Closing, Connection, Connector, Core, Look, Next, Surface};
+use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::Host;
-use neno_platform::Event;
-use neno_render::{Damage, FontSettings, Fonts, Frame, TerminalRenderer};
+use neno_platform::{Clipboard, Event};
+use neno_render::{CellSize, Damage, FontSettings, Fonts, Frame, TerminalRenderer};
 
 use super::keys::typing;
 use super::local::LocalHost;
 
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A window without a display: it keeps what would be on screen, updated
-/// only through the damage of each frame presented.
+/// A window without a display: it keeps what would be on screen, and a
+/// clipboard and primary selection of its own.
 pub struct Headless {
     pub size: (u32, u32),
     pub redraw: bool,
     pub screen: Vec<u32>,
     pub frames: u32,
+    pub clipboards: HashMap<Clipboard, String>,
+    /// Reads asked for and not answered yet.
+    pub reads: Vec<Clipboard>,
+    /// Every read ever asked for.
+    pub reads_asked: u32,
+}
+
+impl Headless {
+    fn new(width: u32, height: u32) -> Headless {
+        Headless {
+            size: (width, height),
+            redraw: false,
+            screen: Vec::new(),
+            frames: 0,
+            clipboards: HashMap::new(),
+            reads: Vec::new(),
+            reads_asked: 0,
+        }
+    }
 }
 
 impl Surface for Headless {
@@ -40,24 +61,20 @@ impl Surface for Headless {
     }
 
     fn present(&mut self, frame: &Frame, damage: &Damage) -> Result<(), String> {
-        if damage.is_empty() {
-            return Ok(());
-        }
-        let len = (frame.width() * frame.height()) as usize;
-        if self.screen.len() != len || damage.is_full() {
+        if !damage.is_empty() {
             self.screen = frame.pixels().to_vec();
-        } else {
-            let width = frame.width() as usize;
-            for rect in damage.rects() {
-                for y in rect.y..rect.y + rect.height {
-                    let start = y as usize * width + rect.x as usize;
-                    let end = start + rect.width as usize;
-                    self.screen[start..end].copy_from_slice(&frame.pixels()[start..end]);
-                }
-            }
+            self.frames += 1;
         }
-        self.frames += 1;
         Ok(())
+    }
+
+    fn set_clipboard(&mut self, clipboard: Clipboard, text: String) {
+        self.clipboards.insert(clipboard, text);
+    }
+
+    fn read_clipboard(&mut self, clipboard: Clipboard) {
+        self.reads.push(clipboard);
+        self.reads_asked += 1;
     }
 }
 
@@ -67,16 +84,22 @@ pub struct Window {
     _core: Core,
     wakes: Receiver<()>,
     pub surface: Headless,
-    connection: Connection,
+    connection: Option<Connection>,
     pub next: Next,
 }
 
 impl Window {
     pub fn open(width: u32, height: u32) -> Window {
-        let host = LocalHost::new();
+        Window::open_on(Host::alias("lab"), width, height)
+    }
+
+    /// A window on `host` (its settings; the Host itself is local).
+    pub fn open_on(host: Host, width: u32, height: u32) -> Window {
+        let local = LocalHost::new();
+        let launcher = local.launcher();
         let (tx, wakes) = channel();
         let connector = Connector::Local {
-            launcher: host.launcher(),
+            launcher,
             options: BridgeOptions {
                 client: ClientIdentity::new("desk"),
                 request_timeout: TIMEOUT,
@@ -90,39 +113,49 @@ impl Window {
             }),
         )
         .expect("start the client core");
-        let mut surface = Headless {
-            size: (width, height),
-            redraw: false,
-            screen: Vec::new(),
-            frames: 0,
-        };
+        let mut surface = Headless::new(width, height);
         let connection = Connection::open(
             &core,
-            Host::alias("lab"),
+            host,
             Fonts::embedded(),
             &Look::default(),
             &mut surface,
         );
         let mut window = Window {
-            host,
+            host: local,
             _core: core,
             wakes,
             surface,
-            connection,
+            connection: Some(connection),
             next: Next::Open,
         };
         window.draw();
         window
     }
 
-    pub fn connection(&self) -> &Connection {
-        &self.connection
+    pub fn launcher(&self) -> Launcher {
+        self.host.launcher()
     }
 
+    pub fn connection(&self) -> &Connection {
+        self.connection.as_ref().expect("open")
+    }
+
+    /// Hands `event` to the window, then answers clipboard reads and draws,
+    /// as the event loop would.
     pub fn event(&mut self, event: Event) {
-        let next = self.connection.event(event, &mut self.surface);
+        let connection = self.connection.as_mut().expect("open");
+        let next = connection.event(event, &mut self.surface);
         self.record(next);
+        self.answer_reads();
         self.draw();
+    }
+
+    fn answer_reads(&mut self) {
+        for clipboard in std::mem::take(&mut self.surface.reads) {
+            let text = self.surface.clipboards.get(&clipboard).cloned();
+            self.event(Event::ClipboardText { clipboard, text });
+        }
     }
 
     fn record(&mut self, next: Next) {
@@ -134,7 +167,8 @@ impl Window {
     /// Draws a frame if one was asked for, as the event loop would.
     pub fn draw(&mut self) {
         if std::mem::take(&mut self.surface.redraw) {
-            let next = self.connection.event(Event::Redraw, &mut self.surface);
+            let connection = self.connection.as_mut().expect("open");
+            let next = connection.event(Event::Redraw, &mut self.surface);
             self.record(next);
         }
     }
@@ -144,14 +178,24 @@ impl Window {
     pub fn pump(&mut self, wait: Duration) {
         if self.wakes.recv_timeout(wait).is_ok() {
             while self.wakes.try_recv().is_ok() {}
-            let next = self.connection.woken(&mut self.surface);
+            let connection = self.connection.as_mut().expect("open");
+            let next = connection.woken(&mut self.surface);
             self.record(next);
+            self.answer_reads();
             self.draw();
         }
     }
 
+    /// Pumps for `time`.
+    pub fn pump_for(&mut self, time: Duration) {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            self.pump(Duration::from_millis(20));
+        }
+    }
+
     pub fn shown(&self) -> String {
-        self.connection.shown_text()
+        self.connection().shown_text()
     }
 
     /// Pumps until `check` holds.
@@ -171,8 +215,7 @@ impl Window {
         self.wait_until(&format!("{text:?}"), |w| w.shown().contains(text));
     }
 
-    /// Waits for the shell's prompt (`$ `; lines come without trailing
-    /// spaces) on the last line.
+    /// Waits for the shell's prompt (`$ `) on the last line.
     pub fn wait_for_prompt(&mut self) {
         self.wait_until("the prompt", |w| {
             w.shown().lines().rev().find(|line| !line.is_empty()) == Some("$")
@@ -184,10 +227,40 @@ impl Window {
             self.event(Event::Key(key));
         }
     }
+
+    /// Runs a command in the Session and waits for `output`.
+    pub fn run(&mut self, command: &str, output: &str) {
+        self.type_text(&format!("{command}\r"));
+        self.wait_for_text(output);
+    }
+
+    /// The text on `clipboard`, if any.
+    pub fn clipboard(&self, clipboard: Clipboard) -> Option<&str> {
+        self.surface.clipboards.get(&clipboard).map(String::as_str)
+    }
+
+    /// The pixel at (`x`, `y`) of what is on screen.
+    pub fn pixel(&self, x: u32, y: u32) -> u32 {
+        self.surface.screen[(y * self.surface.size.0 + x) as usize]
+    }
+
+    /// Closes the window, and waits until its Sessions are detached.
+    pub fn close(&mut self) {
+        let closing: Closing = self.connection.take().expect("open").close();
+        let deadline = Instant::now() + TIMEOUT;
+        while !closing.is_done() {
+            assert!(
+                Instant::now() < deadline,
+                "the window never finished closing"
+            );
+            let _ = self.wakes.recv_timeout(Duration::from_millis(50));
+        }
+    }
 }
 
-/// The renderer a window at scale 1 with the default font draws with: its
-/// cell size and padding place pointer events on cells.
-pub fn renderer() -> TerminalRenderer {
-    TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap()
+/// The cell metrics of a window at scale 1 with the default font: the cell
+/// size and the padding around the grid.
+pub fn metrics() -> (CellSize, u32) {
+    let renderer = TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap();
+    (renderer.cell_size(), renderer.padding())
 }

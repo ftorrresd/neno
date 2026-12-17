@@ -17,9 +17,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use neno_platform::{
-    App, Event, MouseButton, Platform, PointerAction, ScrollDelta, Waker, WindowId, WindowOptions,
-};
+use neno_platform::{App, Event, Platform, ScrollDelta, Waker, WindowId, WindowOptions};
+use neno_render::ui::{PointerButton, PointerEvent};
 use neno_vt::{Key, KeyAction, KeyEncoder, KeyEvent, Mods, Terminal};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus, MapState, Window};
@@ -398,33 +397,67 @@ fn check(events: &[(u8, Event)]) {
         commits(1).concat()
     );
 
-    // Phase 2: the pointer.
+    // Phase 2: the pointer, where it moved to; the wheel with its notches.
+    let at = (f64::from(AT.0), f64::from(AT.1));
     let pointer: Vec<_> = events
         .iter()
         .filter(|(p, _)| *p == 2)
         .filter_map(|(_, e)| match e {
-            Event::Pointer(p) => Some(*p),
+            Event::Pointer { event, scroll, .. } => Some((*event, *scroll)),
             _ => None,
         })
+        .filter(|(event, _)| !matches!(event, PointerEvent::Moved { .. }))
         .collect();
-    let at = (f64::from(AT.0), f64::from(AT.1));
-    let actions: Vec<_> = pointer
-        .iter()
-        .filter(|p| !matches!(p.action, PointerAction::Moved))
-        .map(|p| {
-            assert_eq!((p.x, p.y), at, "{p:?}");
-            p.action
-        })
-        .collect();
+    let time = |i: usize| match pointer.get(i) {
+        Some((PointerEvent::Pressed { time, .. }, _)) => *time,
+        _ => Duration::ZERO,
+    };
+    let (x, y) = at;
     assert_eq!(
-        actions,
+        pointer,
         [
-            PointerAction::Pressed(MouseButton::Left),
-            PointerAction::Released(MouseButton::Left),
-            PointerAction::Pressed(MouseButton::Right),
-            PointerAction::Released(MouseButton::Right),
-            PointerAction::Scrolled(ScrollDelta::Lines { x: 0.0, y: 1.0 }),
-            PointerAction::Scrolled(ScrollDelta::Lines { x: 0.0, y: -1.0 }),
+            (
+                PointerEvent::Pressed {
+                    x,
+                    y,
+                    button: PointerButton::Left,
+                    time: time(0),
+                },
+                None
+            ),
+            (
+                PointerEvent::Released {
+                    x,
+                    y,
+                    button: PointerButton::Left
+                },
+                None
+            ),
+            (
+                PointerEvent::Pressed {
+                    x,
+                    y,
+                    button: PointerButton::Right,
+                    time: time(2),
+                },
+                None
+            ),
+            (
+                PointerEvent::Released {
+                    x,
+                    y,
+                    button: PointerButton::Right
+                },
+                None
+            ),
+            (
+                PointerEvent::Scrolled { x, y, lines: 1.0 },
+                Some(ScrollDelta::Lines { x: 0.0, y: 1.0 })
+            ),
+            (
+                PointerEvent::Scrolled { x, y, lines: -1.0 },
+                Some(ScrollDelta::Lines { x: 0.0, y: -1.0 })
+            ),
         ],
         "{}",
         dump()

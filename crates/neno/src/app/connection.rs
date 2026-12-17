@@ -1,13 +1,15 @@
 //! A Connection: the one window open to a Host, and its Tabs.
 
+mod clipboard;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession};
 use neno_client_core::config::Host;
-use neno_commands::{Availability, CommandId, Context, TabContext};
-use neno_platform::Event;
+use neno_commands::{Availability, CommandId, Context, TabContext, ids};
+use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_vt::DefaultColors;
@@ -15,11 +17,12 @@ use neno_vt::DefaultColors;
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
-use super::input::{Input, Pointed};
+use super::input::{Input, Sent};
 use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
+use clipboard::ClipboardState;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -69,6 +72,8 @@ pub struct Connection {
     router: KeyRouter,
     /// Why the config file as saved isn't in effect.
     config_problem: Option<String>,
+    /// Selection, copy and paste.
+    clipboard: ClipboardState,
 }
 
 impl Connection {
@@ -101,6 +106,7 @@ impl Connection {
             commands: Commands::default(),
             router: KeyRouter::default(),
             config_problem: None,
+            clipboard: ClipboardState::default(),
             host,
         };
         connection.view.fit_notice(grid);
@@ -172,11 +178,9 @@ impl Connection {
                         input,
                         ..
                     } = self;
-                    if let Some(session) = active_session(tabs, *active)
-                        && input.key(&key, session)
-                    {
-                        surface.request_redraw();
-                    }
+                    let sent = active_session(tabs, *active)
+                        .map_or(Sent::Nothing, |session| input.key(&key, session));
+                    self.sent(sent, surface);
                 }
             },
             Event::ImePreedit { text, cursor } => {
@@ -192,29 +196,21 @@ impl Connection {
                     input,
                     ..
                 } = self;
-                let session = active_session(tabs, *active);
-                if let Some(session) = session {
-                    input.text(&text, session);
-                }
+                let sent = active_session(tabs, *active)
+                    .map_or(Sent::Nothing, |session| input.text(&text, session));
+                self.sent(sent, surface);
             }
-            Event::Pointer(pointer) => {
+            Event::Pointer {
+                event,
+                mods,
+                scroll,
+            } => {
                 // The title bar's widgets take pointer events first once
                 // they are in the window (ticket 25).
-                let geometry = self.view.mouse_geometry(surface.size(), self.grid);
-                let Connection {
-                    tabs,
-                    active,
-                    input,
-                    ..
-                } = self;
-                let session = active_session(tabs, *active);
-                if let Some(session) = session {
-                    match input.pointer(&pointer, &geometry, session) {
-                        Pointed::Scrolled => surface.request_redraw(),
-                        // Selecting text comes with ticket 24.
-                        Pointed::Unreported | Pointed::Reported => {}
-                    }
-                }
+                self.pointer(event, mods, scroll, surface);
+            }
+            Event::ClipboardText { clipboard, text } => {
+                self.clipboard_text(clipboard, text, surface);
             }
             Event::Focused(focused) => {
                 // The cursor turns into an outline without focus.
@@ -347,12 +343,16 @@ impl Connection {
         if command.availability(&self.command_context()) != Availability::Enabled {
             return;
         }
-        // Each command's ticket runs it here: Tabs (MVP 25), the clipboard
-        // (24), the host picker (26), the palette and its value steps
-        // (command-palette 02 and 04), Control (29), Update and Move (30),
-        // Terminate and the config file's location (31), Transfers (35),
-        // Themes (themes 06) and Recipes (recipes 05 and 07).
-        let _ = surface;
+        // Each command's ticket runs it here: Tabs (MVP 25), the host
+        // picker (26), the palette and its value steps (command-palette 02
+        // and 04), Control (29), Update and Move (30), Terminate and the
+        // config file's location (31), Transfers (35), Themes (themes 06)
+        // and Recipes (recipes 05 and 07).
+        match id.as_str() {
+            ids::CLIPBOARD_COPY => self.copy(surface),
+            ids::CLIPBOARD_PASTE => self.paste(Clipboard::Standard, surface),
+            _ => {}
+        }
     }
 
     /// The window's state, as commands see it.
@@ -496,8 +496,12 @@ impl Connection {
         let mut more = false;
         let mut ended = Vec::new();
         let mut lost = None;
+        let mut clipboard_writes = Vec::new();
         for tab in &mut self.tabs {
-            let changes = tab.read_events(deadline, &self.colors);
+            let mut changes = tab.read_events(deadline, &self.colors);
+            if !changes.clipboard.is_empty() {
+                clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
+            }
             let active = Some(tab.id) == self.active;
             if active && changes.caught_up {
                 self.view.invalidate();
@@ -511,6 +515,9 @@ impl Connection {
             {
                 lost = Some(reason);
             }
+        }
+        for (tab, writes) in clipboard_writes {
+            self.clipboard_writes(tab, writes, surface);
         }
         if more {
             // Read the rest after the next frame.
@@ -553,6 +560,24 @@ impl Connection {
 
     fn active_tab(&self) -> Option<&Tab> {
         self.tabs.iter().find(|tab| Some(tab.id) == self.active)
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        let active = self.active;
+        self.tabs.iter_mut().find(|tab| Some(tab.id) == active)
+    }
+
+    /// After input went to the program: the selection goes, and the
+    /// viewport may have come back to the live screen.
+    fn sent(&mut self, sent: Sent, surface: &mut dyn Surface) {
+        match sent {
+            Sent::Nothing => {}
+            Sent::Bytes => self.typed(surface),
+            Sent::BytesAndScrolled => {
+                surface.request_redraw();
+                self.typed(surface);
+            }
+        }
     }
 }
 

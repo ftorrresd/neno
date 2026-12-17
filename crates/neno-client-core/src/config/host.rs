@@ -25,6 +25,9 @@ pub struct Host {
     /// A private key file to try before the keys ssh_config names, as
     /// written (`~` is the home directory).
     pub identity_file: Option<PathBuf>,
+    /// Whether programs on the Host may write to the local clipboard (OSC
+    /// 52). `clipboard-write` in the file; true unless turned off.
+    pub clipboard_write: bool,
 }
 
 impl Host {
@@ -37,6 +40,7 @@ impl Host {
             user: None,
             port: None,
             identity_file: None,
+            clipboard_write: true,
         }
     }
 
@@ -160,6 +164,7 @@ pub(super) fn hosts(
                 user: entry.user,
                 port: entry.port.map(|port| port.0),
                 identity_file: entry.identity_file.map(PathBuf::from),
+                clipboard_write: entry.clipboard_write.unwrap_or(true),
             },
         ));
     }

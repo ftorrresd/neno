@@ -118,12 +118,13 @@ impl ConfigEdit {
     }
 
     /// Writes `host` as `[hosts.<name>]`: adds the entry, or changes the
-    /// existing one. Settings the Host leaves unset are removed; other keys
-    /// in the entry stay.
+    /// existing one. Settings the Host leaves unset are removed (and
+    /// `clipboard-write` when it is on, the default); other keys in the
+    /// entry stay.
     pub fn set_host(&mut self, host: &Host) {
         let path = ["hosts", host.name.as_str()];
         self.table(&path);
-        let settings: [(&str, Option<EditValue>); 4] = [
+        let settings: [(&str, Option<EditValue>); 5] = [
             ("address", host.address.clone().map(EditValue::from)),
             ("user", host.user.clone().map(EditValue::from)),
             ("port", host.port.map(EditValue::from)),
@@ -132,6 +133,11 @@ impl ConfigEdit {
                 host.identity_file
                     .as_ref()
                     .map(|file| EditValue::from(file.to_string_lossy().into_owned())),
+            ),
+            // Written only when it is off, the exception.
+            (
+                "clipboard-write",
+                (!host.clipboard_write).then_some(EditValue::from(false)),
             ),
         ];
         for (key, value) in settings {

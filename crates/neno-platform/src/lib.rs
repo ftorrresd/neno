@@ -11,10 +11,14 @@
 //!   none while hidden, and none unless asked for with
 //!   [`Window::request_redraw`], so an idle window costs nothing.
 //! - [`Waker`] wakes the loop from other threads (Session output).
+//! - Pointer events come as [`Event::Pointer`]; text goes on and comes off
+//!   the clipboard and the primary selection with [`Window::set_clipboard`]
+//!   and [`Window::read_clipboard`] ([`Event::ClipboardText`]).
 //! - [`display_libraries`] says which of the display libraries winit and
 //!   softbuffer load at run time can be loaded here (ADR 0010), for
 //!   `neno --doctor`.
 
+mod clipboard;
 mod keyboard;
 mod libraries;
 mod pacing;
@@ -22,10 +26,11 @@ mod pointer;
 mod runner;
 mod window;
 
+pub use clipboard::Clipboard;
 pub use keyboard::Keyboard;
 pub use libraries::{Backend, DisplayLibrary, display_libraries, usable_backends};
 pub use pacing::{FramePacer, Pace};
-pub use pointer::{MouseButton, Pointer, PointerAction, PointerEvent, ScrollDelta};
+pub use pointer::ScrollDelta;
 pub use runner::{App, Event, Platform, Waker, run};
 pub use window::{Window, WindowId, WindowOptions};
 

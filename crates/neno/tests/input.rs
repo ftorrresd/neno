@@ -8,8 +8,9 @@ mod common;
 use std::time::Duration;
 
 use common::keys::{ctrl_shift, press, typing};
-use common::window::{Window, renderer};
-use neno_platform::{MouseButton, PointerAction, PointerEvent, ScrollDelta};
+use common::window::{Window, metrics};
+use neno_platform::ScrollDelta;
+use neno_render::ui::{PointerButton, PointerEvent};
 use neno_vt::{Key, KeyAction, KeyEvent, Mods};
 
 use neno_platform::Event;
@@ -168,35 +169,60 @@ fn composed_text_reaches_the_terminal_and_composing_text_does_not() {
 
 /// Where the middle of cell `(col, row)` is, in physical pixels.
 fn cell(col: u32, row: u32) -> (f64, f64) {
-    let renderer = renderer();
-    let size = renderer.cell_size();
-    let pad = renderer.padding();
+    let (size, pad) = metrics();
     (
         f64::from(pad + col * size.width + size.width / 2),
         f64::from(pad + row * size.height + size.height / 2),
     )
 }
 
-fn pointer(window: &mut Window, (x, y): (f64, f64), action: PointerAction, mods: Mods) {
-    window.event(Event::Pointer(PointerEvent {
-        x,
-        y,
-        action,
-        mods,
-        time: Duration::ZERO,
-    }));
+/// What the pointer does.
+#[derive(Clone, Copy)]
+enum Action {
+    Moved,
+    Pressed(PointerButton),
+    Released(PointerButton),
+    Wheel(ScrollDelta),
 }
 
-fn click(window: &mut Window, at: (f64, f64), button: MouseButton, mods: Mods) {
-    pointer(window, at, PointerAction::Pressed(button), mods);
-    pointer(window, at, PointerAction::Released(button), mods);
+fn pointer(window: &mut Window, (x, y): (f64, f64), action: Action, mods: Mods) {
+    let (event, scroll) = match action {
+        Action::Moved => (PointerEvent::Moved { x, y }, None),
+        Action::Pressed(button) => (
+            PointerEvent::Pressed {
+                x,
+                y,
+                button,
+                time: Duration::ZERO,
+            },
+            None,
+        ),
+        Action::Released(button) => (PointerEvent::Released { x, y, button }, None),
+        Action::Wheel(delta) => {
+            let lines = match delta {
+                ScrollDelta::Lines { y, .. } => y,
+                ScrollDelta::Pixels { y, .. } => y / 20.0,
+            };
+            (PointerEvent::Scrolled { x, y, lines }, Some(delta))
+        }
+    };
+    window.event(Event::Pointer {
+        event,
+        mods,
+        scroll,
+    });
+}
+
+fn click(window: &mut Window, at: (f64, f64), button: PointerButton, mods: Mods) {
+    pointer(window, at, Action::Pressed(button), mods);
+    pointer(window, at, Action::Released(button), mods);
 }
 
 fn wheel(window: &mut Window, at: (f64, f64), notches: f64) {
     pointer(
         window,
         at,
-        PointerAction::Scrolled(ScrollDelta::Lines { x: 0.0, y: notches }),
+        Action::Wheel(ScrollDelta::Lines { x: 0.0, y: notches }),
         Mods::empty(),
     );
 }
@@ -204,17 +230,22 @@ fn wheel(window: &mut Window, at: (f64, f64), notches: f64) {
 #[test]
 fn clicks_are_reported_in_the_sgr_format() {
     let mut window = program("\\033[?1000h\\033[?1006h");
-    click(&mut window, cell(4, 2), MouseButton::Left, Mods::empty());
-    click(&mut window, cell(0, 0), MouseButton::Right, Mods::CTRL);
+    click(&mut window, cell(4, 2), PointerButton::Left, Mods::empty());
+    click(&mut window, cell(0, 0), PointerButton::Right, Mods::CTRL);
     // Moving without a button isn't reported in this mode.
-    pointer(&mut window, cell(7, 7), PointerAction::Moved, Mods::empty());
+    pointer(&mut window, cell(7, 7), Action::Moved, Mods::empty());
     expect(&mut window, "^[[<0;5;3M^[[<0;5;3m^[[<18;1;1M^[[<18;1;1m");
 }
 
 #[test]
 fn clicks_are_reported_in_the_x10_format() {
     let mut window = program("\\033[?1000h");
-    click(&mut window, cell(4, 2), MouseButton::Middle, Mods::empty());
+    click(
+        &mut window,
+        cell(4, 2),
+        PointerButton::Middle,
+        Mods::empty(),
+    );
     // Button 1 (middle) at column 5, row 3, each plus 32; the release is
     // button 3.
     expect(&mut window, "^[[M!%#^[[M#%#");
@@ -223,28 +254,28 @@ fn clicks_are_reported_in_the_x10_format() {
 #[test]
 fn drags_are_reported_in_button_event_mode() {
     let mut window = program("\\033[?1002h\\033[?1006h");
-    pointer(&mut window, cell(1, 1), PointerAction::Moved, Mods::empty());
+    pointer(&mut window, cell(1, 1), Action::Moved, Mods::empty());
     pointer(
         &mut window,
         cell(1, 1),
-        PointerAction::Pressed(MouseButton::Left),
+        Action::Pressed(PointerButton::Left),
         Mods::empty(),
     );
-    pointer(&mut window, cell(2, 1), PointerAction::Moved, Mods::empty());
+    pointer(&mut window, cell(2, 1), Action::Moved, Mods::empty());
     pointer(
         &mut window,
         cell(2, 1),
-        PointerAction::Released(MouseButton::Left),
+        Action::Released(PointerButton::Left),
         Mods::empty(),
     );
-    pointer(&mut window, cell(3, 1), PointerAction::Moved, Mods::empty());
+    pointer(&mut window, cell(3, 1), Action::Moved, Mods::empty());
     expect(&mut window, "^[[<0;2;2M^[[<32;3;2M^[[<0;3;2m");
 }
 
 #[test]
 fn every_motion_is_reported_in_any_event_mode() {
     let mut window = program("\\033[?1003h\\033[?1006h");
-    pointer(&mut window, cell(5, 6), PointerAction::Moved, Mods::empty());
+    pointer(&mut window, cell(5, 6), Action::Moved, Mods::empty());
     expect(&mut window, "^[[<35;6;7M");
 }
 
@@ -263,20 +294,20 @@ fn the_wheel_is_reported_as_buttons_4_and_5() {
 #[test]
 fn shift_bypasses_mouse_tracking_unless_the_program_captures_it() {
     let mut window = program("\\033[?1000h\\033[?1006h");
-    click(&mut window, cell(0, 0), MouseButton::Left, Mods::SHIFT);
+    click(&mut window, cell(0, 0), PointerButton::Left, Mods::SHIFT);
     key(&mut window, typing("z").remove(0));
     expect(&mut window, "z");
 
     let mut window = program("\\033[?1000h\\033[?1006h\\033[>1s");
-    click(&mut window, cell(0, 0), MouseButton::Left, Mods::SHIFT);
+    click(&mut window, cell(0, 0), PointerButton::Left, Mods::SHIFT);
     expect(&mut window, "^[[<4;1;1M^[[<4;1;1m");
 }
 
 #[test]
 fn nothing_is_reported_without_mouse_tracking() {
     let mut window = program("");
-    click(&mut window, cell(0, 0), MouseButton::Left, Mods::empty());
-    pointer(&mut window, cell(3, 3), PointerAction::Moved, Mods::empty());
+    click(&mut window, cell(0, 0), PointerButton::Left, Mods::empty());
+    pointer(&mut window, cell(3, 3), Action::Moved, Mods::empty());
     key(&mut window, typing("z").remove(0));
     expect(&mut window, "z");
 }
@@ -313,11 +344,11 @@ fn the_wheel_scrolls_back_through_the_scrollback() {
     assert!(window.connection().scrolled_back());
     assert_ne!(window.surface.screen, live, "the scrollback is drawn");
     // Touchpads scroll by pixels.
-    let size = renderer().cell_size();
+    let (size, _) = metrics();
     pointer(
         &mut window,
         cell(0, 0),
-        PointerAction::Scrolled(ScrollDelta::Pixels {
+        Action::Wheel(ScrollDelta::Pixels {
             x: 0.0,
             y: -f64::from(size.height) * 100.0,
         }),
