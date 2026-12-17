@@ -183,6 +183,8 @@ fn golden(update: bool) -> Result<(), String> {
         "--test",
         "palette",
         "--test",
+        "windows",
+        "--test",
         "control",
         "--",
         "golden",

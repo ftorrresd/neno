@@ -1,7 +1,10 @@
 //! `neno`: the neno Client.
 //!
 //! `neno --connect <host>` opens a window on a Host, showing a new Session
-//! there (the desktop app is the library's [`neno::app`]).
+//! there, or brings that Host's window forward; `neno --new-window` and
+//! `neno` alone show the host picker (the desktop app is the library's
+//! [`neno::app`]). A `neno` already running on this display does it: this
+//! process only asks it ([`neno::instance`]).
 //!
 //! `neno config path|check|schema|fonts` work without a display, so that
 //! users and coding agents can find and check the config file, and `neno
@@ -20,6 +23,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use neno::app::{AppConfig, Client, Connector, Look};
+use neno::instance::{self, Opening, Reached};
 use neno_client_core::bridge::BridgeOptions;
 use neno_client_core::config::{
     self, CheckContext, Config, ConfigError, Diagnostic, Host, LiveConfig,
@@ -40,15 +44,21 @@ use sha2::Digest;
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
-    /// Open a window on HOST, showing a new Session there. HOST is a Host
-    /// from the config file, or an ssh_config alias or address as `ssh`
-    /// takes it. Logs in with key files and the ssh-agent.
+    /// Open a window on HOST, showing a new Session there, or bring HOST's
+    /// window forward if it has one. HOST is a Host from the config file,
+    /// or an ssh_config alias or address as `ssh` takes it. Logs in with
+    /// key files and the ssh-agent. A neno already running does it.
     #[arg(long, value_name = "HOST")]
     connect: Option<String>,
+    /// Open the host picker, to open a Host's window from it (what `neno`
+    /// alone does when there is nothing to restore). A neno already
+    /// running does it.
+    #[arg(long, conflicts_with = "connect")]
+    new_window: bool,
     /// Check this computer for what keeps neno from working (the display,
     /// display libraries, the config file) and explain each problem. Works
     /// without a display. Exits with status 1 if anything is an error.
-    #[arg(long, conflicts_with = "connect")]
+    #[arg(long, conflicts_with_all = ["connect", "new_window"])]
     doctor: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -140,22 +150,33 @@ fn main() -> ExitCode {
         }
         Some(Command::EmbeddedServer { extract }) => embedded_server(extract),
         None if cli.doctor => doctor::run(),
-        None => match cli.connect {
-            Some(host) => connect(&host),
-            None => {
-                eprintln!(
-                    "neno: name a Host to open: neno --connect <host> \
-                     (the host picker comes later); see `neno --help`"
-                );
-                ExitCode::from(2)
-            }
-        },
+        // `--new-window` and `neno` alone: the host picker.
+        None => run(cli.connect),
     }
 }
 
-/// `neno --connect HOST`: checks what it can without a display, then runs
-/// the desktop app until its window closes.
-fn connect(name: &str) -> ExitCode {
+/// `neno --connect HOST` (`host`), or the host picker (`None`): hands it
+/// to the neno already running on this display, else checks what it can
+/// without a display and runs the desktop app until its last window
+/// closes.
+fn run(host: Option<String>) -> ExitCode {
+    let opening = Opening::from_env(host.clone());
+    let listener = match instance::socket_path() {
+        Some(path) => match instance::reach_or_listen(&path, &opening) {
+            Ok(Reached::Delivered) => return ExitCode::SUCCESS,
+            Ok(Reached::Listening(listener)) => Some(listener),
+            Err(error) => {
+                // Run anyway, as a process of its own.
+                eprintln!(
+                    "neno: cannot reach or become the running neno at {}: {error}",
+                    path.display()
+                );
+                None
+            }
+        },
+        // No display: the window can't open, as the app will explain.
+        None => None,
+    };
     let path = match default_config_path() {
         Ok(path) => path,
         Err(code) => return code,
@@ -180,11 +201,15 @@ fn connect(name: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let host = live
-        .config()
-        .host(name)
-        .cloned()
-        .unwrap_or_else(|| Host::alias(name));
+    let hosts: Vec<Host> = host
+        .iter()
+        .map(|name| {
+            live.config()
+                .host(name)
+                .cloned()
+                .unwrap_or_else(|| Host::alias(name))
+        })
+        .collect();
     let Some(ssh_config) = SshConfig::for_current_user() else {
         eprintln!("neno: HOME isn't set, so neno can't find ~/.ssh/config or known_hosts");
         return ExitCode::FAILURE;
@@ -197,7 +222,7 @@ fn connect(name: &str) -> ExitCode {
         }
     };
     let connector = Connector::Ssh {
-        ssh_config,
+        ssh_config: ssh_config.clone(),
         options: Box::new(HostSessionsOptions {
             client,
             install: InstallOptions::default(),
@@ -206,9 +231,13 @@ fn connect(name: &str) -> ExitCode {
         }),
     };
     let look = Look::from_config(live.config());
-    let app = Client::new(connector, vec![host])
+    let mut app = Client::new(connector, hosts)
         .with_look(look)
-        .with_config(AppConfig::new(live));
+        .with_config(AppConfig::new(live))
+        .with_ssh_config(ssh_config);
+    if let Some(listener) = listener {
+        app = app.with_instance(listener);
+    }
     match neno_platform::run(app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
