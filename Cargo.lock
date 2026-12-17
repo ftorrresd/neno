@@ -1751,6 +1751,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "neno-fuzz"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.9.1",
+ "neno-client-core",
+ "neno-proto",
+ "neno-server",
+ "neno-theme",
+ "neno-vt",
+ "serde_json",
+]
+
+[[package]]
 name = "neno-platform"
 version = "0.1.0"
 dependencies = [

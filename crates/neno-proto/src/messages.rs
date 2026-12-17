@@ -49,6 +49,8 @@
 //!     GetEnd get_end = 88;
 //!     CancelTransfer cancel_transfer = 89;
 //!     TransferCancelled transfer_cancelled = 90;
+//!     Ping ping = 100;
+//!     Pong pong = 101;
 //!     RemoveUnusedReleases remove_unused_releases = 110;
 //!     ReleasesRemoved releases_removed = 111;
 //!   }
@@ -62,12 +64,14 @@
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
 //!   uint64 generation = 4; uint64 sequence = 5; bool plain_output = 6;
 //!   string client_name = 50;
+//!   uint64 client_id = 100; bool resume = 101;
 //! }
 //! message Attached {
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
 //!   uint64 generation = 4; uint64 sequence = 5; SyncMethod sync = 6;
 //!   string name = 30;
 //!   uint64 control_token = 50;
+//!   string holder = 100;
 //! }
 //! message Detach {}
 //! message Detached {}
@@ -148,6 +152,8 @@
 //! message GetEnd { bytes sha256 = 1; }
 //! message CancelTransfer {}
 //! message TransferCancelled {}
+//! message Ping {}
+//! message Pong {}
 //! message RemoveUnusedReleases {}
 //! message ReleasesRemoved { repeated string release_ids = 1; }
 //! ```
@@ -173,6 +179,13 @@
 //! [`TakeControl`]. When the holder leaves, Control passes to the attacher
 //! that held it most recently before, which hears so in a `ControlChanged`
 //! event.
+//!
+//! A Client attaching again by itself after a dropped link sets
+//! `Attach.resume`: that attach takes Control only if no other Client
+//! holds it, so a Client that was read-only stays read-only and one that
+//! held Control gets it back from its own dead connection. Otherwise its
+//! `Attached` carries no token and names the `holder`, and the Session
+//! keeps its size.
 //!
 //! Only the holder's [`Input`], [`Resize`] and [`PresentationFacts`] are
 //! taken; anyone else's are refused with [`ErrorCode::NotInControl`]. Input
@@ -258,7 +271,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 110, 111"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111"
     )]
     pub body: Option<Body>,
 }
@@ -411,6 +424,13 @@ pub enum Body {
     #[prost(message, tag = "90")]
     TransferCancelled(TransferCancelled),
 
+    /// Client to bridge: the Client's heartbeat. The reply is a [`Pong`].
+    #[prost(message, tag = "100")]
+    Ping(Ping),
+    /// Bridge to Client: the reply to [`Ping`].
+    #[prost(message, tag = "101")]
+    Pong(Pong),
+
     /// Client to bridge: delete the Releases no Session uses any more. The
     /// reply is a [`ReleasesRemoved`].
     #[prost(message, tag = "110")]
@@ -540,6 +560,18 @@ pub struct Attach {
     /// control characters. May be empty.
     #[prost(string, tag = "50")]
     pub client_name: String,
+    /// The attaching Client's ID, as its [`Input`] carries it; 0 if not
+    /// given. Lets the worker tell this Client's earlier connections from
+    /// other Clients'.
+    #[prost(uint64, tag = "100")]
+    pub client_id: u64,
+    /// This attach resumes after a dropped link: it takes Control only if
+    /// no other Client holds it (nobody does, or the holder is an earlier
+    /// connection of the same `client_id`). Otherwise the attacher is
+    /// read-only and the Session keeps its size. Workers before this field
+    /// take Control on every attach.
+    #[prost(bool, tag = "101")]
+    pub resume: bool,
 }
 
 /// The most bytes [`Attach::client_name`] may have.
@@ -573,9 +605,14 @@ pub struct Attached {
     #[prost(string, tag = "30")]
     pub name: String,
     /// The attacher holds Control now: the token its [`Input`] and
-    /// [`Resize`] carry.
+    /// [`Resize`] carry. 0 if a resumed attach left Control with another
+    /// Client.
     #[prost(uint64, tag = "50")]
     pub control_token: u64,
+    /// While `control_token` is 0: the name of the computer that holds
+    /// Control.
+    #[prost(string, tag = "100")]
+    pub holder: String,
 }
 
 /// Stop showing the Session. It keeps running.
@@ -1212,6 +1249,16 @@ pub struct CancelTransfer {}
 /// The reply to [`CancelTransfer`]: nothing more of that Transfer follows.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TransferCancelled {}
+
+/// The Client's heartbeat on a bridge channel: a link that carries no
+/// [`Pong`] back in time is dead. Answered on any channel that isn't a
+/// terminal channel yet ([`crate::capability::PING`]).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Ping {}
+
+/// The reply to [`Ping`].
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Pong {}
 
 /// Asks a bridge to delete every installed Release that is older than its
 /// own and that no Session uses any more: no Session record names it, on

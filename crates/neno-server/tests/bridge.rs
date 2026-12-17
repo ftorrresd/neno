@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use common::{Collected, Sandbox};
 use neno_proto::{
     Attach, Body, CreateSession, Envelope, ErrorCode, GetStorage, Hello, ListSessions,
-    PROTOCOL_REVISION, RenameSession, SessionCreated, SessionState, SessionSummary, Terminate,
-    read_frame, write_frame,
+    PROTOCOL_REVISION, Ping, Pong, RenameSession, SessionCreated, SessionState, SessionSummary,
+    Terminate, read_frame, write_frame,
 };
 
 /// A running bridge, spoken to frame by frame.
@@ -159,6 +159,38 @@ fn requests_before_hello_are_refused() {
     match bridge.request(Body::GetStorage(GetStorage {})) {
         Body::Storage(_) => {}
         other => panic!("expected Storage, got {other:?}"),
+    }
+}
+
+/// The Client's heartbeat: a bridge answers `Ping` with `Pong`, before and
+/// between other requests, and a Ping doesn't keep the channel from
+/// becoming a terminal channel.
+#[test]
+fn pings_are_answered_with_pongs() {
+    let sandbox = Sandbox::new();
+    let mut bridge = RawBridge::start(&sandbox);
+    let hello = bridge.hello();
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|c| c == neno_proto::capability::PING),
+        "{:?}",
+        hello.capabilities
+    );
+    assert_eq!(bridge.request(Body::Ping(Ping {})), Body::Pong(Pong {}));
+    let session = create(&mut bridge, &sandbox, "");
+    assert_eq!(bridge.request(Body::Ping(Ping {})), Body::Pong(Pong {}));
+
+    let mut terminal = RawBridge::start(&sandbox);
+    terminal.hello();
+    assert_eq!(terminal.request(Body::Ping(Ping {})), Body::Pong(Pong {}));
+    match terminal.request(Body::Attach(Attach {
+        session_id: session.session_id,
+        ..Attach::default()
+    })) {
+        Body::Attached(_) => {}
+        other => panic!("expected Attached, got {other:?}"),
     }
 }
 

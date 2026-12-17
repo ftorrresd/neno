@@ -19,3 +19,14 @@ fi
 rm -f /run/nologin /var/run/nologin
 
 install -m 0755 /tmp/neno-host/start /usr/local/sbin/neno-host-start
+
+# The zsh frameworks the Containerfile fetched: /opt/neno-zsh/<name>, for
+# every account to read and none to write (oh-my-zsh refuses group-writable
+# directories).
+for archive in /tmp/neno-host/zsh/*.tar.gz; do
+    [ -e "$archive" ] || continue
+    name=$(basename "$archive" .tar.gz)
+    mkdir -p "/opt/neno-zsh/$name"
+    tar -xzf "$archive" -C "/opt/neno-zsh/$name" --strip-components=1 --no-same-owner
+    chmod -R go-w,a+rX "/opt/neno-zsh/$name"
+done
