@@ -26,7 +26,13 @@
 //! [`HostSessions`] does all this over a Host's SSH connection: it routes
 //! every Session to the bridge of its own Release (so one Host can have
 //! bridges of several Releases running), Updates on request, and deletes
-//! Releases no Session uses any more. Within the supported range the bridge
+//! Releases no Session uses any more. Sessions come onto a newer Release
+//! in two ways: an Interrupted Session is attached through the bridge of
+//! the Release new Sessions use, which Recovers it onto that Release (its
+//! programs are gone anyway), and a running one is Moved there when the
+//! user asks and confirms that its programs end ([`MoveOffer`]). Either way
+//! the old Release's own binary exports the saved screen for the new one.
+//! Within the supported range the bridge
 //! protocol only adds things, and features are turned on from the
 //! capabilities each bridge announces ([`crate::bridge::ServerInfo::has`]).
 
@@ -38,7 +44,7 @@ use std::fmt;
 use neno_proto::release::{compare, newest};
 
 pub use answers::{AnswersError, HostAnswer, UpdateAnswers};
-pub use host::{HostSessions, HostSessionsOptions, ReleaseError};
+pub use host::{ConfirmedMove, HostSessions, HostSessionsOptions, MoveOffer, ReleaseError};
 
 use crate::install::{ServerRelease, is_release_id};
 
