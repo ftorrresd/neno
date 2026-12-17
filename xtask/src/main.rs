@@ -5,6 +5,7 @@
 
 mod elf;
 mod fuzz;
+mod zig;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -30,8 +31,13 @@ commands:
   fuzz [--seconds N] [TARGET...]   run the fuzz targets (all, or those named) for
                                    N seconds each (default 60); installs cargo-fuzz
   ci test                          cargo test --workspace (no containers, no display)
+  audit-elf (--client|--server) FILE [--debug FILE] [--all]
+                                   the release ELF audit of one executable (with
+                                   its debug file when stripped); --all also lists
+                                   the code allowed beyond the x86-64 baseline
   ci static-server [--release-id ID]
-                                   build neno-server and audit that it is fully static
+                                   build neno-server and audit it (fully static,
+                                   x86-64 baseline)
   ci hosts [--server-bin PATH] [--older-server-bin PATH] [--distro NAME]...
                                    run the container Host tests: neno-server on
                                    every Host image, and the Client core over SSH
@@ -56,6 +62,7 @@ fn main() -> ExitCode {
         ["ci", "hosts", rest @ ..] => ci_hosts(rest),
         ["fuzz", rest @ ..] => fuzz::fuzz(rest),
         ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
+        ["audit-elf", rest @ ..] => audit_elf(rest),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -162,10 +169,10 @@ fn ci_test() -> Result<(), String> {
 fn ci_static_server(release_id: Option<&str>) -> Result<(), String> {
     let server = build_server(release_id)?;
     let bytes = std::fs::read(&server).map_err(|e| format!("{}: {e}", server.display()))?;
-    let problems = elf::static_problems(&bytes);
+    let problems = elf::audit(elf::Role::Server, &bytes, None, elf::DISPATCHED)?;
     if !problems.is_empty() {
         return Err(format!(
-            "{} is not fully static:\n  {}",
+            "{} fails the ELF audit:\n  {}",
             server.display(),
             problems.join("\n  ")
         ));
@@ -185,12 +192,45 @@ fn ci_static_server(release_id: Option<&str>) -> Result<(), String> {
         ));
     }
     println!(
-        "{}: fully static, mimalloc, {:.1} MiB\n{}",
+        "{}: fully static, x86-64 baseline, mimalloc, {:.1} MiB\n{}",
         server.display(),
         bytes.len() as f64 / (1024.0 * 1024.0),
         String::from_utf8_lossy(&output.stdout).trim_end()
     );
     Ok(())
+}
+
+/// `cargo xtask audit-elf (--client|--server) FILE [--debug FILE] [--all]`.
+fn audit_elf(args: &[&str]) -> Result<(), String> {
+    let (role, exe) = match args {
+        ["--client", exe, ..] => (elf::Role::Client, *exe),
+        ["--server", exe, ..] => (elf::Role::Server, *exe),
+        _ => return Err(USAGE.to_owned()),
+    };
+    let read = |path: &str| std::fs::read(path).map_err(|e| format!("{path}: {e}"));
+    let bytes = read(exe)?;
+    let debug = option_value(args, "--debug")
+        .first()
+        .map(|path| read(path))
+        .transpose()?;
+    if args.contains(&"--all") {
+        for finding in elf::instructions_beyond_baseline(&bytes, debug.as_deref())? {
+            match elf::DISPATCHED
+                .iter()
+                .find(|d| d.matches(&finding.function))
+            {
+                Some(dispatched) => println!("allowed: {finding} ({})", dispatched.why),
+                None => println!("{finding}"),
+            }
+        }
+    }
+    let problems = elf::audit(role, &bytes, debug.as_deref(), elf::DISPATCHED)?;
+    if problems.is_empty() {
+        println!("{exe}: passed the ELF audit");
+        Ok(())
+    } else {
+        Err(format!("{exe}:\n  {}", problems.join("\n  ")))
+    }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
