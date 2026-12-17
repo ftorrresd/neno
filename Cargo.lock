@@ -1714,6 +1714,7 @@ dependencies = [
  "jsonschema",
  "neno-test-hosts",
  "russh",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

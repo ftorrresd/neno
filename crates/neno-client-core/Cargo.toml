@@ -11,6 +11,8 @@ publish.workspace = true
 # Default features: the aws-lc-rs crypto backend, statically linked; no OpenSSL.
 russh = "0.66.2"
 hmac = "0.13"
+# inotify for noticing config file saves.
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
 # The config file's JSON Schema is derived from the types serde reads it with.
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }

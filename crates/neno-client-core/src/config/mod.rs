@@ -7,15 +7,19 @@
 mod diagnostic;
 mod file;
 mod host;
+mod live;
 mod parse;
 mod schema;
+mod watch;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use host::Host;
+pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use schema::schema;
+pub use watch::ConfigWatcher;
 
 use file::ConfigFile;
 use parse::{Problems, Source};
