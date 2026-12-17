@@ -7,6 +7,8 @@ mod compat;
 mod elf;
 mod fuzz;
 mod licenses;
+mod package;
+mod smoke;
 mod toolchains;
 
 use std::env;
@@ -45,6 +47,16 @@ commands:
   licenses [--release-id ID]       print the LICENSES file a release would carry
                                    (checks that every crate can be shipped and
                                    licenses/ is complete)
+  package [--release-id ID] [--out DIR]
+                                   build a release (default ID <version>-dev) into
+                                   target/package/ID in the AlmaLinux 9 builder
+                                   image (needs podman), then check-release it
+  check-release DIR                the packaging checks of a release: hashes,
+                                   manifest, the embedded neno-server, release IDs,
+                                   licence notices, ELF audits
+  smoke DIR                        run a release under Xvfb and headless Weston
+                                   (AlmaLinux 9 image) and trace every library it
+                                   loads; the record goes to DIR.smoke/dlopen.txt
   ci test                          cargo test --workspace (no containers, no display)
   audit-elf (--client|--server) FILE [--debug FILE] [--all]
                                    the release ELF audit of one executable (with
@@ -68,6 +80,7 @@ commands:
                                    from its tag; --release names revisions to use
                                    instead of the tags
   ci fuzz [--seconds N]            run every fuzz target for N seconds (default 60)
+  ci release [--release-id ID]     package, check-release and smoke a release
 ";
 
 fn main() -> ExitCode {
@@ -89,6 +102,10 @@ fn main() -> ExitCode {
         ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
         ["audit-elf", rest @ ..] => audit_elf(rest),
         ["licenses", rest @ ..] => print_licenses(release_id(rest)),
+        ["package", rest @ ..] => package::package(rest).map(|dir| println!("{}", dir.display())),
+        ["check-release", dir] => package::check_release(Path::new(dir)),
+        ["smoke", dir] => smoke::smoke(Path::new(dir)),
+        ["ci", "release", rest @ ..] => package::package(rest).and_then(|dir| smoke::smoke(&dir)),
         _ => Err(USAGE.to_owned()),
     };
     match result {
