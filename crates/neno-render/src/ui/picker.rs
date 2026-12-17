@@ -7,7 +7,13 @@
 
 use neno_commands::{Modifiers, NamedKey, PaletteKey};
 
+use crate::frame::{Frame, Rect};
+
+use super::colours::WidgetColours;
 use super::input::KeyInput;
+use super::metrics::{line, px};
+use super::paint::{self, Corners, TextStyle, UiPainter};
+use super::parts::{alert_dot, centre, text_field};
 use super::text_field::{FieldOutcome, TextField};
 
 /// One entry in the list.
@@ -382,5 +388,325 @@ impl ListPicker {
         } else if row >= self.scroll + self.max_rows {
             self.scroll = row + 1 - self.max_rows;
         }
+    }
+}
+
+/// Where a picker opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerPlacement {
+    /// Centred near the top of the area: the command palette and the
+    /// host picker.
+    Top,
+    /// A menu dropping down below a button (the new-tab menu).
+    Below(Rect),
+}
+
+/// What is at a point of a picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerHit {
+    /// The search field.
+    Search,
+    /// An item, by index.
+    Item(usize),
+    /// Elsewhere on the picker.
+    Inside,
+    /// Outside the picker.
+    Outside,
+}
+
+/// Where a picker's parts are, in physical pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerLayout {
+    rect: Rect,
+    prompt: Option<Rect>,
+    search: Option<Rect>,
+    rows: Vec<(PickerRow, Rect)>,
+    empty: Option<Rect>,
+    scrollbar: Option<Rect>,
+}
+
+impl PickerLayout {
+    /// The picker's box.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// The search field's box (where the IME's candidate window goes).
+    pub fn search(&self) -> Option<Rect> {
+        self.search
+    }
+
+    /// The visible rows and their boxes.
+    pub fn rows(&self) -> &[(PickerRow, Rect)] {
+        &self.rows
+    }
+
+    /// What is at `(x, y)`.
+    pub fn hit(&self, x: f64, y: f64) -> PickerHit {
+        if !self.rect.contains(x, y) {
+            return PickerHit::Outside;
+        }
+        if self.search.is_some_and(|r| r.contains(x, y)) {
+            return PickerHit::Search;
+        }
+        for (row, rect) in &self.rows {
+            if let PickerRow::Item(i) = row
+                && rect.contains(x, y)
+            {
+                return PickerHit::Item(*i);
+            }
+        }
+        PickerHit::Inside
+    }
+}
+
+impl ListPicker {
+    /// The item under the pointer, drawn highlighted.
+    pub fn set_hovered(&mut self, item: Option<usize>) {
+        self.hovered = item;
+    }
+
+    /// Lays the picker out in `area` (the window below the title bar).
+    pub fn layout(
+        &self,
+        painter: &mut UiPainter,
+        area: Rect,
+        placement: PickerPlacement,
+    ) -> PickerLayout {
+        let scale = painter.scale();
+        let p = |lp: f64| px(lp, scale);
+        let line = painter.line_height();
+        let margin = p(16.0);
+        let width = match placement {
+            PickerPlacement::Top => p(600.0),
+            PickerPlacement::Below(_) => p(300.0),
+        }
+        .min(area.width.saturating_sub(2 * margin).max(p(120.0)));
+        let pad = p(8.0);
+        let inner = width.saturating_sub(2 * pad);
+        let row_h = p(28.0);
+        let header_h = p(26.0);
+
+        let visible = self.visible_rows();
+        let show_empty =
+            self.items.is_empty() && !self.query().is_empty() && !self.empty_text.is_empty();
+        let mut height = 2 * pad;
+        if self.prompt.is_some() {
+            height += line + p(8.0);
+        }
+        if self.search.is_some() {
+            height += p(34.0);
+            if !visible.is_empty() || show_empty {
+                height += p(6.0);
+            }
+        }
+        for row in &visible {
+            height += match row {
+                PickerRow::Header(_) => header_h,
+                PickerRow::Item(_) => row_h,
+            };
+        }
+        if show_empty {
+            height += row_h;
+        }
+        let (x, y) = match placement {
+            PickerPlacement::Top => (
+                area.x + area.width.saturating_sub(width) / 2,
+                area.y + p(10.0),
+            ),
+            PickerPlacement::Below(anchor) => {
+                let right = area.x + area.width;
+                let x = anchor
+                    .x
+                    .min(right.saturating_sub(width + p(4.0)))
+                    .max(area.x);
+                (x, anchor.y + anchor.height + p(2.0))
+            }
+        };
+        let height = height.min((area.y + area.height).saturating_sub(y));
+        let rect = Rect::new(x, y, width, height);
+
+        let left = x + pad;
+        let mut top = y + pad;
+        let prompt = self.prompt.as_ref().map(|_| {
+            let r = Rect::new(left + p(2.0), top, inner, line);
+            top += line + p(8.0);
+            r
+        });
+        let search = self.search.as_ref().map(|_| {
+            let r = Rect::new(left, top, inner, p(34.0));
+            top += p(34.0) + p(6.0);
+            r
+        });
+        let list_top = top;
+        let mut rows = Vec::with_capacity(visible.len());
+        for row in visible {
+            let h = match row {
+                PickerRow::Header(_) => header_h,
+                PickerRow::Item(_) => row_h,
+            };
+            rows.push((row, Rect::new(left, top, inner, h)));
+            top += h;
+        }
+        let empty = show_empty.then(|| Rect::new(left, top, inner, row_h));
+        let total = self.rows().len();
+        let scrollbar = (total > self.max_rows && !rows.is_empty()).then(|| {
+            let track = top - list_top;
+            let thumb = (u64::from(track) * self.max_rows as u64 / total as u64) as u32;
+            let offset = (u64::from(track) * self.scroll() as u64 / total as u64) as u32;
+            Rect::new(
+                x + width - pad / 2 - p(3.0),
+                list_top + offset,
+                p(3.0),
+                thumb.max(p(12.0)),
+            )
+        });
+        PickerLayout {
+            rect,
+            prompt,
+            search,
+            rows,
+            empty,
+            scrollbar,
+        }
+    }
+
+    /// Draws the picker.
+    pub fn draw(
+        &self,
+        painter: &mut UiPainter,
+        frame: &mut Frame,
+        layout: &PickerLayout,
+        c: &WidgetColours,
+    ) {
+        let scale = painter.scale();
+        let p = |lp: f64| px(lp, scale);
+        let clip = layout
+            .rect
+            .intersect(Rect::new(0, 0, frame.width(), frame.height()));
+        let radius = p(10.0);
+        paint::round_rect(frame, layout.rect, radius, Corners::All, c.dialog, clip);
+        paint::round_rect_outline(
+            frame,
+            layout.rect,
+            radius,
+            line(scale),
+            c.dialog_border,
+            clip,
+        );
+        if let (Some(rect), Some(prompt)) = (layout.prompt, &self.prompt) {
+            painter.text_in(frame, rect, prompt, TextStyle::plain(c.dialog_dim), clip);
+        }
+        if let (Some(rect), Some(field)) = (layout.search, &self.search) {
+            text_field(painter, frame, rect, field, true, c, clip);
+        }
+        let dots = self.items.iter().any(|i| i.alert);
+        for (row, rect) in &layout.rows {
+            match row {
+                PickerRow::Header(group) => {
+                    let r = Rect::new(
+                        rect.x + p(10.0),
+                        rect.y + p(4.0),
+                        rect.width.saturating_sub(p(20.0)),
+                        rect.height - p(4.0),
+                    );
+                    painter.text_in(frame, r, group, TextStyle::bold(c.dialog_dim), clip);
+                }
+                PickerRow::Item(i) => {
+                    self.draw_item(painter, frame, *i, *rect, dots, c, clip);
+                }
+            }
+        }
+        if let Some(rect) = layout.empty {
+            let r = Rect::new(
+                rect.x + p(10.0),
+                rect.y,
+                rect.width.saturating_sub(p(20.0)),
+                rect.height,
+            );
+            painter.text_in(
+                frame,
+                r,
+                &self.empty_text,
+                TextStyle::plain(c.dialog_dim),
+                clip,
+            );
+        }
+        if let Some(bar) = layout.scrollbar {
+            paint::round_rect(
+                frame,
+                bar,
+                bar.width / 2,
+                Corners::All,
+                c.dialog_border,
+                clip,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_item(
+        &self,
+        painter: &mut UiPainter,
+        frame: &mut Frame,
+        index: usize,
+        rect: Rect,
+        dots: bool,
+        c: &WidgetColours,
+        clip: Rect,
+    ) {
+        let scale = painter.scale();
+        let p = |lp: f64| px(lp, scale);
+        let item = &self.items[index];
+        let selected = self.selected == Some(index);
+        if selected {
+            paint::round_rect(frame, rect, p(5.0), Corners::All, c.selection, clip);
+            // A bar on the left, so the selection shows even in Themes whose
+            // selection colour is close to the dialog's.
+            let bar = Rect::new(
+                rect.x,
+                rect.y + p(6.0),
+                p(3.0),
+                rect.height.saturating_sub(p(12.0)),
+            );
+            paint::round_rect(
+                frame,
+                bar,
+                bar.width / 2,
+                Corners::All,
+                c.selection_text,
+                clip,
+            );
+        } else if self.hovered == Some(index) {
+            paint::round_rect(frame, rect, p(5.0), Corners::All, c.hover, clip);
+        }
+        let (text, dim) = if selected {
+            (c.selection_text, c.selection_dim)
+        } else {
+            (c.dialog_text, c.dialog_dim)
+        };
+        let mut x = rect.x + p(10.0);
+        if dots {
+            if item.alert {
+                let (_, cy) = centre(rect);
+                alert_dot(painter, frame, x as f32 + 3.5 * scale as f32, cy, c, clip);
+            }
+            x += p(14.0);
+        }
+        let right = rect.x + rect.width - p(10.0);
+        let mut title_end = right;
+        if let Some(detail) = &item.detail {
+            let w = painter.text_width(detail, false).min(rect.width / 2);
+            let r = Rect::new(right - w, rect.y, w, rect.height);
+            painter.text_in(frame, r, detail, TextStyle::plain(dim), clip);
+            title_end = r.x.saturating_sub(p(16.0));
+        }
+        let style = TextStyle {
+            color: if item.disabled { dim } else { text },
+            bold: false,
+            marked: &item.marked,
+        };
+        let r = Rect::new(x, rect.y, title_end.saturating_sub(x), rect.height);
+        painter.text_in(frame, r, &item.title, style, clip);
     }
 }

@@ -6,9 +6,14 @@
 //! share the width equally; text never decides a size), so hit-testing
 //! needs no fonts.
 
-use crate::frame::Rect;
+use neno_vt::Rgb;
 
-use super::metrics::px;
+use crate::frame::{Frame, Rect};
+
+use super::colours::WidgetColours;
+use super::metrics::{line, px};
+use super::paint::{self, Corners, TextStyle, UiPainter};
+use super::parts::{Direction, alert_dot, centre, chevron, cross, plus};
 
 /// The bar's height in logical pixels.
 pub(crate) const BAR_HEIGHT: f64 = 38.0;
@@ -23,7 +28,7 @@ const RIGHT_PAD: f64 = 4.0;
 const NEW_TAB: f64 = 30.0;
 const NEW_TAB_MENU: f64 = 22.0;
 const SCROLL_BUTTON: f64 = 22.0;
-const DRAG_MIN: f64 = 80.0;
+const DRAG_MIN: f64 = 120.0;
 const WINDOW_BUTTON: f64 = 40.0;
 /// The close box inside a Tab, and its distance from the Tab's right end.
 const TAB_CLOSE: f64 = 18.0;
@@ -467,4 +472,288 @@ impl TitleBarLayout {
             TitleBarHit::DragArea => Some(self.drag),
         }
     }
+}
+
+impl TitleBar {
+    /// Draws the bar across the top of `frame`, laid out by
+    /// [`TitleBar::layout`] for the frame's width and the painter's scale.
+    pub fn draw(
+        &self,
+        painter: &mut UiPainter,
+        frame: &mut Frame,
+        layout: &TitleBarLayout,
+        c: &WidgetColours,
+    ) {
+        let bar = Rect::new(0, 0, layout.width, layout.height);
+        let clip = bar.intersect(Rect::new(0, 0, frame.width(), frame.height()));
+        let scale = painter.scale();
+        let p = |lp: f64| px(lp, scale);
+        paint::fill(frame, bar, c.title_bar, clip);
+        let tab_top = layout.new_tab.y;
+        let band = Rect::new(0, tab_top, layout.drag.x, layout.height - tab_top);
+        paint::fill(frame, band, c.tab_strip, clip);
+
+        // The line under the bar, broken by the active Tab.
+        let t = line(painter.scale());
+        let under = Rect::new(0, layout.height - t, layout.width, t);
+        paint::fill(frame, under, c.tab_divider, clip);
+
+        let dim = !self.focused;
+        let text = |normal: Rgb| if dim { c.title_bar_dim } else { normal };
+        for (i, slot) in layout.tabs.iter().enumerate() {
+            let Some(tab) = self.tab(slot.id) else {
+                continue;
+            };
+            let active = self.active == Some(slot.id);
+            let hovered = matches!(self.hovered, Some(TitleBarHit::Tab(id) | TitleBarHit::TabClose(id)) if id == slot.id);
+            let radius = p(7.0);
+            if active {
+                paint::round_rect(frame, slot.rect, radius, Corners::Top, c.active_tab, clip);
+            } else if hovered {
+                let r = Rect::new(
+                    slot.rect.x,
+                    slot.rect.y,
+                    slot.rect.width,
+                    slot.rect.height - t,
+                );
+                paint::round_rect(frame, r, radius, Corners::Top, c.tab_hover, clip);
+            }
+            // A divider between two Tabs that are both plain.
+            let next = layout.tabs.get(i + 1);
+            let plain = |s: &TabSlot| {
+                self.active != Some(s.id)
+                    && !matches!(self.hovered, Some(TitleBarHit::Tab(id) | TitleBarHit::TabClose(id)) if id == s.id)
+            };
+            if let Some(next) = next
+                && plain(slot)
+                && plain(next)
+            {
+                let h = slot.rect.height / 2;
+                let y = slot.rect.y + (slot.rect.height - h) / 2;
+                paint::fill(
+                    frame,
+                    Rect::new(slot.rect.x + slot.rect.width - t, y, t, h),
+                    c.tab_divider,
+                    clip,
+                );
+            }
+
+            let fg = if active {
+                c.active_tab_text
+            } else {
+                text(c.tab_text)
+            };
+            let show_close = (active || hovered) && slot.rect.width >= p(TAB_MIN / 2.0);
+            let mut x = slot.rect.x + p(10.0);
+            let (_, cy) = centre(slot.rect);
+            if tab.alert {
+                alert_dot(
+                    painter,
+                    frame,
+                    x as f32 + 3.5 * painter.scale() as f32,
+                    cy,
+                    c,
+                    clip,
+                );
+                x += p(13.0);
+            }
+            let end = if show_close {
+                slot.close.x.saturating_sub(p(4.0))
+            } else {
+                slot.rect.x + slot.rect.width.saturating_sub(p(10.0))
+            };
+            let label_rect = Rect::new(x, slot.rect.y, end.saturating_sub(x), slot.rect.height);
+            let label = if tab.read_only {
+                format!("{READ_ONLY_ICON} {}", tab.title)
+            } else {
+                tab.title.clone()
+            };
+            painter.text_in(
+                frame,
+                label_rect,
+                &label,
+                TextStyle::plain(fg),
+                clip.intersect(slot.rect),
+            );
+            if show_close {
+                if self.hovered == Some(TitleBarHit::TabClose(slot.id)) {
+                    let (cx, cy) = centre(slot.close);
+                    let bg = if active {
+                        c.title_bar_hover
+                    } else {
+                        c.title_bar_pressed
+                    };
+                    paint::circle(frame, cx, cy, slot.close.width as f32 / 2.0, bg, clip);
+                }
+                cross(painter, frame, slot.close, 8.0, fg, clip);
+            }
+        }
+
+        let icon = text(c.title_bar_text);
+        let button_bg = |frame: &mut Frame, hit: TitleBarHit, rect: Rect, round: bool| {
+            let bg = if self.pressed == Some(hit) {
+                Some(c.title_bar_pressed)
+            } else if self.hovered == Some(hit) {
+                Some(c.title_bar_hover)
+            } else {
+                None
+            };
+            if let Some(bg) = bg {
+                if round {
+                    let (cx, cy) = centre(rect);
+                    paint::circle(frame, cx, cy, p(12.0) as f32, bg, clip);
+                } else {
+                    let inset = p(3.0);
+                    let r = Rect::new(
+                        rect.x + inset / 2,
+                        rect.y + inset,
+                        rect.width - inset,
+                        rect.height - 2 * inset,
+                    );
+                    paint::round_rect(frame, r, p(5.0), Corners::All, bg, clip);
+                }
+            }
+        };
+        if let Some(rect) = layout.scroll_left {
+            button_bg(frame, TitleBarHit::ScrollLeft, rect, false);
+            chevron(painter, frame, rect, 10.0, Direction::Left, icon, clip);
+            if layout.alert_left {
+                alert_dot(
+                    painter,
+                    frame,
+                    (rect.x + rect.width - p(5.0)) as f32,
+                    (rect.y + p(7.0)) as f32,
+                    c,
+                    clip,
+                );
+            }
+        }
+        if let Some(rect) = layout.scroll_right {
+            button_bg(frame, TitleBarHit::ScrollRight, rect, false);
+            chevron(painter, frame, rect, 10.0, Direction::Right, icon, clip);
+            if layout.alert_right {
+                alert_dot(
+                    painter,
+                    frame,
+                    (rect.x + rect.width - p(5.0)) as f32,
+                    (rect.y + p(7.0)) as f32,
+                    c,
+                    clip,
+                );
+            }
+        }
+        button_bg(frame, TitleBarHit::NewTab, layout.new_tab, false);
+        plus(painter, frame, layout.new_tab, 11.0, icon, clip);
+        button_bg(frame, TitleBarHit::NewTabMenu, layout.new_tab_menu, false);
+        chevron(
+            painter,
+            frame,
+            layout.new_tab_menu,
+            8.0,
+            Direction::Down,
+            icon,
+            clip,
+        );
+
+        // The Host and its Connection state in the drag area.
+        let pad = p(12.0);
+        let drag = layout.drag;
+        let room = Rect::new(
+            drag.x + pad,
+            tab_top,
+            drag.width.saturating_sub(2 * pad),
+            layout.height - tab_top,
+        );
+        if room.width > 0 {
+            let host_style = TextStyle::bold(text(c.title_bar_text));
+            let used = painter.text_in(frame, room, &self.host, host_style, clip);
+            if let Some(status) = &self.status {
+                let gap = p(8.0);
+                let rest = Rect::new(
+                    room.x + used + gap,
+                    room.y,
+                    room.width.saturating_sub(used + gap),
+                    room.height,
+                );
+                if rest.width > p(24.0) {
+                    painter.text_in(
+                        frame,
+                        rest,
+                        &format!("· {status}"),
+                        TextStyle::plain(c.title_bar_dim),
+                        clip,
+                    );
+                }
+            }
+        }
+
+        // Window buttons.
+        button_bg(frame, TitleBarHit::Minimize, layout.minimize, true);
+        let (cx, cy) = centre(layout.minimize);
+        let h = p(5.0) as f32;
+        let lt = painter.scale() as f32 * 1.25;
+        paint::line(
+            frame,
+            (cx - h, cy + h * 0.6),
+            (cx + h, cy + h * 0.6),
+            lt,
+            icon,
+            clip,
+        );
+
+        button_bg(frame, TitleBarHit::Maximize, layout.maximize, true);
+        let (cx, cy) = centre(layout.maximize);
+        let side = p(10.0);
+        let t = line(painter.scale());
+        if self.maximized {
+            let small = p(8.0);
+            let off = p(2.0);
+            let back = Rect::new((cx - h) as u32 + off, (cy - h) as u32, small, small);
+            let front = Rect::new((cx - h) as u32, (cy - h) as u32 + off, small, small);
+            outline(frame, back, t, icon, clip);
+            paint::fill(frame, front, c.title_bar, clip);
+            if self.hovered == Some(TitleBarHit::Maximize)
+                || self.pressed == Some(TitleBarHit::Maximize)
+            {
+                let bg = if self.pressed == Some(TitleBarHit::Maximize) {
+                    c.title_bar_pressed
+                } else {
+                    c.title_bar_hover
+                };
+                paint::fill(frame, front, bg, clip);
+            }
+            outline(frame, front, t, icon, clip);
+        } else {
+            let square = Rect::new(
+                (cx - side as f32 / 2.0) as u32,
+                (cy - side as f32 / 2.0) as u32,
+                side,
+                side,
+            );
+            outline(frame, square, t, icon, clip);
+        }
+
+        button_bg(frame, TitleBarHit::Close, layout.close, true);
+        cross(painter, frame, layout.close, 10.0, icon, clip);
+    }
+}
+
+/// The icon in front of a read-only Tab's label: Nerd Font `nf-fa-lock`.
+const READ_ONLY_ICON: char = '\u{f023}';
+
+fn outline(frame: &mut Frame, r: Rect, t: u32, color: Rgb, clip: Rect) {
+    paint::fill(frame, Rect::new(r.x, r.y, r.width, t), color, clip);
+    paint::fill(
+        frame,
+        Rect::new(r.x, r.y + r.height - t, r.width, t),
+        color,
+        clip,
+    );
+    paint::fill(frame, Rect::new(r.x, r.y, t, r.height), color, clip);
+    paint::fill(
+        frame,
+        Rect::new(r.x + r.width - t, r.y, t, r.height),
+        color,
+        clip,
+    );
 }

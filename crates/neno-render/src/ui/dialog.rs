@@ -7,7 +7,13 @@
 use neno_commands::{Modifiers, NamedKey};
 use zeroize::Zeroizing;
 
+use crate::frame::{Frame, Rect};
+
+use super::colours::WidgetColours;
 use super::input::KeyInput;
+use super::metrics::{line, px};
+use super::paint::{self, Corners, TextStyle, UiPainter};
+use super::parts::{ButtonLook, button, button_width, text_field};
 use super::text_field::{FieldOutcome, TextField};
 
 /// What a button does when Enter or Escape is pressed anywhere.
@@ -408,5 +414,277 @@ impl Dialog {
         } else {
             Some(DialogFocus::Field(0))
         };
+    }
+}
+
+/// What is at a point of a dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogHit {
+    /// A field, by index.
+    Field(usize),
+    /// A button, by index.
+    Button(usize),
+    /// Elsewhere on the dialog.
+    Inside,
+    /// Outside the dialog.
+    Outside,
+}
+
+/// Where a dialog's parts are, in physical pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialogLayout {
+    rect: Rect,
+    title: Rect,
+    body: Vec<(String, Rect)>,
+    detail: Option<(Rect, Vec<(String, Rect)>)>,
+    labels: Vec<Rect>,
+    fields: Vec<Rect>,
+    error: Option<Rect>,
+    buttons: Vec<Rect>,
+}
+
+impl DialogLayout {
+    /// The dialog's box.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// Field `index`'s box (where the IME's candidate window goes).
+    pub fn field(&self, index: usize) -> Option<Rect> {
+        self.fields.get(index).copied()
+    }
+
+    /// Button `index`'s box.
+    pub fn button(&self, index: usize) -> Option<Rect> {
+        self.buttons.get(index).copied()
+    }
+
+    /// What is at `(x, y)`.
+    pub fn hit(&self, x: f64, y: f64) -> DialogHit {
+        if !self.rect.contains(x, y) {
+            return DialogHit::Outside;
+        }
+        if let Some(i) = self.fields.iter().position(|r| r.contains(x, y)) {
+            return DialogHit::Field(i);
+        }
+        if let Some(i) = self.buttons.iter().position(|r| r.contains(x, y)) {
+            return DialogHit::Button(i);
+        }
+        DialogHit::Inside
+    }
+}
+
+impl Dialog {
+    /// Lays the dialog out centred in `area` (the window below the title
+    /// bar), a third of the way down. Body lines that don't fit are cut.
+    pub fn layout(&self, painter: &mut UiPainter, area: Rect) -> DialogLayout {
+        let scale = painter.scale();
+        let p = |lp: f64| px(lp, scale);
+        let line = painter.line_height();
+        let margin = p(16.0);
+        let width = p(460.0)
+            .min(area.width.saturating_sub(2 * margin))
+            .max(p(160.0));
+        let pad = p(20.0);
+        let inner = width.saturating_sub(2 * pad);
+        let gap = p(12.0);
+        let body_step = line + p(4.0);
+
+        let body_lines: Vec<String> = if self.body.is_empty() {
+            Vec::new()
+        } else {
+            painter.wrap(&self.body, inner)
+        };
+        let detail_pad = p(10.0);
+        let detail_lines: Vec<String> = match &self.detail {
+            Some(detail) => painter.wrap(detail, inner.saturating_sub(2 * detail_pad)),
+            None => Vec::new(),
+        };
+        let detail_step = line + p(2.0);
+        let field_h = p(32.0);
+        let button_h = p(32.0);
+        let error_h = line + p(12.0);
+
+        // Everything but the body, to see how many body lines fit.
+        let mut fixed = pad + line + gap + button_h + pad;
+        if !detail_lines.is_empty() {
+            fixed += 2 * detail_pad + detail_lines.len() as u32 * detail_step + gap;
+        }
+        fixed += self.fields.len() as u32 * (line + p(4.0) + field_h + gap);
+        if self.error.is_some() {
+            fixed += error_h + gap;
+        }
+        let room = area.height.saturating_sub(2 * margin);
+        let body_fit = (room.saturating_sub(fixed + gap) / body_step).max(1) as usize;
+        let mut body_lines = body_lines;
+        if body_lines.len() > body_fit {
+            body_lines.truncate(body_fit);
+            if let Some(last) = body_lines.last_mut() {
+                last.push('…');
+            }
+        }
+        let body_h = if body_lines.is_empty() {
+            0
+        } else {
+            body_lines.len() as u32 * body_step + gap
+        };
+        let height = fixed + body_h;
+        let x = area.x + area.width.saturating_sub(width) / 2;
+        let y = area.y
+            + (area.height.saturating_sub(height) / 3)
+                .max(margin.min(area.height.saturating_sub(height) / 2));
+        let rect = Rect::new(x, y, width, height);
+
+        let left = x + pad;
+        let mut top = y + pad;
+        let title = Rect::new(left, top, inner, line);
+        top += line + gap;
+        let mut body = Vec::new();
+        for text in body_lines {
+            body.push((text, Rect::new(left, top, inner, line)));
+            top += body_step;
+        }
+        if !body.is_empty() {
+            top += gap;
+        }
+        let detail = if detail_lines.is_empty() {
+            None
+        } else {
+            let h = 2 * detail_pad + detail_lines.len() as u32 * detail_step;
+            let block = Rect::new(left, top, inner, h);
+            let mut lines = Vec::new();
+            let mut ly = top + detail_pad;
+            for text in detail_lines {
+                lines.push((
+                    text,
+                    Rect::new(
+                        left + detail_pad,
+                        ly,
+                        inner.saturating_sub(2 * detail_pad),
+                        line,
+                    ),
+                ));
+                ly += detail_step;
+            }
+            top += h + gap;
+            Some((block, lines))
+        };
+        let mut labels = Vec::new();
+        let mut fields = Vec::new();
+        for _ in &self.fields {
+            labels.push(Rect::new(left, top, inner, line));
+            top += line + p(4.0);
+            fields.push(Rect::new(left, top, inner, field_h));
+            top += field_h + gap;
+        }
+        let error = self.error.as_ref().map(|_| {
+            let r = Rect::new(left, top, inner, error_h);
+            top += error_h + gap;
+            r
+        });
+        let mut buttons = Vec::with_capacity(self.buttons.len());
+        let mut bx = left + inner;
+        let widths: Vec<u32> = self
+            .buttons
+            .iter()
+            .map(|b| button_width(painter, &b.label))
+            .collect();
+        for w in widths.iter().rev() {
+            bx = bx.saturating_sub(*w);
+            buttons.push(Rect::new(bx, top, *w, button_h));
+            bx = bx.saturating_sub(p(8.0));
+        }
+        buttons.reverse();
+        DialogLayout {
+            rect,
+            title,
+            body,
+            detail,
+            labels,
+            fields,
+            error,
+            buttons,
+        }
+    }
+
+    /// Draws the dialog (not the dimming behind it).
+    pub fn draw(
+        &self,
+        painter: &mut UiPainter,
+        frame: &mut Frame,
+        layout: &DialogLayout,
+        c: &WidgetColours,
+    ) {
+        let clip = layout
+            .rect
+            .intersect(Rect::new(0, 0, frame.width(), frame.height()));
+        let radius = painter.px(10.0);
+        paint::round_rect(frame, layout.rect, radius, Corners::All, c.dialog, clip);
+        paint::round_rect_outline(
+            frame,
+            layout.rect,
+            radius,
+            line(painter.scale()),
+            c.dialog_border,
+            clip,
+        );
+        painter.text_in(
+            frame,
+            layout.title,
+            &self.title,
+            TextStyle::bold(c.dialog_text),
+            clip,
+        );
+        for (text, rect) in &layout.body {
+            painter.text_in(frame, *rect, text, TextStyle::plain(c.dialog_text), clip);
+        }
+        if let Some((block, lines)) = &layout.detail {
+            paint::round_rect(frame, *block, painter.px(6.0), Corners::All, c.field, clip);
+            for (text, rect) in lines {
+                painter.text_in(frame, *rect, text, TextStyle::plain(c.field_text), clip);
+            }
+        }
+        for (i, f) in self.fields.iter().enumerate() {
+            painter.text_in(
+                frame,
+                layout.labels[i],
+                &f.label,
+                TextStyle::plain(c.dialog_text),
+                clip,
+            );
+            let focused = self.focus == Some(DialogFocus::Field(i));
+            text_field(painter, frame, layout.fields[i], &f.field, focused, c, clip);
+        }
+        if let (Some(rect), Some(error)) = (layout.error, &self.error) {
+            paint::round_rect(frame, rect, painter.px(6.0), Corners::All, c.alert, clip);
+            let pad = painter.px(10.0);
+            let text = Rect::new(
+                rect.x + pad,
+                rect.y,
+                rect.width.saturating_sub(2 * pad),
+                rect.height,
+            );
+            painter.text_in(frame, text, error, TextStyle::plain(c.alert_text), clip);
+        }
+        for (i, b) in self.buttons.iter().enumerate() {
+            let look = ButtonLook {
+                emphasised: b.role == ButtonRole::Default,
+                enabled: b.enabled,
+                hovered: self.hovered == Some(i),
+                pressed: self.pressed == Some(i),
+                focused: self.focus == Some(DialogFocus::Button(i)),
+            };
+            button(painter, frame, layout.buttons[i], &b.label, look, c, clip);
+        }
+    }
+
+    /// The button under the pointer, drawn highlighted.
+    pub fn set_hovered(&mut self, button: Option<usize>) {
+        self.hovered = button;
+    }
+
+    /// The button held down, drawn pressed.
+    pub fn set_pressed(&mut self, button: Option<usize>) {
+        self.pressed = button;
     }
 }
