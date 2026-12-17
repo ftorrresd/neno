@@ -142,4 +142,129 @@ fn config_schema_prints_the_config_files_json_schema() {
         "https://json-schema.org/draft/2020-12/schema"
     );
     assert!(schema["properties"]["hosts"].is_object());
+    assert!(schema["properties"]["recipes"].is_object());
+    assert!(schema["$defs"]["RecipeTab"]["properties"]["commands"].is_object());
+}
+
+#[test]
+fn config_check_accepts_recipes_on_configured_hosts_and_ssh_config_aliases() {
+    let sandbox = Sandbox::new();
+    sandbox.write_home_file(".ssh/config", "Host dev\n    HostName dev.example.com\n");
+    let path = sandbox.write_config(
+        r#"[hosts.web]
+address = "web.example.com"
+
+[recipes.api]
+host = "dev"
+
+[[recipes.api.tabs]]
+name = "server"
+directory = "~/src/api"
+commands = ["source .venv/bin/activate", "make run"]
+focus = true
+
+[[recipes.api.tabs]]
+name = "logs"
+host = "web"
+commands = ["tail -F /var/log/api.log"]
+"#,
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!("{}: no problems found\n", path.display())
+    );
+}
+
+#[test]
+fn config_check_reports_every_problem_in_recipes_with_its_line_and_column() {
+    let sandbox = Sandbox::new();
+    sandbox.write_home_file(".ssh/config", "Host dev\nHost *.corp\n");
+    let path = sandbox.write_config(
+        r#"[hosts.web]
+
+[recipes.api]
+host = "build.corp"
+
+[[recipes.api.tabs]]
+name = "server"
+host = "dev"
+focus = true
+
+[[recipes.api.tabs]]
+name = "server"
+host = "db"
+focus = true
+
+[recipes."my recipe"]
+[[recipes."my recipe".tabs]]
+name = "two words"
+host = "web"
+
+[recipes.lonely]
+[[recipes.lonely.tabs]]
+name = "shell"
+"#,
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let path = path.display();
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{path}:4:8: error: recipes.api.host: there is no Host `build.corp`: add a `[hosts.\"build.corp\"]` table, or a `Host build.corp` alias to ~/.ssh/config\n\
+             {path}:12:8: error: recipes.api.tabs[1].name: tabs[0] has this name already: each Tab of a Recipe needs its own name\n\
+             {path}:13:8: error: recipes.api.tabs[1].host: there is no Host `db`: add a `[hosts.db]` table, or a `Host db` alias to ~/.ssh/config\n\
+             {path}:14:9: error: recipes.api.tabs[1].focus: tabs[0] is focused already: only one Tab of a Recipe can be\n\
+             {path}:16:10: error: recipes.\"my recipe\": a Recipe's name can use only ASCII letters, digits, `-` and `_`\n\
+             {path}:18:8: error: recipes.\"my recipe\".tabs[0].name: a Tab's name can use only ASCII letters, digits, `-` and `_`\n\
+             {path}:22:1: error: recipes.lonely.tabs[0]: the Tab `shell` has no `host`, and the Recipe has no `host` for its Tabs\n"
+        )
+    );
+}
+
+#[test]
+fn config_check_reports_a_recipe_defined_twice() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config(
+        "[hosts.dev]\n\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\n\n[recipes.api]\nhost = \"dev\"\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = stdout(&output);
+    assert!(
+        report.starts_with(&format!("{}:8:", path.display())),
+        "{report}"
+    );
+    assert!(report.contains("error: duplicate key `api`"), "{report}");
+}
+
+#[test]
+fn config_check_says_when_ssh_config_could_not_be_read() {
+    let sandbox = Sandbox::new();
+    sandbox.write_home_file(".ssh/config", "Host dev\n    Port twenty-two\n");
+    sandbox.write_config("[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\n");
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = stdout(&output);
+    assert!(
+        report.contains(":2:8: error: recipes.api.host: there is no Host `dev`"),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!(
+            "{} is not valid ssh_config",
+            sandbox.home.join(".ssh/config").display()
+        )),
+        "{report}"
+    );
 }

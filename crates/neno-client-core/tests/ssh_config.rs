@@ -608,6 +608,36 @@ fn an_invalid_file_is_an_error_that_names_it() {
 }
 
 #[test]
+fn aliases_are_the_concrete_names_of_host_lines_included_ones_too() {
+    let home = Home::with_config(
+        "Include ~/.ssh/config.d/*\n\
+         Host dev Web-1 *.corp build?? !prod\n    User bob\n\
+         Match host db exec \"true\"\n    User carol\n\
+         Host *\n    ServerAliveInterval 30\n\
+         Host dev mail\n    Port 2200\n",
+    );
+    home.write(
+        ".ssh/config.d/work",
+        "Host work-box\n    HostName 10.0.0.9\n",
+    );
+
+    let aliases = home.ssh_config().aliases().unwrap();
+
+    assert_eq!(aliases, ["work-box", "dev", "Web-1", "mail"]);
+}
+
+#[test]
+fn a_missing_file_has_no_aliases_and_an_invalid_one_is_an_error() {
+    let home = Home::with_config("");
+    std::fs::remove_file(home.path().join(".ssh/config")).unwrap();
+    assert!(home.ssh_config().aliases().unwrap().is_empty());
+
+    home.write(".ssh/config", "Host dev\n    Port twenty-two\n");
+    let error = home.ssh_config().aliases().unwrap_err();
+    assert!(matches!(error, SshConfigError::Parse { .. }), "{error:?}");
+}
+
+#[test]
 fn unknown_tokens_and_unset_variables_are_errors() {
     // `ssh` fails the same way ("unknown key %Z", "env var ... has no value").
     for config in [
