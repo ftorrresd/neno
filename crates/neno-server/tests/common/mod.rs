@@ -4,7 +4,9 @@
 #![allow(dead_code)]
 
 pub mod bash;
+pub mod ssh;
 pub mod tty;
+pub mod zsh;
 
 use std::ffi::OsString;
 use std::fs;
@@ -35,6 +37,7 @@ pub struct Sandbox {
     pub state_home: PathBuf,
     pub cache_home: PathBuf,
     sessions: Mutex<Vec<String>>,
+    shell: Mutex<OsString>,
     /// Variables added to [`Sandbox::env`]: the test-only boot ID and
     /// machine ID overrides.
     overrides: Mutex<Vec<(&'static str, OsString)>>,
@@ -56,6 +59,7 @@ impl Sandbox {
             cache_home: root.join("cache"),
             root,
             sessions: Mutex::new(Vec::new()),
+            shell: Mutex::new("/bin/bash".into()),
             overrides: Mutex::new(Vec::new()),
             boots: AtomicUsize::new(1),
         };
@@ -161,7 +165,7 @@ impl Sandbox {
             ("HOME", self.home.clone().into()),
             ("USER", user.clone().into()),
             ("LOGNAME", user.into()),
-            ("SHELL", "/bin/bash".into()),
+            ("SHELL", self.shell.lock().unwrap().clone()),
             ("PATH", "/usr/bin:/bin".into()),
             ("XDG_RUNTIME_DIR", self.runtime_dir.clone().into()),
             ("XDG_STATE_HOME", self.state_home.clone().into()),
@@ -169,6 +173,12 @@ impl Sandbox {
         ];
         env.extend(overrides);
         env
+    }
+
+    /// Makes `shell` the login shell (`$SHELL`) of later logins; bash
+    /// until then.
+    pub fn set_shell(&self, shell: &Path) {
+        *self.shell.lock().unwrap() = shell.into();
     }
 
     /// `neno-server` with the sandbox's environment and nothing else.
@@ -267,6 +277,45 @@ impl Sandbox {
     pub fn run(&self, args: &[&str]) -> std::process::Output {
         self.server().args(args).output().unwrap()
     }
+
+    /// What `session list` knows about the Session's prompt: the number of
+    /// prompts reported so far, and the exit status the last one reported.
+    pub fn prompt_report(&self, session: &str) -> Option<(u64, i64)> {
+        let listed = self.listed(session)?;
+        let prompt = &listed["prompt"];
+        Some((prompt["prompts"].as_u64()?, prompt["exit_status"].as_i64()?))
+    }
+
+    /// Waits until the Session has reported more than `after` prompts, and
+    /// returns the latest report and the Session's listed directory.
+    pub fn next_prompt(&self, session: &str, after: u64) -> ((u64, i64), String) {
+        wait_for("a prompt report", || {
+            let report = self
+                .prompt_report(session)
+                .filter(|&(prompts, _)| prompts > after)?;
+            let cwd = self.listed(session)?["cwd"].as_str()?.to_owned();
+            Some((report, cwd))
+        })
+    }
+
+    /// Types each command and waits for the prompt that follows it.
+    pub fn run_commands(&self, session: &str, attacher: &mut Attacher, commands: &[&str]) {
+        let (mut prompts, _) = self.next_prompt(session, 0).0;
+        for command in commands {
+            attacher.type_bytes(format!("{command}\n").as_bytes());
+            prompts = self.next_prompt(session, prompts).0.0;
+        }
+    }
+}
+
+/// A NUL-separated `/proc/<pid>/<file>`, as a list.
+pub fn proc_list(pid: u32, file: &str) -> Vec<String> {
+    let bytes = fs::read(format!("/proc/{pid}/{file}")).unwrap();
+    bytes
+        .split(|&b| b == 0)
+        .filter(|item| !item.is_empty())
+        .map(|item| String::from_utf8_lossy(item).into_owned())
+        .collect()
 }
 
 impl Drop for Sandbox {
