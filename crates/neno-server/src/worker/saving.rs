@@ -520,8 +520,8 @@ fn retire(dir: &Path, position: Position) -> io::Result<u64> {
     Ok(saved_bytes(dir, Some(&journal)))
 }
 
-/// Bytes of the Session's saved state: the files in its directory but the
-/// worker's log and `except`.
+/// Bytes of the Session's saved state: the files in its directory and its
+/// subdirectories but the worker's log and `except`.
 fn saved_bytes(dir: &Path, except: Option<&str>) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
@@ -532,8 +532,12 @@ fn saved_bytes(dir: &Path, except: Option<&str>) -> u64 {
             let name = entry.file_name();
             name != LOG_FILE && (except.is_none() || name.to_str() != except)
         })
-        .filter_map(|entry| entry.metadata().ok())
-        .map(|meta| meta.len())
+        .map(|entry| match entry.metadata() {
+            // The shell integration's files: the Session's history.
+            Ok(meta) if meta.is_dir() => saved_bytes(&entry.path(), None),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
         .sum()
 }
 

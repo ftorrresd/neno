@@ -327,8 +327,11 @@ fn dir_bytes(dir: &std::path::Path) -> u64 {
             entries
                 .filter_map(Result::ok)
                 .filter(|entry| entry.file_name() != "worker.log")
-                .filter_map(|entry| entry.metadata().ok())
-                .map(|meta| meta.len())
+                .map(|entry| match entry.metadata() {
+                    Ok(meta) if meta.is_dir() => dir_bytes(&entry.path()),
+                    Ok(meta) => meta.len(),
+                    Err(_) => 0,
+                })
                 .sum()
         })
         .unwrap_or(0)
