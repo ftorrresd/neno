@@ -540,10 +540,12 @@ impl TitleBar {
                 );
             }
 
-            let fg = if active {
-                c.active_tab_text
-            } else {
-                text(c.tab_text)
+            let fg = match (active, hovered, dim) {
+                (true, _, _) => c.active_tab_text,
+                (false, false, false) => c.tab_text,
+                (false, false, true) => c.tab_dim,
+                (false, true, false) => c.tab_hover_text,
+                (false, true, true) => c.tab_hover_dim,
             };
             let show_close = (active || hovered) && slot.rect.width >= p(TAB_MIN / 2.0);
             let mut x = slot.rect.x + p(10.0);
