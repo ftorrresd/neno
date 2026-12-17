@@ -1,0 +1,84 @@
+//! The config file as the app uses it: reloaded when it is saved, with a
+//! bad file leaving the last good configuration in effect.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use neno_client_core::config::{Config, ConfigWatcher, LiveConfig, Reload};
+
+use super::commands::Commands;
+use super::core::Wake;
+
+/// The configuration the app's windows use, and what is wrong with the
+/// config file, if anything. [`AppConfig::watch`] the file, then call
+/// [`AppConfig::reload_if_changed`] whenever the event loop wakes, and
+/// hand the result to every window
+/// ([`Connection::configure`](super::Connection::configure)).
+pub struct AppConfig {
+    live: LiveConfig,
+    commands: Commands,
+    /// Set by the watcher when the file may have changed.
+    changed: Arc<AtomicBool>,
+    watcher: Option<ConfigWatcher>,
+}
+
+impl AppConfig {
+    /// The configuration `live` holds: the file's, or the defaults if it
+    /// can't be used.
+    pub fn new(live: LiveConfig) -> AppConfig {
+        AppConfig {
+            commands: Commands::from_config(live.config()),
+            live,
+            changed: Arc::new(AtomicBool::new(false)),
+            watcher: None,
+        }
+    }
+
+    /// Watches the config file: after it may have changed, `wake` is called
+    /// (on the watcher's thread) and the next
+    /// [`AppConfig::reload_if_changed`] reads it again.
+    pub fn watch(&mut self, wake: Wake) -> io::Result<()> {
+        let changed = self.changed.clone();
+        let watcher = ConfigWatcher::start(self.live.path(), move || {
+            changed.store(true, Ordering::Release);
+            wake();
+        })?;
+        self.watcher = Some(watcher);
+        Ok(())
+    }
+
+    /// Reads the file again if the watcher said it may have changed:
+    /// `None` if it didn't. Cheap enough to call on every wake.
+    pub fn reload_if_changed(&mut self) -> Option<Reload> {
+        if !self.changed.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let reload = self.live.reload();
+        if reload == Reload::Applied {
+            self.commands = Commands::from_config(self.live.config());
+        }
+        Some(reload)
+    }
+
+    /// The configuration in effect.
+    pub fn config(&self) -> &Arc<Config> {
+        self.live.config()
+    }
+
+    /// The config file as last read: its path, warnings and problem.
+    pub fn live(&self) -> &LiveConfig {
+        &self.live
+    }
+
+    /// The commands and the keys bound to them.
+    pub fn commands(&self) -> &Commands {
+        &self.commands
+    }
+
+    /// Why the config file as saved isn't in effect, for the windows to
+    /// show: its path, the first error's line and message.
+    pub fn problem(&self) -> Option<String> {
+        self.live.problem().map(ToString::to_string)
+    }
+}

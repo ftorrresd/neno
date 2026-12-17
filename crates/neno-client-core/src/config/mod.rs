@@ -18,16 +18,18 @@
 //! 1. Add a field to `ConfigFile` in `file.rs`, with `#[serde(default)]`.
 //!    Its doc comment is its description in the JSON Schema, for users and
 //!    coding agents. A type from another crate needs a JSON Schema:
-//!    `#[schemars(schema_with = "…")]` (for `[keys]`, list the command IDs
-//!    and aliases of `Registry::builtin()` as properties).
+//!    `#[schemars(schema_with = "…")]` (`[keys]` lists the command IDs
+//!    and aliases of `Registry::builtin()` that way, in `keys.rs`).
 //! 2. Add its checked form to [`Config`], built in [`Config::parse`].
 //! 3. Check it there: report through `Problems::error` or `Problems::add`
-//!    with the key's path (`["keys", "palette.open"]`), which finds the
+//!    with the key's path (`["hosts", "web", "port"]`), which finds the
 //!    line. Errors make the whole file invalid; warnings
 //!    ([`Severity::Warning`]) don't. Checks that need more than the text
 //!    (the ssh_config aliases Recipes can name, the themes folder) get it
 //!    from [`CheckContext`], which `neno config check`, [`LiveConfig`] and
-//!    [`ConfigEdit`] fill alike: add a field there.
+//!    [`ConfigEdit`] fill alike: add a field there. (`[keys]` needs only
+//!    [`Config::commands`]: the built-in commands and the file's own
+//!    Recipes.)
 //! 4. Add valid and invalid samples to the schema-agreement test
 //!    (`tests/config_schema.rs`).
 //! 5. Teach it to coding agents: a section in the configuration skill
@@ -39,7 +41,9 @@ mod context;
 mod diagnostic;
 mod edit;
 mod file;
+mod font;
 mod host;
+mod keys;
 mod live;
 mod parse;
 mod recipe;
@@ -49,9 +53,12 @@ mod watch;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use neno_commands::{KeyBindings, KeysTable, Registry};
+
 pub use context::CheckContext;
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use edit::{ConfigEdit, EditError, EditValue};
+pub use font::Font;
 pub use host::Host;
 pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use recipe::{Recipe, RecipeTab};
@@ -69,6 +76,11 @@ pub struct Config {
     pub hosts: Vec<Host>,
     /// The Recipes, in file order.
     pub recipes: Vec<Recipe>,
+    /// The `[keys]` table as written: which commands get keys other than
+    /// their defaults. [`Config::key_bindings`] is the keys in effect.
+    pub keys: KeysTable,
+    /// The terminal font.
+    pub font: Font,
 }
 
 /// A config file that can be used.
@@ -108,10 +120,15 @@ impl Config {
         // Recipes can name a Host whose entry has errors: those are
         // reported once, at the Host.
         let host_names: Vec<String> = file.hosts.keys().cloned().collect();
-        let config = Config {
+        let mut config = Config {
             hosts: host::hosts(file.hosts, &source, &mut problems),
             recipes: recipe::recipes(file.recipes, &host_names, context, &source, &mut problems),
+            keys: KeysTable::default(),
+            font: font::font(file.font, context, &mut problems),
         };
+        // `[keys]` can name the commands of the file's own Recipes.
+        keys::check(&file.keys, &config.commands(), &source, &mut problems);
+        config.keys = file.keys;
         let failed = problems.error_count() > 0;
         let diagnostics = problems.into_sorted();
         if failed {
@@ -132,6 +149,21 @@ impl Config {
     /// The Recipe named `name`.
     pub fn recipe(&self, name: &str) -> Option<&Recipe> {
         self.recipes.iter().find(|recipe| recipe.name == name)
+    }
+
+    /// Every command this configuration has (ADR 0016): the built-in
+    /// commands, then `recipe.open.<name>` for each Recipe.
+    pub fn commands(&self) -> Registry {
+        keys::registry(&self.recipes)
+    }
+
+    /// The keys in effect: each command's default keys, replaced by the
+    /// `[keys]` table's for the commands it lists.
+    pub fn key_bindings(&self) -> KeyBindings {
+        let mut bindings = KeyBindings::default();
+        // The table was checked when the file was read: it applies.
+        bindings.apply(&self.commands(), &self.keys);
+        bindings
     }
 }
 

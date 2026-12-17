@@ -97,3 +97,26 @@ pub fn typing(text: &str) -> Vec<KeyEvent> {
         })
         .collect()
 }
+
+/// Ctrl+Shift and a letter, as the platform layer reports it: winit's
+/// text leaves Ctrl out, so the key types the capital letter, with Shift
+/// used up.
+pub fn ctrl_shift(letter: char) -> KeyEvent {
+    let mut event = press(
+        LETTERS[usize::from(letter as u8 - b'a')],
+        &letter.to_ascii_uppercase().to_string(),
+        Some(letter),
+    );
+    event.mods = Mods::CTRL | Mods::SHIFT;
+    event.consumed_mods = Mods::SHIFT;
+    event
+}
+
+/// The release of a key pressed with `press`.
+pub fn release(press: &KeyEvent) -> KeyEvent {
+    KeyEvent {
+        action: KeyAction::Release,
+        text: String::new(),
+        ..press.clone()
+    }
+}

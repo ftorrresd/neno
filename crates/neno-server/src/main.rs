@@ -4,10 +4,12 @@ mod attach;
 mod bridge;
 mod connect;
 mod create;
+mod doctor;
 mod export;
 mod identity;
 mod in_session;
 mod layout;
+mod moving;
 mod query_filter;
 mod recipe;
 mod record;
@@ -53,6 +55,15 @@ enum Command {
         #[arg(long)]
         sha256: bool,
     },
+    /// Check this machine for what keeps neno from working: a noexec or
+    /// full home, a missing XDG_RUNTIME_DIR, host policies that end your
+    /// processes at logout, and Sessions that didn't survive one. Exits
+    /// with status 1 if anything is an error.
+    Doctor {
+        /// Print the findings as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create, list, name, attach and terminate Sessions.
     Session {
         #[command(subcommand)]
@@ -92,6 +103,9 @@ enum Command {
         /// of strings.
         #[arg(long, conflicts_with = "recover")]
         commands_on_stdin: bool,
+        /// The Recovery Moves the Session onto this Release.
+        #[arg(long, requires = "recover")]
+        moved: bool,
     },
     /// Serve a Client on stdin and stdout: list, create and attach this
     /// machine's Sessions. Clients start it over SSH.
@@ -230,6 +244,7 @@ fn default_snapshot_interval_ms() -> u64 {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Version { sha256 } => version(sha256),
+        Command::Doctor { json } => doctor::run(json),
         Command::Session { command } => match command {
             SessionCommand::Create {
                 cols,
@@ -277,6 +292,7 @@ fn main() -> ExitCode {
             recipe,
             tab,
             commands_on_stdin,
+            moved,
         } => worker::run(WorkerArgs {
             session,
             cols,
@@ -291,6 +307,7 @@ fn main() -> ExitCode {
             directory,
             recipe: recipe.zip(tab),
             commands_on_stdin,
+            moved,
         }),
         Command::Bridge {
             stdio: _,

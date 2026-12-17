@@ -34,6 +34,7 @@ use neno_proto::{
 };
 
 use crate::connect::{ConnectError, connect};
+use crate::identity;
 use crate::layout::Layout;
 use crate::record::{RecipeRecord, SessionId, SessionRecord};
 use crate::recover;
@@ -64,6 +65,35 @@ impl State {
     }
 }
 
+/// What Interrupted a Session: how its worker stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interruption {
+    /// The Host rebooted (or shut down) since the worker started.
+    Reboot,
+    /// SIGTERM stopped the worker while the Host kept running, at `at`
+    /// (seconds since the Unix epoch): someone, or a policy that ends
+    /// processes at logout, stopped it.
+    Stopped {
+        /// When.
+        at: u64,
+    },
+    /// The worker died without a word while the Host kept running:
+    /// SIGKILL, running out of memory, or a crash.
+    Killed,
+}
+
+impl Interruption {
+    /// What a record whose worker isn't running says about why.
+    pub fn of(record: &SessionRecord) -> Interruption {
+        let rebooted = identity::boot_id().map_or(true, |boot| boot != record.worker.boot_id);
+        match &record.stopped {
+            _ if rebooted => Interruption::Reboot,
+            Some(stopped) => Interruption::Stopped { at: stopped.at },
+            None => Interruption::Killed,
+        }
+    }
+}
+
 /// One Session in a listing.
 #[derive(Clone, Debug)]
 pub struct SessionSummary {
@@ -85,6 +115,8 @@ pub struct SessionSummary {
     /// What its shell's integration last reported at a prompt; `None` if
     /// it hasn't, or the worker is not running.
     pub prompt: Option<PromptState>,
+    /// Why it is Interrupted; `None` while it runs.
+    pub interruption: Option<Interruption>,
     /// The Recipe and Tab that created it, if one did.
     pub recipe: Option<RecipeRecord>,
     /// The Alerts its worker remembers (raised while nothing was attached).
@@ -138,6 +170,7 @@ pub fn summary(layout: &Layout, session: &SessionId) -> io::Result<Option<Sessio
 /// A Session as its record shows it, completed by its worker if it runs.
 /// `None` if it Ended while we looked.
 fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Option<SessionSummary> {
+    let interruption = Interruption::of(&record);
     let mut summary = SessionSummary {
         session_id: session,
         name: record.name,
@@ -147,6 +180,7 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
         attachers: None,
         created_at: record.created_at,
         prompt: None,
+        interruption: Some(interruption),
         recipe: record.recipe,
         alerts: Vec::new(),
     };
@@ -154,6 +188,7 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
         return Some(summary);
     }
     summary.state = State::Running;
+    summary.interruption = None;
     let described = WorkerClient::open(layout, &summary.session_id).and_then(|mut worker| {
         worker.request(Body::DescribeSession(DescribeSession {}), REPLY_TIMEOUT)
     });
@@ -170,6 +205,7 @@ fn summarise(layout: &Layout, session: SessionId, record: SessionRecord) -> Opti
         Err(RequestError::Connect(ConnectError::NoSuchSession(_))) => return None,
         Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
             summary.state = State::Interrupted;
+            summary.interruption = Some(interruption);
         }
         Ok(_) => eprintln!(
             "neno-server: Session {} gave an unexpected reply",

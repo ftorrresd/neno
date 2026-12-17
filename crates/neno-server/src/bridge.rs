@@ -12,11 +12,12 @@
 //! bridge" in `neno_proto`'s messages):
 //!
 //! - **Control channel:** `ListSessions`, `CreateSession`, `GetStorage`,
-//!   `RenameSession`/`Terminate` naming a Session, and `RemoveUnusedReleases`
-//!   ([`crate::releases`]). Each request runs on a thread of its own and is
-//!   answered by its request ID, so a slow Terminate doesn't hold up a
-//!   listing. `Ping` (the Client's heartbeat) is answered with `Pong` at
-//!   once, before any of them too.
+//!   `RenameSession`/`Terminate` naming a Session, `RemoveUnusedReleases`
+//!   ([`crate::releases`]), `MoveSession` ([`crate::moving`]) and
+//!   `Diagnose` ([`crate::doctor`]). Each request runs on a thread of its
+//!   own and is answered by its request ID, so a slow Terminate doesn't
+//!   hold up a listing. `Ping` (the Client's heartbeat) is answered with
+//!   `Pong` at once, before any of them too.
 //! - **Terminal channel:** `Attach`. The bridge connects to the Session's
 //!   worker, Recovering the Session first if it is Interrupted
 //!   ([`crate::recover`]), passes the Client's own `Hello` and `Attach` on,
@@ -25,7 +26,9 @@
 //!   fields this Release may not know. A running Session of another Release
 //!   is refused with `OtherRelease`: each Session is served by the bridge of
 //!   its own Release (ADR 0009). An Interrupted one is Recovered onto this
-//!   Release.
+//!   Release: Clients attach Interrupted Sessions through the newest
+//!   Release's bridge. If another bridge Recovered it first, onto another
+//!   Release, it is refused like any running Session of another Release.
 //!
 //! The total storage quota is checked when a Client asks (`GetStorage`,
 //! which the Client sends when it connects) and before every new Session:
@@ -43,17 +46,19 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use neno_proto::{
-    Attach, Body, Envelope, ErrorCode, Hello, LENGTH_PREFIX_LEN, PROTOCOL_REVISION, Pong,
-    ProtocolError, RecipeLink, ReleasesRemoved, SessionCreated, SessionEnded, SessionList,
-    SessionState, Storage, decode_payload, frame_len,
+    Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
+    PROTOCOL_REVISION, Pong, ProtocolError, RecipeLink, ReleasesRemoved, SessionCreated,
+    SessionEnded, SessionList, SessionMoved, SessionState, Storage, decode_payload, frame_len,
 };
 
 use crate::connect::{ConnectError, connect};
 use crate::create::{self, CreateOptions};
+use crate::doctor::{self, Severity};
 use crate::layout::Layout;
+use crate::moving::{MoveError, move_session};
 use crate::record::{SessionId, SessionRecord, session_name};
 use crate::release::ReleaseIdentity;
-use crate::sessions::{self, RequestError, SessionSummary, State};
+use crate::sessions::{self, Interruption, RequestError, SessionSummary, State};
 use crate::{recipe, recover, releases, storage, worker};
 
 /// How long a worker may take to answer the bridge's `Hello`.
@@ -184,7 +189,9 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
                 | Body::GetStorage(_)
                 | Body::RenameSession(_)
                 | Body::Terminate(_)
-                | Body::RemoveUnusedReleases(_)),
+                | Body::RemoveUnusedReleases(_)
+                | Body::MoveSession(_)
+                | Body::Diagnose(_)),
             ) => {
                 control = true;
                 running.retain(|handle| !handle.is_finished());
@@ -320,6 +327,24 @@ fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, Protocol
         Body::RemoveUnusedReleases(_) => releases::remove_unused(layout)
             .map(|release_ids| Body::ReleasesRemoved(ReleasesRemoved { release_ids }))
             .map_err(|error| internal(request_id, &format!("cannot remove Releases: {error}"))),
+        Body::MoveSession(request) => {
+            let session = session_id(request_id, &request.session_id)?;
+            move_session(layout, &session).map_err(|error| {
+                let code = match &error {
+                    MoveError::NoSuchSession(_) => ErrorCode::NoSuchSession,
+                    MoveError::NotOlder { .. } => ErrorCode::InvalidArgument,
+                    MoveError::Io { .. } => ErrorCode::Internal,
+                };
+                ProtocolError::new(code, request_id, error.to_string())
+            })?;
+            let summary = sessions::summary(layout, &session)
+                .map_err(|e| internal(request_id, &e))?
+                .ok_or_else(|| internal(request_id, &"the Moved Session ended at once"))?;
+            Ok(Body::SessionMoved(SessionMoved {
+                session: Some(summary_message(&summary)),
+            }))
+        }
+        Body::Diagnose(_) => Ok(Body::Diagnosis(diagnosis())),
         _ => Err(unexpected(request_id, "not a control request")),
     }
 }
@@ -422,6 +447,35 @@ fn summary_message(summary: &SessionSummary) -> neno_proto::SessionSummary {
             tab: recipe.tab.clone(),
         }),
         alerts: summary.alerts.clone(),
+        interruption: match summary.interruption {
+            None => neno_proto::Interruption::Unspecified,
+            Some(Interruption::Reboot) => neno_proto::Interruption::Reboot,
+            Some(Interruption::Stopped { .. }) => neno_proto::Interruption::Stopped,
+            Some(Interruption::Killed) => neno_proto::Interruption::Killed,
+        } as i32,
+        stopped_at: match summary.interruption {
+            Some(Interruption::Stopped { at }) => Some(at),
+            _ => None,
+        },
+    }
+}
+
+/// What `neno-server doctor` finds here, for `Diagnose`.
+fn diagnosis() -> Diagnosis {
+    Diagnosis {
+        findings: doctor::diagnose()
+            .into_iter()
+            .map(|finding| neno_proto::Finding {
+                check: finding.check.to_owned(),
+                severity: match finding.severity {
+                    Severity::Ok => FindingSeverity::Ok,
+                    Severity::Warning => FindingSeverity::Warning,
+                    Severity::Error => FindingSeverity::Error,
+                } as i32,
+                summary: finding.summary,
+                explanation: finding.explanation,
+            })
+            .collect(),
     }
 }
 
@@ -454,8 +508,11 @@ fn open_session(
                     format!("cannot Recover Session {session}: {error}"),
                 )
             })?;
-            connect(layout, &session)
-                .map_err(|error| refused(request_id, &session, RequestError::Connect(error)))?
+            let stream = connect(layout, &session)
+                .map_err(|error| refused(request_id, &session, RequestError::Connect(error)))?;
+            // Another bridge may have Recovered it first, onto its Release.
+            check_release(layout, &session, request_id)?;
+            stream
         }
         Err(error) => return Err(refused(request_id, &session, RequestError::Connect(error))),
     };

@@ -87,7 +87,7 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
         }
     };
     let session_dir = layout.session_dir(&session);
-    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options, false);
+    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options, None);
     if result.is_err() {
         let _ = fs::remove_dir_all(&session_dir);
     }
@@ -99,12 +99,14 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
 /// [`crate::recover`] calls this, under the Session's lock, with the
 /// Session's record. `size` is the attacher's; without one the Session keeps
 /// the size its screen was saved at. The Session keeps the limits it was
-/// created with (the defaults if its record predates them).
+/// created with (the defaults if its record predates them). `moved`: the
+/// Session is being Moved onto this Release ([`crate::moving`]).
 pub fn recover_worker(
     layout: &Layout,
     session: &SessionId,
     record: &SessionRecord,
     size: Option<(u16, u16)>,
+    moved: bool,
 ) -> io::Result<()> {
     // 0 × 0: the saved size.
     let (cols, rows) = size.unwrap_or((0, 0));
@@ -129,15 +131,22 @@ pub fn recover_worker(
         recipe: None,
     };
     let log = layout.session_dir(session).join(LOG_FILE);
-    start_worker(session, &log, &options, true)
+    start_worker(session, &log, &options, Some(Recovering { moved }))
+}
+
+/// How a worker Recovers a Session.
+struct Recovering {
+    /// It Moves the Session onto this Release.
+    moved: bool,
 }
 
 fn start_worker(
     session: &SessionId,
     log: &std::path::Path,
     options: &CreateOptions,
-    recover: bool,
+    recovering: Option<Recovering>,
 ) -> io::Result<()> {
+    let recover = recovering.is_some();
     let log = OpenOptions::new()
         .create_new(!recover)
         .create(recover)
@@ -156,8 +165,11 @@ fn start_worker(
             "--snapshot-interval-ms",
             &options.saving.snapshot_interval.as_millis().to_string(),
         ]);
-    if recover {
+    if let Some(Recovering { moved }) = recovering {
         command.arg("--recover");
+        if moved {
+            command.arg("--moved");
+        }
     }
     if let Some(name) = &options.name {
         // One argument, so a name starting with `-` isn't taken for an option.

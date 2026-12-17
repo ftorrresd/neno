@@ -1,11 +1,11 @@
 ---
 name: neno-config
-description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for a Recipe that opens a set of Tabs and runs commands in them, or when neno reports a problem in its config file.
+description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes, key bindings and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for another terminal font or font size, asks for a Recipe that opens a set of Tabs and runs commands in them, asks to change which keys run neno's commands (such as "open the palette with Ctrl+P"), or when neno reports a problem in its config file.
 ---
 
 # Editing neno's configuration
 
-neno keeps its Hosts, Recipes and settings in one hand-editable TOML file, the config file, and reloads it whenever it is saved. neno has no settings screen: editing this file is how its configuration changes.
+neno keeps its Hosts, Recipes, key bindings and settings in one hand-editable TOML file, the config file, and reloads it whenever it is saved. neno has no settings screen: editing this file is how its configuration changes.
 
 The file belongs to the neno Client, the desktop app, so this skill is for an agent on the user's desktop computer. An agent inside a remote Session (a shell that neno shows from a Host) can't change the Client's configuration: the file and the `neno` command are on the desktop, not on the Host.
 
@@ -53,3 +53,55 @@ address = "10.0.0.7"
 ## Recipes
 
 A Recipe is a named set of Tabs that neno opens in one step, typing commands into each new Session. Before writing or changing one, read [recipes.md](recipes.md): it says how the commands run and how to write them.
+
+## Font
+
+The terminal font is the `[font]` table: `family` and `size`. Without it, neno draws with JetBrainsMono Nerd Font Mono, which is built into neno, at 12 points.
+
+```toml config.toml
+[font]
+size = 13.5
+```
+
+- `size` is in points, from 4 to 144, whole or decimal. neno scales it for HiDPI displays by itself, so don't raise it for a HiDPI screen.
+- For `family`, run `neno config fonts`: it lists the font families neno finds on this computer, including the user's own fonts in `~/.local/share/fonts`. Copy a name from that list (case doesn't matter), and prefer a monospaced family.
+- Fancy prompts (Starship, Powerlevel10k, Oh My Posh) need Nerd Font icons: the built-in font has them, and so does any family whose name contains "Nerd Font". Characters a family lacks come from other installed fonts.
+- `neno config check` warns about a family that isn't installed; neno then uses its built-in font at the configured size. To go back to the built-in font, delete `family`.
+
+## Key bindings
+
+Every neno action is a command with an ID, such as `palette.open` or `tab.new`. The `[keys]` table says which keys run which commands. `neno config schema` lists every command ID under `keys`, each with its title in the command palette and its default key. An entry replaces that command's default keys; the commands the table leaves out keep theirs.
+
+For "open the palette with Ctrl+P":
+
+```toml config.toml
+[keys]
+"palette.open" = "Ctrl+P"
+```
+
+A list gives a command several keys, and the palette shows the first. To add a key and keep the default, list both:
+
+```toml config.toml
+[keys]
+"clipboard.paste" = ["Ctrl+Shift+V", "Shift+Insert"]
+```
+
+An empty list unbinds a command, and its key then reaches the program in the terminal:
+
+```toml config.toml
+[keys]
+"tab.close" = []
+```
+
+A key runs one command. To give a command a key that another command has by default, give that other command new keys (or `[]`) in the same edit, as when swapping two keys:
+
+```toml config.toml
+[keys]
+"host.choose" = "Ctrl+Shift+T"
+"tab.new" = "Ctrl+Shift+N"
+```
+
+- Write each command ID in quotes, as above; neno writes the table that way too.
+- A key is one combination: modifiers (`Ctrl`, `Alt`, `Shift`, `Super`) and one key, joined by `+`, such as `Ctrl+Shift+T`, `Ctrl+PageDown` or `Alt+F2`. A character means the key that types it on the user's keyboard layout without modifiers, so write `Ctrl+Shift+1` rather than `Ctrl+!`. Each binding is a single combination, never a sequence.
+- Every key that no command has goes to the program in the terminal. neno's defaults all hold Ctrl+Shift (or are Ctrl+PageUp/PageDown), because programs rely on the plain Ctrl and Alt keys: Ctrl+P is the previous command in bash, completion in vim and "up" in fzf. Suggest a Ctrl+Shift or Super combination for a new binding; when the user asks for a plain Ctrl or Alt key, bind it and tell them which programs lose it.
+- When `neno config check` warns that an ID is old, write the new ID it names.
