@@ -1,0 +1,17 @@
+# 01: Bundled Themes colour the terminal
+
+**Spec:** `.scratch/themes/spec.md`
+
+**What to build:** neno ships about 40 Themes from 11 well-known families and starts in Tokyo Night. Setting `theme` in the config file repaints every Tab at once, scrollback included. Every bundled Theme's source and licence is recorded (ADR 0015).
+
+**Blocked by:** neno-mvp 19 (Config file and Workspace state), neno-mvp 22 (Terminal fidelity and golden images)
+
+**Status:** ready-for-agent
+
+- [ ] A Theme holds a name, background, foreground and cursor colours (optional cursor-text colour), any of the 256 terminal colours (unset ones keep the standard xterm values), selection colours, and an optional light/dark value.
+- [ ] Dracula, Tokyo Night, Rosé Pine, Catppuccin, Gruvbox, Everforest, Kanagawa, One, GitHub, Solarized and Nord, about 40 Themes in all, are generated at build time from pinned commits of their official sources. Tokyo Night comes from the MIT VS Code original, and Nord ships dark only.
+- [ ] Each bundled Theme's source, commit and licence are recorded and appear in the licence notices. CI fails on any Theme without a record.
+- [ ] Tokyo Night is the default. The top-level `theme` setting names another Theme, and saving it repaints every Tab, scrollback included, without reconnecting.
+- [ ] Theme colours become the replica terminals' default colours, and colours set by programs still show on top.
+- [ ] A bold-brightening setting, off by default, makes bold text in colours 0–7 use colours 8–15.
+- [ ] Golden images: Tokyo Night, Catppuccin Latte, and bold brightening on and off.
