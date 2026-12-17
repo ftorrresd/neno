@@ -17,6 +17,11 @@
 //! 4. Report `ready` (or `error: <reason>`) on stdout, then point stdout at
 //!    `/dev/null`.
 //!
+//! A new Session may start its shell in a starting directory, and have
+//! commands typed into it once its prompt is ready (`runner`; ADR 0017).
+//! The commands come on the worker's standard input, before anything
+//! else, and are kept only in memory.
+//!
 //! The Session is Ended when its shell exits or is terminated: its state is
 //! deleted. SIGTERM stops the worker instead, as a shutdown does: the
 //! journal is synced and the socket removed, but the state stays, and the
@@ -25,6 +30,7 @@
 //! just before its worker hears of the shutdown: the worker then waits
 //! [`SHUTDOWN_GRACE`] for a SIGTERM before it ends the Session.
 
+mod alerts;
 mod clients;
 mod control;
 mod integration;
@@ -34,6 +40,7 @@ pub(crate) mod programs;
 mod pty;
 mod recovery;
 mod replay;
+mod runner;
 mod saving;
 pub mod shell;
 mod socket;
@@ -41,7 +48,7 @@ mod sync;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -51,8 +58,8 @@ use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use neno_proto::{
-    Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_FRAME_LEN, Output,
-    PromptState, Resized, SessionEnded, SessionInfo,
+    Alert, Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_COMMANDS_LEN,
+    MAX_FRAME_LEN, Output, PromptState, Resized, SessionEnded, SessionInfo,
 };
 use neno_vt::Terminal;
 use rustix::process::Signal;
@@ -63,8 +70,9 @@ use tokio::time::Instant;
 
 use crate::identity::ProcessIdentity;
 use crate::layout::Layout;
+use crate::recipe;
 use crate::record::{
-    LimitsRecord, SessionId, SessionRecord, ShellRecord, StopRecord, session_name,
+    LimitsRecord, RecipeRecord, SessionId, SessionRecord, ShellRecord, StopRecord, session_name,
 };
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, ClientId, Clients};
@@ -73,6 +81,8 @@ use presentation::Presentation;
 use recovery::{Banner, Recovery};
 pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
 use replay::ReplayBuffer;
+pub(crate) use runner::PROMPT_TIMEOUT_OVERRIDE;
+use runner::Runner;
 use saving::Saving;
 pub(crate) use saving::{DEFAULT_SNAPSHOT_INTERVAL, DEFAULT_STORAGE_QUOTA, SavingOptions};
 use shell::LoginShell;
@@ -113,6 +123,14 @@ pub struct WorkerArgs {
     /// Recover the Interrupted Session whose directory this is, instead of
     /// starting a new one (see [`crate::recover`]).
     pub recover: bool,
+    /// Where a new Session's shell starts, as written (see
+    /// [`crate::recipe::resolve_directory`]).
+    pub directory: Option<PathBuf>,
+    /// The Recipe and Tab that create the Session.
+    pub recipe: Option<(String, String)>,
+    /// Read the commands to type into the new shell from stdin: a JSON
+    /// array of strings, which the creator writes and closes.
+    pub commands_on_stdin: bool,
     /// The Recovery Moves the Session onto this Release (see
     /// [`crate::moving`]).
     pub moved: bool,
@@ -120,6 +138,14 @@ pub struct WorkerArgs {
 
 /// Runs a Session until its shell exits.
 pub fn run(args: WorkerArgs) -> ExitCode {
+    let commands = if args.commands_on_stdin {
+        match read_commands() {
+            Ok(commands) => commands,
+            Err(error) => return report_failure(&error),
+        }
+    } else {
+        Vec::new()
+    };
     if let Err(error) = detach() {
         return report_failure(&error);
     }
@@ -132,7 +158,7 @@ pub fn run(args: WorkerArgs) -> ExitCode {
     };
     // Exit without dropping the runtime: nothing is left to wait for.
     let code = runtime.block_on(async move {
-        let worker = match Worker::start(&args) {
+        let worker = match Worker::start(&args, commands) {
             Ok(worker) => worker,
             Err(error) => return report_failure(&error),
         };
@@ -142,6 +168,21 @@ pub fn run(args: WorkerArgs) -> ExitCode {
         worker.run().await
     });
     std::process::exit(if code == ExitCode::SUCCESS { 0 } else { 1 });
+}
+
+/// Reads the commands the creator wrote on stdin, then points stdin at
+/// `/dev/null`.
+fn read_commands() -> io::Result<Vec<String>> {
+    let mut json = Vec::new();
+    // Room for JSON's quoting of every byte allowed.
+    io::stdin()
+        .take(8 * MAX_COMMANDS_LEN as u64)
+        .read_to_end(&mut json)?;
+    rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+    let commands: Vec<String> = serde_json::from_slice(&json)
+        .map_err(|error| io::Error::other(format!("unreadable commands: {error}")))?;
+    recipe::check_commands(&commands).map_err(io::Error::other)?;
+    Ok(commands)
 }
 
 /// Leaves the creator's session and closes what it leaked to us.
@@ -242,10 +283,14 @@ struct SessionState {
     integration: Option<Integration>,
     /// What the shell's integration last reported at a prompt.
     prompt: Option<PromptState>,
+    /// Types the commands the Session was created with, while it does.
+    runner: Option<Runner>,
+    /// Alerts raised while nothing was attached, oldest first.
+    alerts: Vec<Alert>,
 }
 
 impl Worker {
-    fn start(args: &WorkerArgs) -> io::Result<Worker> {
+    fn start(args: &WorkerArgs, mut commands: Vec<String>) -> io::Result<Worker> {
         let layout = Layout::from_env()?;
         let session = SessionId::parse(&args.session).map_err(io::Error::other)?;
         let dir = layout.session_dir(&session);
@@ -276,6 +321,42 @@ impl Worker {
             (cols, rows) => Size { cols, rows },
         };
         let mut login = LoginShell::for_session(&session)?;
+        // Lines for a new Session's screen, before the shell's first output.
+        let mut banner = Vec::new();
+        if recovery.is_none()
+            && let Some(directory) = &args.directory
+        {
+            let directory = recipe::resolve_directory(directory, &login.home);
+            if recovery::usable_directory(&directory) {
+                if recipe::names_itself(&directory) {
+                    login
+                        .env
+                        .push(("PWD".to_owned(), directory.clone().into_os_string()));
+                }
+                login.cwd = directory;
+            } else {
+                log(format_args!(
+                    "the starting directory {} can't be entered; the shell starts in {}",
+                    directory.display(),
+                    login.cwd.display()
+                ));
+                banner.push(format!(
+                    "Warning: {} {}, so the shell started in your home directory.",
+                    directory.display(),
+                    if directory.exists() {
+                        "isn't a directory you can enter"
+                    } else {
+                        "doesn't exist"
+                    }
+                ));
+                if !commands.is_empty() {
+                    banner.extend(runner::not_typed(
+                        "These commands were meant for it, so neno didn't type them:",
+                        &std::mem::take(&mut commands),
+                    ));
+                }
+            }
+        }
         let mut cwd_warning = None;
         if let Some(recovery) = &recovery {
             let (cwd, warning) = recovery.working_directory(&login.cwd);
@@ -298,6 +379,19 @@ impl Worker {
                 login.env.extend(injection.env);
                 integration
             });
+        if integration.is_none() && !commands.is_empty() {
+            let shell = login
+                .path
+                .file_name()
+                .map_or_else(|| "this shell".into(), |name| name.to_string_lossy());
+            banner.extend(runner::not_typed(
+                &format!(
+                    "neno can only type commands into bash or zsh, not {shell}, \
+                     so it didn't type these:"
+                ),
+                &std::mem::take(&mut commands),
+            ));
+        }
         let presentation = recovery
             .as_ref()
             .and_then(Recovery::presentation)
@@ -323,6 +417,7 @@ impl Worker {
         let shell_pid = shell
             .id()
             .ok_or_else(|| io::Error::other("the shell exited at once"))?;
+        let runner = Runner::new(commands, Instant::now(), runner::prompt_timeout());
         let listener = Listener::bind(&layout, &session)?;
         // Written before the record, whose directory sync covers it.
         let saving = match &recovery {
@@ -348,6 +443,10 @@ impl Worker {
             },
             name,
             cwd: Some(login.cwd.clone()),
+            recipe: args
+                .recipe
+                .clone()
+                .map(|(name, tab)| RecipeRecord { name, tab }),
             presentation: None,
             generation: Some(generation),
             limits: Some(LimitsRecord {
@@ -375,6 +474,12 @@ impl Worker {
             },
         };
         record.write(&dir)?;
+        if let Some(runner) = &runner {
+            log(format_args!(
+                "{} commands to type once the shell's prompt is ready",
+                runner.progress().1
+            ));
+        }
         log(format_args!(
             "Session {session} {} {} (pid {shell_pid}), generation {generation}, listening at {}",
             if args.recover {
@@ -385,7 +490,7 @@ impl Worker {
             login.path.display(),
             listener.path.display()
         ));
-        Ok(Worker {
+        let mut worker = Worker {
             layout,
             shell,
             listener,
@@ -409,9 +514,15 @@ impl Worker {
                 terminate_requests: Vec::new(),
                 integration,
                 prompt: None,
+                runner,
+                alerts: Vec::new(),
             },
             session,
-        })
+        };
+        if !banner.is_empty() {
+            worker.state.forward_output(&runner::banner(&banner, false));
+        }
+        Ok(worker)
     }
 
     async fn run(mut self) -> ExitCode {
@@ -488,6 +599,9 @@ impl Worker {
                 work = state.saving.next() => state.do_saving(work),
                 _ = rebind.recv() => self.rebind(),
                 _ = integration::readable(&state.integration) => state.read_prompt_reports(),
+                () = sleep_until_or_never(state.runner.as_ref().and_then(Runner::deadline)) => {
+                    state.tick_runner();
+                }
             }
         }
     }
@@ -682,6 +796,7 @@ impl SessionState {
                 .unwrap_or_default(),
             attachers: self.clients.attached(),
             prompt: self.prompt.clone(),
+            alerts: self.alerts.clone(),
         }
     }
 

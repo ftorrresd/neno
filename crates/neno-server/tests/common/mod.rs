@@ -95,6 +95,12 @@ impl Sandbox {
         self.set_override(MACHINE_ID_OVERRIDE, id);
     }
 
+    /// Makes the command runner wait `ms` milliseconds instead of 30 s for
+    /// a prompt that is ready for typing (test-only override).
+    pub fn set_prompt_timeout(&self, ms: u64) {
+        self.set_override(PROMPT_TIMEOUT_OVERRIDE, &ms.to_string());
+    }
+
     fn set_override(&self, name: &'static str, value: &str) {
         let mut overrides = self.overrides.lock().unwrap();
         overrides.retain(|(existing, _)| *existing != name);
@@ -340,6 +346,10 @@ pub const BOOT_ID_OVERRIDE: &str = "NENO_TEST_BOOT_ID";
 
 /// The test-only variable that replaces the machine ID.
 pub const MACHINE_ID_OVERRIDE: &str = "NENO_TEST_MACHINE_ID";
+
+/// The variable that replaces the command runner's prompt timeout, in
+/// milliseconds (`worker::runner::PROMPT_TIMEOUT_OVERRIDE`).
+pub const PROMPT_TIMEOUT_OVERRIDE: &str = "NENO_TEST_PROMPT_TIMEOUT_MS";
 
 /// Every live process in the session (`setsid`) led by `leader`, the
 /// leader included.

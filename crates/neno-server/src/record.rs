@@ -152,12 +152,26 @@ pub struct SessionRecord {
     /// records of Releases before Recovery came; the defaults apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<LimitsRecord>,
+    /// The Recipe and Tab that created the Session, if one did (ADR 0017).
+    /// It stays for the Session's life, Recovery included; the Tab's
+    /// commands are never recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<RecipeRecord>,
     /// Set by a worker that SIGTERM stopped, leaving the Session
     /// Interrupted: a shutdown, or a policy that ends processes at logout
     /// when the Host keeps running (see `neno-server doctor`). Absent while
     /// a worker runs and after one dies without a word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<StopRecord>,
+}
+
+/// The Recipe and Tab that created a Session, in `session.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeRecord {
+    /// The Recipe's name.
+    pub name: String,
+    /// The Tab's name within the Recipe.
+    pub tab: String,
 }
 
 /// How a worker was stopped, in `session.json`.

@@ -57,6 +57,7 @@
 //!     SessionMoved session_moved = 121;
 //!     Diagnose diagnose = 130;
 //!     Diagnosis diagnosis = 131;
+//!     Alert alert = 140;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -93,6 +94,7 @@
 //! message SessionInfo {
 //!   string session_id = 1; string name = 2; string release_id = 3;
 //!   bytes cwd = 4; uint32 attachers = 5; PromptState prompt = 40;
+//!   repeated Alert alerts = 140;
 //! }
 //! message PromptState { string shell = 1; uint64 prompts = 2; int32 exit_status = 3; }
 //! message RenameSession { string name = 1; string session_id = 60; }
@@ -133,12 +135,18 @@
 //!   string release_id = 4; bytes cwd = 5; optional uint32 attachers = 6;
 //!   uint64 created_at = 7;
 //!   Interruption interruption = 130; optional uint64 stopped_at = 131;
+//!   RecipeLink recipe = 140; repeated Alert alerts = 141;
 //! }
 //! enum SessionState { SESSION_STATE_UNSPECIFIED = 0; RUNNING = 1; INTERRUPTED = 2; }
 //! enum Interruption {
 //!   INTERRUPTION_UNSPECIFIED = 0; REBOOT = 1; STOPPED = 2; KILLED = 3;
 //! }
-//! message CreateSession { uint32 cols = 1; uint32 rows = 2; string name = 3; }
+//! message CreateSession {
+//!   uint32 cols = 1; uint32 rows = 2; string name = 3;
+//!   bytes directory = 140; repeated string commands = 141;
+//!   string recipe = 142; string tab = 143;
+//! }
+//! message RecipeLink { string recipe = 1; string tab = 2; }
 //! message SessionCreated { SessionSummary session = 1; }
 //! message GetStorage {}
 //! message Storage { uint64 used = 1; uint64 quota = 2; }
@@ -175,6 +183,8 @@
 //! enum FindingSeverity {
 //!   FINDING_SEVERITY_UNSPECIFIED = 0; OK = 1; WARNING = 2; ERROR = 3;
 //! }
+//! message Alert { string title = 1; string body = 2; CommandFailed command_failed = 3; }
+//! message CommandFailed { string command = 1; int32 exit_status = 2; }
 //! ```
 //!
 //! # Events and sync
@@ -187,6 +197,23 @@
 //! `SnapshotEnd`) of the state through `sequence`, followed by every later
 //! event. A snapshot can also arrive unasked, to re-sync an attacher that
 //! fell behind. See `crate::snapshot` for chunking and compression.
+//!
+//! # Starting directory, commands and Alerts
+//!
+//! A [`CreateSession`] may carry what a Recipe's Tab sets up (ADR 0017): a
+//! starting directory for the new shell, commands, and the Recipe's and
+//! Tab's names, which the Session keeps in its metadata
+//! ([`SessionSummary::recipe`]). The worker types the commands into the
+//! shell one at a time, each once the shell's integration reports a prompt
+//! that is ready for input, and only while the commands before it
+//! succeed. A command that fails raises an [`Alert`]. Commands are never
+//! stored: a Recovered Session runs none.
+//!
+//! An [`Alert`] is the Session asking for the user's attention. Attached
+//! connections get it as an event, outside the event order of the screen.
+//! While nothing is attached, the worker remembers it: listings show it
+//! ([`SessionSummary::alerts`]) and the next attach gets it after its
+//! catch-up.
 //!
 //! # Control
 //!
@@ -293,7 +320,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140"
     )]
     pub body: Option<Body>,
 }
@@ -476,6 +503,12 @@ pub enum Body {
     /// Bridge to Client: the reply to [`Diagnose`].
     #[prost(message, tag = "131")]
     Diagnosis(Diagnosis),
+
+    /// Worker to attacher: the Session asks for the user's attention. Not
+    /// part of the screen's event order; remembered while nothing is
+    /// attached and sent to the next attacher after its catch-up.
+    #[prost(message, tag = "140")]
+    Alert(Alert),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -944,6 +977,10 @@ pub struct SessionInfo {
     /// it has reported one, and for shells without an integration.
     #[prost(message, optional, tag = "40")]
     pub prompt: Option<PromptState>,
+    /// The Alerts the worker remembers: those raised while nothing was
+    /// attached, oldest first.
+    #[prost(message, repeated, tag = "140")]
+    pub alerts: Vec<Alert>,
 }
 
 /// What a Session's shell integration reports at each prompt, as the worker
@@ -1076,6 +1113,13 @@ pub struct SessionSummary {
     /// if it was [`Interruption::Stopped`].
     #[prost(uint64, optional, tag = "131")]
     pub stopped_at: Option<u64>,
+    /// The Recipe and Tab that created the Session, if one did.
+    #[prost(message, optional, tag = "140")]
+    pub recipe: Option<RecipeLink>,
+    /// The Alerts its worker remembers: those raised while nothing was
+    /// attached, oldest first.
+    #[prost(message, repeated, tag = "141")]
+    pub alerts: Vec<Alert>,
 }
 
 /// What Interrupted a Session: how its worker stopped.
@@ -1119,6 +1163,47 @@ pub struct CreateSession {
     /// The Session's name; empty for none.
     #[prost(string, tag = "3")]
     pub name: String,
+    /// Where the shell starts, as written: a path's bytes; `~` is the home
+    /// directory, and a relative path starts there. Empty: the home
+    /// directory. If it isn't a directory the shell can enter, the shell
+    /// starts in the home directory, the screen says so, and no command is
+    /// typed.
+    #[prost(bytes = "vec", tag = "140")]
+    pub directory: Vec<u8>,
+    /// Commands the worker types into the shell, in order, each at a fresh
+    /// prompt once the one before it succeeded. None may be blank or hold
+    /// a control character (a line break or tab included), and together
+    /// they hold at most [`MAX_COMMANDS_LEN`] bytes. Shells without neno's
+    /// integration (anything but bash and zsh) get them listed on the
+    /// screen instead. They are never stored.
+    #[prost(string, repeated, tag = "141")]
+    pub commands: Vec<String>,
+    /// The Recipe that creates the Session, with `tab`; both empty for
+    /// none. ASCII letters, digits, `-` and `_`, at most
+    /// [`MAX_RECIPE_NAME_LEN`] bytes each.
+    #[prost(string, tag = "142")]
+    pub recipe: String,
+    /// The Recipe's Tab that creates the Session.
+    #[prost(string, tag = "143")]
+    pub tab: String,
+}
+
+/// The most bytes a new Session's commands may have together.
+pub const MAX_COMMANDS_LEN: usize = 64 * 1024;
+
+/// The most bytes a Recipe's or a Tab's name may have.
+pub const MAX_RECIPE_NAME_LEN: usize = 256;
+
+/// The Recipe and Tab that created a Session (ADR 0017). Opening the
+/// Recipe again finds the Session by these, whatever its name is now.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct RecipeLink {
+    /// The Recipe's name.
+    #[prost(string, tag = "1")]
+    pub recipe: String,
+    /// The Tab's name, unique within its Recipe.
+    #[prost(string, tag = "2")]
+    pub tab: String,
 }
 
 /// The reply to [`CreateSession`]: the new Session, running and detached.
@@ -1407,4 +1492,31 @@ pub enum FindingSeverity {
     Warning = 2,
     /// Something that stops neno from working as it should.
     Error = 3,
+}
+
+/// The Session asks for the user's attention. A Client shows it on the
+/// Session's Tab (unless the user is looking at it) and on the desktop.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct Alert {
+    /// A short title, for a desktop notification.
+    #[prost(string, tag = "1")]
+    pub title: String,
+    /// What happened, in a sentence or two.
+    #[prost(string, tag = "2")]
+    pub body: String,
+    /// Set when one of the commands the Session was created with failed:
+    /// the rest were not typed.
+    #[prost(message, optional, tag = "3")]
+    pub command_failed: Option<CommandFailed>,
+}
+
+/// A command the worker typed exited with a non-zero status.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct CommandFailed {
+    /// The command, as it was typed.
+    #[prost(string, tag = "1")]
+    pub command: String,
+    /// Its exit status, as the shell's prompt saw it (`$?`).
+    #[prost(int32, tag = "2")]
+    pub exit_status: i32,
 }
