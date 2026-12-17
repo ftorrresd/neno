@@ -65,7 +65,7 @@ pub(crate) use relink::{Found, Links, Relink, Route};
 
 use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, ConnectError, Launcher,
-    NewSession, ServerInfo, SessionSummary, StorageReport,
+    NewSession, RecipeSession, ServerInfo, SessionSummary, StorageReport,
 };
 use crate::config::Host;
 use crate::install::{InstallError, InstallOptions};
@@ -533,6 +533,18 @@ impl Connection {
         match self.served()? {
             Served::Releases { sessions, .. } => sessions.create_session(new).await,
             Served::Bridge(bridge) => Ok(bridge.create_session(new).await?),
+        }
+    }
+
+    /// The Session of a Recipe's Tab: found, else created on the Release
+    /// new Sessions use (see [`Bridge::open_recipe_session`]).
+    pub async fn open_recipe_session(
+        &self,
+        new: &NewSession,
+    ) -> Result<RecipeSession, ReleaseError> {
+        match self.served()? {
+            Served::Releases { sessions, .. } => sessions.open_recipe_session(new).await,
+            Served::Bridge(bridge) => Ok(bridge.open_recipe_session(new).await?),
         }
     }
 

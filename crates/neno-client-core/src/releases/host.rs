@@ -10,7 +10,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::{Availability, ClientRelease, Plan, UpdateAnswers, UpdateDecision};
 use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, Launcher, NewSession,
-    SessionState, SessionSummary,
+    RecipeSession, SessionState, SessionSummary,
 };
 use crate::diagnostics::LogoutReport;
 use crate::install::{
@@ -398,6 +398,17 @@ impl HostSessions {
         let session = self.bridge().await?.create_session(new).await?;
         self.remember(&session);
         Ok(session)
+    }
+
+    /// The Session of a Recipe's Tab, found or created on the Release for
+    /// new Sessions: see [`Bridge::open_recipe_session`].
+    pub async fn open_recipe_session(
+        &self,
+        new: &NewSession,
+    ) -> Result<RecipeSession, ReleaseError> {
+        let opened = self.bridge().await?.open_recipe_session(new).await?;
+        self.remember(&opened.session);
+        Ok(opened)
     }
 
     /// Attaches a Session through the bridge of its own Release, or, if it

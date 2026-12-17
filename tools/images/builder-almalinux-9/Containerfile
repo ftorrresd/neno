@@ -1,0 +1,9 @@
+# The AlmaLinux 9 sysroot the release binaries are built in (`cargo xtask
+# package`): glibc 2.34 and GCC 11's startup files and linker driver for
+# the Client, binutils' objcopy for the separate debug symbols. Rust and Zig
+# are not installed here: the pinned toolchains (rust-toolchain.toml,
+# .zig-version) are mounted read-only, so the image never decides them.
+# The base image is pinned by digest; the packages it installs are recorded
+# in each release manifest.
+FROM docker.io/library/almalinux@sha256:1a53e1f464e0c45e33fa151792506425d07daed052ede38b106a3926f1a73019
+RUN dnf -y install gcc binutils glibc-devel tar gzip findutils && dnf clean all

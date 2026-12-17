@@ -9,12 +9,17 @@
 
 use std::ffi::OsStr;
 use std::fmt;
+use std::fs::File;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use neno_proto::{MAX_COMMANDS_LEN, MAX_RECIPE_NAME_LEN};
 
+use crate::layout::{self, Layout};
 use crate::record::RecipeRecord;
+use crate::recover;
+use crate::sessions::SessionSummary;
 
 /// The longest starting directory accepted, in bytes (`PATH_MAX`).
 const MAX_DIRECTORY_LEN: usize = 4096;
@@ -91,6 +96,44 @@ pub fn recipe_link(recipe: &str, tab: &str) -> Result<Option<RecipeRecord>, Inva
         name: recipe.to_owned(),
         tab: tab.to_owned(),
     }))
+}
+
+/// Takes the lock for a Recipe's Tab on this machine: whoever holds it
+/// looks for the Tab's Session and creates it if there is none, so two
+/// Clients opening the Recipe at once create one Session. The lock files
+/// live in `recipe-locks/` in the machine's state directory, named by a
+/// hash of the two names (which may be too long for a file name).
+pub fn lock(layout: &Layout, link: &RecipeRecord) -> io::Result<File> {
+    use sha2::{Digest, Sha256};
+    let dir = layout.machine_state_dir().join("recipe-locks");
+    layout::ensure_private_dir(&dir)?;
+    let mut hasher = Sha256::new();
+    hasher.update(link.name.as_bytes());
+    hasher.update([0]);
+    hasher.update(link.tab.as_bytes());
+    let name: String = hasher.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    recover::lock_file(
+        &dir.join(format!("{name}.lock")),
+        "another Client is still opening this Recipe's Tab",
+    )
+}
+
+/// The Session a Recipe's Tab opened before, among `sessions`: the one
+/// recording `link`, or of several (left by a race between Releases
+/// without the lock, or by hand), the one attached most recently.
+pub fn session_of(sessions: Vec<SessionSummary>, link: &RecipeRecord) -> Option<SessionSummary> {
+    sessions
+        .into_iter()
+        .filter(|session| session.recipe.as_ref() == Some(link))
+        .max_by_key(|session| {
+            (
+                session.attached_at.unwrap_or(session.created_at),
+                session.created_at,
+            )
+        })
 }
 
 /// Checks a starting directory as written; empty means none.

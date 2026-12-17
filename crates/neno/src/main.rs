@@ -14,6 +14,7 @@
 //! loaded only when a window opens (ADR 0010).
 
 mod doctor;
+mod licenses;
 mod skill;
 
 use std::io::{ErrorKind, Write};
@@ -33,6 +34,7 @@ use neno_client_core::releases::{
 };
 use neno_client_core::ssh::SshConfig;
 use neno_render::Fonts;
+use sha2::Digest;
 
 #[derive(Parser)]
 #[command(
@@ -73,6 +75,17 @@ enum Command {
     Skill {
         #[command(subcommand)]
         command: SkillCommand,
+    },
+    /// Print the licence notices of neno and of the third-party code and
+    /// fonts in it.
+    Licenses,
+    /// Describe the neno-server built into this neno as JSON (its Release
+    /// ID, size and SHA-256, declared and as inflated), for release checks.
+    #[command(hide = true)]
+    EmbeddedServer {
+        /// Also write the inflated neno-server to FILE.
+        #[arg(long, value_name = "FILE")]
+        extract: Option<PathBuf>,
     },
 }
 
@@ -130,6 +143,12 @@ fn main() -> ExitCode {
         Some(Command::Skill {
             command: SkillCommand::Install { dir },
         }) => skill_install(dir),
+        Some(Command::Licenses) => {
+            // Ignore a closed stdout (`neno licenses | head`).
+            let _ = std::io::stdout().write_all(licenses::notices().as_bytes());
+            ExitCode::SUCCESS
+        }
+        Some(Command::EmbeddedServer { extract }) => embedded_server(extract),
         None if cli.doctor => doctor::run(),
         // `--new-window` and `neno` alone: the host picker.
         None => run(cli.connect),
@@ -263,6 +282,38 @@ fn dev_server_release() -> Result<ServerRelease, String> {
     let binary =
         std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     ServerRelease::from_binary(release_id, binary).map_err(|error| error.to_string())
+}
+
+/// `neno embedded-server [--extract FILE]`: what the release checks
+/// compare with the release manifest (`cargo xtask package`).
+fn embedded_server(extract: Option<PathBuf>) -> ExitCode {
+    let Some(server) = ServerRelease::embedded() else {
+        eprintln!("neno: this neno was built without neno-server inside (NENO_EMBED_SERVER)");
+        return ExitCode::FAILURE;
+    };
+    let binary = server.binary();
+    let inflated_sha256: String = sha2::Sha256::digest(binary)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let description = serde_json::json!({
+        "release_id": server.release_id(),
+        "size": server.size(),
+        "sha256": server.sha256(),
+        "inflated_size": binary.len(),
+        "inflated_sha256": inflated_sha256,
+    });
+    println!("{description:#}");
+    if let Some(path) = extract {
+        use std::os::unix::fs::PermissionsExt;
+        let written = std::fs::write(&path, binary)
+            .and_then(|()| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)));
+        if let Err(error) = written {
+            eprintln!("neno: cannot write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn config_path() -> ExitCode {

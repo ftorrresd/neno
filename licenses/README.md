@@ -1,10 +1,22 @@
 # Third-party licences for the release notices
 
-neno is MIT OR Apache-2.0 (ADR 0007). Everything below is compiled into the
-static `neno-server` or the Client (fonts are embedded in the Client), as the
-last column says. Each directory holds the licence files exactly as the
-project ships them. Rust crates are not listed here; their licences come from
-Cargo metadata.
+neno is MIT OR Apache-2.0 (ADR 0007; `LICENSE-MIT` and `LICENSE-APACHE` at
+the root). Everything below is compiled into the static `neno-server` or the
+Client (fonts are embedded in the Client), as the last column says. Each
+directory holds the licence files exactly as the project ships them. Rust
+crates are not listed here: their licences come from Cargo metadata and the
+licence files in each crate.
+
+`cargo xtask package` writes a release's `LICENSES` file from all of this
+(this README, every file under these directories, the Rust standard
+library's notices and every Rust crate in either binary) and builds it into
+both binaries (`neno licenses`, `neno-server licenses`). It fails when a
+binary links a native library that has no entry here (the table in
+`xtask/src/licenses.rs` says which entries cover which library), when a
+directory here is missing from the table below or the other way round, or
+when a crate's licence isn't one neno can ship. Some crates declare a
+licence without shipping its text; `spdx/` holds the standard texts that
+`LICENSES` quotes for them.
 
 | Directory | Project | Version | Licence | How it gets in |
 | --- | --- | --- | --- | --- |
@@ -18,6 +30,10 @@ Cargo metadata.
 | `musl/` | musl libc | 1.2.5 (Rust's bundled musl) | MIT | the `x86_64-unknown-linux-musl` C library |
 | `jetbrains-mono-nerd-font/` | JetBrainsMono Nerd Font Mono (JetBrains Mono 2.304 patched by Nerd Fonts) | Nerd Fonts v3.5.1 | OFL-1.1, with icon sets under MIT, CC-BY-4.0, Apache-2.0, OFL-1.1 and Unlicense (see its `README.md`) | embedded in the Client by `neno-render` |
 | `aws-lc/` | AWS-LC | 5.16.0 (crate `aws-lc-sys` 0.48.0) | Apache-2.0 OR ISC, with ISC, Apache-2.0, MIT and BSD-3-Clause parts (see the file) | Client only: russh's crypto backend (`aws-lc-rs`), linked statically by `neno-client-core` |
+| `rust/` | The Rust standard library | Rust 1.100.1 | MIT OR Apache-2.0, with the parts its `COPYRIGHT-library.html` lists | both binaries; `cargo xtask package` quotes its notices from the pinned toolchain (see `rust/README.md`) |
+| `llvm-runtime/` | LLVM libunwind, and compiler-rt's `crtbegin.o`/`crtend.o` | LLVM 23.1.5 (Rust 1.100.1's `x86_64-unknown-linux-musl` target) | Apache-2.0 WITH LLVM-exception (or the legacy UIUC/MIT licence) | `neno-server` only: Rust's self-contained musl target links them statically |
+| `glibc/` | GNU C Library startup files (`Scrt1.o`, `crti.o`, `crtn.o`) and `libc_nonshared.a` | 2.34 (AlmaLinux 9 sysroot) | LGPL-2.1-or-later, with the exception that lets these files be linked into any program | Client only: linked in from the AlmaLinux 9 sysroot (`libc.so.6` itself is the desktop's) |
+| `gcc-runtime/` | GCC's `crtbeginS.o` and `crtendS.o` | GCC 11.5 (AlmaLinux 9 sysroot) | GPL-3.0-or-later WITH GCC-exception-3.1 | Client only: linked in from the AlmaLinux 9 sysroot |
 
 mimalloc (MIT) is linked too, through the `mimalloc` crate; its licence comes
 with that crate.
