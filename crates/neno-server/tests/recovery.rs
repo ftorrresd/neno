@@ -526,6 +526,69 @@ async fn a_working_directory_that_is_gone_falls_back_to_home_with_a_warning() {
     assert_eq!(listed[0].cwd.as_deref(), Some(sandbox.home.as_path()));
 }
 
+/// The names of a Session's snapshots.
+fn snapshot_names(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("snapshot."))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_session_recovered_twice_keeps_its_limits_and_every_screen() {
+    let sandbox = Sandbox::booted();
+    let id = sandbox.create_session_with(|command| {
+        command.args([
+            "--snapshot-interval-ms=50",
+            "--storage-quota=2000000",
+            "--replay-buffer=300000",
+        ]);
+    });
+    let limits = sandbox.record(&id).unwrap()["limits"].clone();
+    assert_eq!(limits["snapshot_interval_ms"], 50, "{limits}");
+    let bridge = connect(&sandbox, "desk").await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(&mut session, "echo first-$((1+1))", "first-2").await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.expect("Recover");
+    assert_eq!(recovered.generation(), 2);
+    assert_eq!(sandbox.record(&id).unwrap()["limits"], limits);
+    run(&mut recovered, "echo second-$((2+2))", "second-4").await;
+    settle(&mut recovered).await;
+    // Snapshotted within the Session's own interval, not the default 30 s.
+    let dir = sandbox.session_dir(&id).unwrap();
+    common::wait_for("a snapshot of the second generation", || {
+        snapshot_names(&dir)
+            .iter()
+            .any(|name| name.starts_with("snapshot.2.") && name != "snapshot.2.0")
+            .then_some(())
+    });
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let mut again = bridge.attach(&id, sized(80, 24)).await.expect("Recover");
+    assert_eq!(again.generation(), 3);
+    wait_for_text(&mut again, "second-4").await;
+    until_screen(&mut again, "the second banner", |text| {
+        text.matches("This machine restarted").count() == 2
+    })
+    .await;
+    let text = screen(&again);
+    assert!(
+        line_of(&text, "first-2") < line_of(&text, "second-4"),
+        "{text}"
+    );
+    assert_eq!(sandbox.record(&id).unwrap()["limits"], limits);
+    assert_eq!(sandbox.record(&id).unwrap()["generation"], 3);
+    assert_eq!(digest_agrees(&mut again).await, Some(true));
+}
+
 #[tokio::test]
 async fn a_damaged_snapshot_falls_back_to_the_metadata_and_history_that_survived() {
     let sandbox = Sandbox::booted();
