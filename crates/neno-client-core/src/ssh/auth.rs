@@ -7,7 +7,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use russh::client::{AuthResult, Handle};
+use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse, Prompt};
 use russh::keys::PrivateKeyWithHashAlg;
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
@@ -15,11 +15,17 @@ use russh::{MethodKind, MethodSet};
 
 use super::client::{ClientHandler, SshError, SshTarget};
 use super::key_file::{KeyFileError, load_private_key};
-use super::prompter::{PasswordRequest, Prompter};
+use super::prompter::{
+    KeyboardInteractivePrompt, KeyboardInteractiveRequest, PasswordRequest, Prompter,
+};
 
 /// How many passwords are tried in one login before giving up, as with
 /// OpenSSH's `NumberOfPasswordPrompts`.
 pub const PASSWORD_ATTEMPTS: u32 = 3;
+
+/// The most rounds of prompts one keyboard-interactive exchange may take,
+/// so that a misbehaving Host can't keep the Client answering forever.
+const MAX_ROUNDS: usize = 64;
 
 /// One way to authenticate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +38,13 @@ pub enum AuthMethod {
     /// The account's password: the one [`SshTarget::passwords`] remembers,
     /// or else one from [`Prompter::password`].
     Password,
+    /// Keyboard-interactive: the Host's questions (a password, one-time
+    /// codes, challenge questions), in as many rounds as it asks, each
+    /// answered through [`Prompter::keyboard_interactive`]. A round that
+    /// asks only for the account's password (`Password: `) is answered
+    /// with the password [`SshTarget::passwords`] remembers, if any; every
+    /// other question is asked each time.
+    KeyboardInteractive,
 }
 
 /// Where the ssh-agent listens.
@@ -49,6 +62,7 @@ impl AuthMethod {
         match self {
             AuthMethod::Agent(_) | AuthMethod::KeyFile(_) => MethodKind::PublicKey,
             AuthMethod::Password => MethodKind::Password,
+            AuthMethod::KeyboardInteractive => MethodKind::KeyboardInteractive,
         }
     }
 }
@@ -62,6 +76,7 @@ impl fmt::Display for AuthMethod {
             }
             AuthMethod::KeyFile(path) => write!(f, "key {}", path.display()),
             AuthMethod::Password => f.write_str("password"),
+            AuthMethod::KeyboardInteractive => f.write_str("keyboard-interactive"),
         }
     }
 }
@@ -272,6 +287,7 @@ impl Login<'_> {
                 }
             },
             AuthMethod::Password => self.password().await,
+            AuthMethod::KeyboardInteractive => self.keyboard_interactive().await,
         }
     }
 
@@ -324,6 +340,136 @@ impl Login<'_> {
             }
         }
         Ok(Step::Failed(AuthOutcome::Refused, last))
+    }
+
+    /// Runs keyboard-interactive exchanges until one logs in, up to
+    /// [`PASSWORD_ATTEMPTS`]. Each exchange asks its prompts afresh.
+    async fn keyboard_interactive(&mut self) -> Result<Step, SshError> {
+        let mut last = None;
+        for attempt in 1..=PASSWORD_ATTEMPTS {
+            match self.keyboard_interactive_exchange(attempt).await? {
+                Step::Failed(AuthOutcome::Refused, remaining) => {
+                    let still_accepted = remaining
+                        .as_ref()
+                        .is_none_or(|methods| methods.contains(&MethodKind::KeyboardInteractive));
+                    last = remaining;
+                    if !still_accepted || self.handle.is_closed() {
+                        break;
+                    }
+                }
+                step => return Ok(step),
+            }
+        }
+        Ok(Step::Failed(AuthOutcome::Refused, last))
+    }
+
+    /// One keyboard-interactive exchange: every round of prompts the Host
+    /// sends until it decides.
+    async fn keyboard_interactive_exchange(&mut self, attempt: u32) -> Result<Step, SshError> {
+        let target = self.target;
+        let mut response = within(
+            target,
+            self.timed_out,
+            self.handle
+                .authenticate_keyboard_interactive_start(&target.user, None),
+        )
+        .await??;
+        let (user, host, port) = (&target.user, &target.host, target.port);
+        // Only the first exchange answers from memory: if it fails, the
+        // remembered password may be the reason, so the next one asks.
+        let remembered = if attempt == 1 {
+            target.passwords.get(user, host, port)
+        } else {
+            None
+        };
+        let mut typed_password = None;
+        let mut round = 0;
+        let mut cancelled = false;
+        for _ in 0..MAX_ROUNDS {
+            let (name, instructions, prompts) = match response {
+                KeyboardInteractiveAuthResponse::Success => {
+                    if let Some(password) = typed_password {
+                        target.passwords.remember(user, host, port, password);
+                    }
+                    return Ok(Step::Success);
+                }
+                KeyboardInteractiveAuthResponse::Failure {
+                    remaining_methods,
+                    partial_success,
+                } => {
+                    if let (true, Some(password)) = (partial_success, typed_password) {
+                        target.passwords.remember(user, host, port, password);
+                    }
+                    return Ok(match (partial_success, cancelled) {
+                        (true, _) => Step::Partial(remaining_methods),
+                        (false, true) => {
+                            Step::Failed(AuthOutcome::Cancelled, Some(remaining_methods))
+                        }
+                        (false, false) => {
+                            Step::Failed(AuthOutcome::Refused, Some(remaining_methods))
+                        }
+                    });
+                }
+                KeyboardInteractiveAuthResponse::InfoRequest {
+                    name,
+                    instructions,
+                    prompts,
+                } => (name, instructions, prompts),
+            };
+            // A round without prompts (PAM sends one before success) needs
+            // no answers, and nothing to show.
+            let all_password_prompts = prompts.iter().all(is_password_prompt);
+            let answers = if prompts.is_empty() || cancelled {
+                vec![String::new(); prompts.len()]
+            } else if let (true, Some(password)) = (all_password_prompts, &remembered) {
+                // The account's password, which the Client remembers.
+                round += 1;
+                vec![password.expose().to_owned(); prompts.len()]
+            } else {
+                round += 1;
+                let request = KeyboardInteractiveRequest {
+                    user: target.user.clone(),
+                    host: target.host.clone(),
+                    port: target.port,
+                    name,
+                    instructions,
+                    prompts: prompts
+                        .iter()
+                        .map(|prompt| KeyboardInteractivePrompt {
+                            text: prompt.prompt.clone(),
+                            echo: prompt.echo,
+                        })
+                        .collect(),
+                    round,
+                    attempt,
+                };
+                match self.prompter.keyboard_interactive(&request).await {
+                    Some(answers) if answers.len() == prompts.len() => {
+                        if let Some(index) = prompts.iter().position(is_password_prompt) {
+                            typed_password = Some(answers[index].clone());
+                        }
+                        answers
+                            .iter()
+                            .map(|answer| answer.expose().to_owned())
+                            .collect()
+                    }
+                    // The protocol can't abandon an exchange midway: answer
+                    // with nothing, which the Host refuses.
+                    _ => {
+                        cancelled = true;
+                        vec![String::new(); prompts.len()]
+                    }
+                }
+            };
+            response = within(
+                target,
+                self.timed_out,
+                self.handle
+                    .authenticate_keyboard_interactive_respond(answers),
+            )
+            .await??;
+        }
+        Err(russh::Error::Inconsistent.into())
     }
 
     /// Tries every key the agent holds.
@@ -412,6 +558,18 @@ async fn within<T>(
     tokio::time::timeout(target.connect_timeout, step)
         .await
         .map_err(|_| timed_out())
+}
+
+/// Whether a keyboard-interactive prompt asks for the account's password
+/// (`Password: `, `alice@host's password: `), which the Client may answer
+/// from memory. Anything else, such as a one-time code, is always asked.
+fn is_password_prompt(prompt: &Prompt) -> bool {
+    let text = prompt.prompt.trim().trim_end_matches(':').trim_end();
+    let text = text.to_lowercase();
+    !prompt.echo
+        && (text == "password"
+            || text.ends_with("'s password")
+            || text.starts_with("password for "))
 }
 
 fn unavailable(why: String) -> Step {
