@@ -118,6 +118,16 @@ impl Clients {
         }
     }
 
+    /// How many connections are attached.
+    pub(super) fn attached(&self) -> u32 {
+        let attached = self
+            .clients
+            .values()
+            .filter(|client| client.stage == Stage::Attached)
+            .count();
+        u32::try_from(attached).unwrap_or(u32::MAX)
+    }
+
     fn stage(&self, id: ClientId) -> Option<Stage> {
         self.clients.get(&id).map(|client| client.stage)
     }
@@ -255,6 +265,15 @@ impl SessionState {
             (_, Body::Input(_) | Body::Resize(_) | Body::Detach(_)) => {
                 Err(unexpected(request_id, "attach first"))
             }
+            (_, Body::DescribeSession(_)) => {
+                let info = self.describe();
+                self.clients
+                    .send(id, Envelope::request(request_id, Body::SessionInfo(info)));
+                Ok(())
+            }
+            (_, Body::RenameSession(_) | Body::Terminate(_)) => {
+                Err(unexpected(request_id, "not supported yet"))
+            }
             (_, Body::Error(error)) => {
                 log(format_args!(
                     "a connection reported error {}: {}",
@@ -264,7 +283,12 @@ impl SessionState {
             }
             (
                 _,
-                Body::Output(_) | Body::Attached(_) | Body::Detached(_) | Body::SessionEnded(_),
+                Body::Output(_)
+                | Body::Attached(_)
+                | Body::Detached(_)
+                | Body::SessionEnded(_)
+                | Body::SessionInfo(_)
+                | Body::SessionChanged(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
         };
         if let Err(error) = result {
@@ -302,6 +326,7 @@ impl SessionState {
                     session_id: self.session.as_str().to_owned(),
                     cols: self.size.cols.into(),
                     rows: self.size.rows.into(),
+                    name: self.record.name.clone().unwrap_or_default(),
                 }),
             ),
         );

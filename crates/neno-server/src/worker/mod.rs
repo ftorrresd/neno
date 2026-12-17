@@ -26,12 +26,13 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use neno_proto::{Body, Envelope, Output, SessionEnded};
+use neno_proto::{Body, Envelope, Output, SessionEnded, SessionInfo};
 use neno_vt::Terminal;
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{SignalKind, signal};
@@ -145,8 +146,6 @@ struct Size {
 struct Worker {
     layout: Layout,
     session: SessionId,
-    dir: PathBuf,
-    record: SessionRecord,
     shell: tokio::process::Child,
     listener: Listener,
     state: SessionState,
@@ -155,6 +154,11 @@ struct Worker {
 /// What the event loop's handlers change.
 struct SessionState {
     session: SessionId,
+    /// The Session's state directory.
+    dir: PathBuf,
+    /// The Session's metadata, as last written to `dir`. Only this worker
+    /// writes it.
+    record: SessionRecord,
     /// The PTY master, three times: tokio's pipe types register any
     /// non-blocking descriptor with the reactor (its `AsyncFd` needs
     /// `unsafe`), and the third is for size changes.
@@ -205,6 +209,8 @@ impl Worker {
                 path: login.path.clone(),
                 pid: shell_pid,
             },
+            name: None,
+            cwd: Some(login.cwd.clone()),
         };
         record.write(&dir)?;
         log(format_args!(
@@ -214,12 +220,12 @@ impl Worker {
         ));
         Ok(Worker {
             layout,
-            dir,
-            record,
             shell,
             listener,
             state: SessionState {
                 session: session.clone(),
+                dir,
+                record,
                 pty_reader: pipe::Receiver::from_owned_fd_unchecked(pty.master.try_clone()?)?,
                 pty_writer: pipe::Sender::from_owned_fd_unchecked(pty.master.try_clone()?)?,
                 pty_master: pty.master,
@@ -299,11 +305,9 @@ impl Worker {
                     listener.path.display()
                 ));
                 self.listener = listener;
-                if self.record.socket != self.listener.path {
-                    self.record.socket = self.listener.path.clone();
-                    if let Err(error) = self.record.write(&self.dir) {
-                        log(format_args!("cannot update the Session record: {error}"));
-                    }
+                if self.state.record.socket != self.listener.path {
+                    self.state.record.socket = self.listener.path.clone();
+                    self.state.save_record();
                 }
             }
             Err(error) => log(format_args!("cannot re-create the socket: {error}")),
@@ -334,10 +338,11 @@ impl Worker {
             .broadcast(Envelope::event(Body::SessionEnded(SessionEnded {
                 exit_code,
                 signal,
+                terminated: false,
             })));
         state.clients.close_all(Duration::from_secs(2)).await;
         self.listener.remove_file();
-        if let Err(error) = fs::remove_dir_all(&self.dir) {
+        if let Err(error) = fs::remove_dir_all(&state.dir) {
             log(format_args!("cannot delete the Session's state: {error}"));
         }
         ExitCode::SUCCESS
@@ -373,6 +378,42 @@ fn spawn_shell(login: &LoginShell, slave: OwnedFd) -> io::Result<tokio::process:
 }
 
 impl SessionState {
+    /// Replaces the Session's metadata file with [`SessionState::record`].
+    fn save_record(&self) {
+        if let Err(error) = self.record.write(&self.dir) {
+            log(format_args!("cannot update the Session record: {error}"));
+        }
+    }
+
+    /// What the Session is like now. Refreshes the last known working
+    /// directory first.
+    fn describe(&mut self) -> SessionInfo {
+        self.refresh_cwd();
+        SessionInfo {
+            session_id: self.session.as_str().to_owned(),
+            name: self.record.name.clone().unwrap_or_default(),
+            release_id: self.record.release_id.clone(),
+            cwd: self
+                .record
+                .cwd
+                .as_ref()
+                .map(|cwd| cwd.as_os_str().as_bytes().to_vec())
+                .unwrap_or_default(),
+            attachers: self.clients.attached(),
+        }
+    }
+
+    /// Reads the shell's working directory and records it if it changed.
+    fn refresh_cwd(&mut self) {
+        let Ok(cwd) = fs::read_link(format!("/proc/{}/cwd", self.record.shell.pid)) else {
+            return;
+        };
+        if self.record.cwd.as_ref() != Some(&cwd) {
+            self.record.cwd = Some(cwd);
+            self.save_record();
+        }
+    }
+
     /// Feeds the shell's output to the terminal and to every attacher.
     fn forward_output(&mut self, data: &[u8]) {
         self.terminal.write(data);

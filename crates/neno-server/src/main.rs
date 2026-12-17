@@ -7,6 +7,7 @@ mod identity;
 mod layout;
 mod record;
 mod release;
+mod sessions;
 mod worker;
 
 use std::path::PathBuf;
@@ -72,6 +73,13 @@ enum SessionCommand {
         /// The Session's ID.
         session: String,
     },
+    /// List this machine's Sessions: name, state, Release, attachers and
+    /// last known working directory.
+    List {
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -83,6 +91,7 @@ fn main() -> ExitCode {
         Command::Session { command } => match command {
             SessionCommand::Create { cols, rows } => create(CreateOptions { cols, rows }),
             SessionCommand::Attach { session } => attach::run(&session),
+            SessionCommand::List { json } => sessions::run_list(json),
         },
         Command::Worker {
             session,

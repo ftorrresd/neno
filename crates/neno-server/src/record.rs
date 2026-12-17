@@ -1,6 +1,14 @@
 //! Session IDs and the Session record: `session.json` in the Session's state
-//! directory. Only the Session's own worker writes it, replacing it
-//! atomically. Anyone may read it to find the worker and its socket.
+//! directory, the Session's metadata file. Only the Session's own worker
+//! writes it, replacing it atomically; everyone else asks the worker to
+//! change it (a rename, for example). Anyone may read it to find the worker
+//! and its socket, or to list the Session.
+//!
+//! Later Releases add fields to the record; they never rename or remove one.
+//! New fields are optional (`#[serde(default)]`), so a record written by an
+//! older Release still reads, and an older Release reading a newer record
+//! ignores what it doesn't know. [`SessionRecord::FORMAT`] changes only if a
+//! record can no longer be read that way.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -89,6 +97,12 @@ pub struct SessionRecord {
     pub worker: ProcessIdentity,
     /// The Session's shell.
     pub shell: ShellRecord,
+    /// The Session's name, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The shell's working directory, as last seen by the worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
 }
 
 /// The shell a Session runs.
