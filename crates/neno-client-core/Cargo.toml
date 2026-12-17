@@ -1,0 +1,25 @@
+[package]
+name = "neno-client-core"
+description = "The headless neno Client: SSH, installing neno-server, Sessions and configuration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Default features: the aws-lc-rs crypto backend, statically linked; no OpenSSL.
+russh = "0.66.2"
+hmac = "0.13"
+sha1 = "0.11"
+thiserror = "2"
+tokio = { version = "1.54", features = ["net", "rt", "sync", "time"] }
+zeroize = "1.8"
+
+[dev-dependencies]
+neno-test-hosts = { path = "../neno-test-hosts" }
+tempfile = "3"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
