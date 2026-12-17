@@ -8,12 +8,14 @@ mod diagnostic;
 mod file;
 mod host;
 mod parse;
+mod schema;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use host::Host;
+pub use schema::schema;
 
 use file::ConfigFile;
 use parse::{Problems, Source};

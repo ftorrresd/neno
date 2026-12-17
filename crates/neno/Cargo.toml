@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 neno-client-core = { path = "../neno-client-core" }
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
