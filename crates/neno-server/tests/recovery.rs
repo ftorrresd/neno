@@ -907,7 +907,7 @@ fn terminating_a_session_recovered_meanwhile_ends_it_through_its_worker() {
     std::thread::sleep(Duration::from_millis(300));
 
     // The Recovery that held the lock finishes: a worker runs now.
-    let worker = std::process::Command::new(common::server_bin())
+    let mut child = std::process::Command::new(common::server_bin())
         .env_clear()
         .envs(sandbox.env())
         .args([
@@ -927,7 +927,7 @@ fn terminating_a_session_recovered_meanwhile_ends_it_through_its_worker() {
         .unwrap();
     let mut ready = String::new();
     std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(worker.stdout.unwrap()),
+        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
         &mut ready,
     )
     .unwrap();
@@ -937,6 +937,7 @@ fn terminating_a_session_recovered_meanwhile_ends_it_through_its_worker() {
 
     assert!(common::wait_for("terminate to finish", || terminate.try_wait().unwrap()).success());
     common::wait_for("the worker to end", || (!is_running(worker)).then_some(()));
+    assert!(child.wait().unwrap().success());
     assert!(!dir.exists());
 }
 
