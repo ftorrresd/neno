@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use neno_client_core::Secret;
 use neno_client_core::ssh::{
     AgentSocket, AuthMethod, BoxFuture, HostKeyDecision, KeyboardInteractiveRequest,
-    KnownHostsFiles, NewHostKey, PasswordRequest, Passwords, Prompter, SshConnection, SshTarget,
-    connect,
+    KnownHostsFiles, NewHostKey, PassphraseRequest, PasswordRequest, Passwords, Prompter,
+    SshConnection, SshTarget, connect,
 };
 use neno_test_hosts::{Distro, Host, TEST_USER};
 
@@ -93,6 +93,8 @@ struct Answers {
     passwords_asked: Mutex<Vec<PasswordRequest>>,
     rounds: Mutex<Vec<Option<Vec<String>>>>,
     rounds_asked: Mutex<Vec<KeyboardInteractiveRequest>>,
+    passphrase: Option<String>,
+    passphrases_asked: Mutex<Vec<PassphraseRequest>>,
 }
 
 impl Answers {
@@ -139,6 +141,15 @@ fn next<T>(answers: &Mutex<Vec<Option<T>>>) -> Option<T> {
 impl Prompter for Answers {
     fn confirm_new_host_key<'a>(&'a self, _key: &'a NewHostKey) -> BoxFuture<'a, HostKeyDecision> {
         Box::pin(async { HostKeyDecision::Trust })
+    }
+
+    fn key_passphrase<'a>(
+        &'a self,
+        request: &'a PassphraseRequest,
+    ) -> BoxFuture<'a, Option<Secret>> {
+        self.passphrases_asked.lock().unwrap().push(request.clone());
+        let answer = self.passphrase.clone().map(Secret::from);
+        Box::pin(async move { answer })
     }
 
     fn password<'a>(&'a self, request: &'a PasswordRequest) -> BoxFuture<'a, Option<Secret>> {
@@ -444,7 +455,7 @@ fn a_changed_password_is_asked_again_on_debian_11() {
     let old = unique_password();
     set_password(&host, &old);
     let scratch = Scratch::new();
-    let target = scratch.target(&host, vec![AuthMethod::Password]);
+    let mut target = scratch.target(&host, vec![AuthMethod::Password]);
     let port = host.ssh_addr().port();
 
     runtime().block_on(async {
@@ -478,6 +489,19 @@ fn a_changed_password_is_asked_again_on_debian_11() {
         assert!(
             message.contains("password: no answer was given"),
             "{message}"
+        );
+
+        // `NumberOfPasswordPrompts 1`: one wrong password, and no more
+        // questions.
+        target.password_attempts = 1;
+        let once = Answers::with_passwords(&["wrong", &new]);
+        let error = connect(&target, once.clone())
+            .await
+            .expect_err("only one password is asked");
+        assert_eq!(once.passwords_asked().len(), 1);
+        assert!(
+            error.to_string().contains("password: refused by the Host"),
+            "{error}"
         );
     });
 }
@@ -712,6 +736,44 @@ fn certificates_log_in_on_debian_11() {
 #[test]
 fn certificates_log_in_on_centos_7() {
     certificates_log_in(Distro::CentOS7);
+}
+
+/// A certificate from `CertificateFile` and its `IdentityFile` share one
+/// private key: its passphrase is asked once, although the Host refuses
+/// the certificate (it doesn't trust the CA) and takes the plain key.
+#[test]
+fn a_certified_key_s_passphrase_is_asked_once_on_almalinux_9() {
+    let Some(host) = start(Distro::AlmaLinux9, &[]) else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let ca = scratch.key("untrusted_ca", "ed25519");
+    let key = authorized_key(&scratch, &host, "id_ed25519");
+    let certificate = certify(&scratch, &ca, &key);
+    let elsewhere = scratch.path("mine-cert.pub");
+    std::fs::rename(&certificate, &elsewhere).unwrap();
+    let passphrase = "neno-test-passphrase";
+    scratch.ssh_keygen(&["-p", "-P", "", "-N", passphrase, "-f", "id_ed25519"]);
+
+    let target = scratch.target(
+        &host,
+        vec![
+            AuthMethod::Certificate {
+                certificate: elsewhere,
+                key: key.clone(),
+            },
+            AuthMethod::KeyFile(key),
+        ],
+    );
+    let answers = Arc::new(Answers {
+        passphrase: Some(passphrase.to_owned()),
+        ..Answers::default()
+    });
+    runtime().block_on(async {
+        let connection = assert_logged_in(connect(&target, answers.clone()).await);
+        assert_eq!(run(&connection, "id -un").await, TEST_USER);
+    });
+    assert_eq!(answers.passphrases_asked.lock().unwrap().len(), 1);
 }
 
 /// RSA certificates log in from a file and from the agent (signed with

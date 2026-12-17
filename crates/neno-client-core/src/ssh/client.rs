@@ -14,7 +14,7 @@ use russh::{Channel, ChannelMsg, Disconnect, SshId};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-use super::auth::{AgentSocket, AuthAttempt, AuthMethod, Login, Offered};
+use super::auth::{AgentSocket, AuthAttempt, AuthMethod, Login, Offered, PASSWORD_ATTEMPTS};
 use super::known_hosts::{
     ChangedHostKey, HostKeyCheck, KnownHosts, KnownHostsFiles, NewHostKey, RevokedHostKey,
 };
@@ -51,6 +51,10 @@ pub struct SshTarget {
     /// The passwords the Client remembers: by default the Client's own
     /// store ([`Passwords::client`]), shared by every target.
     pub passwords: Passwords,
+    /// How many passwords (or keyboard-interactive exchanges) to try before
+    /// giving up on that method: `NumberOfPasswordPrompts`, by default
+    /// [`PASSWORD_ATTEMPTS`].
+    pub password_attempts: u32,
 }
 
 impl SshTarget {
@@ -74,6 +78,7 @@ impl SshTarget {
             keepalive_interval: Some(Duration::from_secs(15)),
             keepalive_max: 3,
             passwords: Passwords::client(),
+            password_attempts: PASSWORD_ATTEMPTS,
         }
     }
 

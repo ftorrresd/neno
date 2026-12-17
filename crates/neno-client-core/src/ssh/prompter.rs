@@ -41,7 +41,8 @@ pub trait Prompter: Send + Sync {
     /// The Host wants the account's password and the Client doesn't
     /// remember a working one. Return it, or `None` to skip password
     /// logins. A refused password is asked again, up to
-    /// [`PASSWORD_ATTEMPTS`](super::PASSWORD_ATTEMPTS) times. A password
+    /// [`SshTarget::password_attempts`](super::SshTarget::password_attempts)
+    /// times. A password
     /// that logs in is remembered in [`SshTarget::passwords`](super::SshTarget::passwords).
     fn password<'a>(&'a self, request: &'a PasswordRequest) -> BoxFuture<'a, Option<Secret>> {
         let _ = request;

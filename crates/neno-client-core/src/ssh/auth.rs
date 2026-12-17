@@ -22,8 +22,9 @@ use super::prompter::{
     KeyboardInteractivePrompt, KeyboardInteractiveRequest, PasswordRequest, Prompter,
 };
 
-/// How many passwords are tried in one login before giving up, as with
-/// OpenSSH's `NumberOfPasswordPrompts`.
+/// How many passwords are tried in one login before giving up, unless
+/// [`SshTarget::password_attempts`] says otherwise: OpenSSH's default
+/// `NumberOfPasswordPrompts`.
 pub const PASSWORD_ATTEMPTS: u32 = 3;
 
 /// The most rounds of prompts one keyboard-interactive exchange may take,
@@ -253,11 +254,13 @@ pub(super) struct Login<'a> {
     pub(super) offered: Offered,
 }
 
-/// The keys and certificates offered so far in one login.
+/// The keys and certificates offered so far in one login, and the private
+/// keys loaded, so that no passphrase is asked twice.
 #[derive(Default)]
 pub(super) struct Offered {
     keys: Vec<PublicKey>,
     certificates: Vec<Certificate>,
+    loaded: Vec<(PathBuf, Arc<PrivateKey>)>,
 }
 
 impl Offered {
@@ -390,8 +393,8 @@ impl Login<'_> {
                     Ok(certificate) => certificate,
                     Err(error) => return Ok(Step::Failed(AuthOutcome::Certificate(error), None)),
                 };
-                let key = match load_private_key(key_path, self.prompter).await {
-                    Ok(key) => Arc::new(key),
+                let key = match self.load(key_path).await {
+                    Ok(key) => key,
                     Err(error) => return Ok(Step::Failed(AuthOutcome::KeyFile(error), None)),
                 };
                 if !certifies(&certificate, &key) {
@@ -411,6 +414,17 @@ impl Login<'_> {
         }
     }
 
+    /// The private key in `path`, asking for its passphrase only the first
+    /// time in this login.
+    async fn load(&mut self, path: &Path) -> Result<Arc<PrivateKey>, KeyFileError> {
+        if let Some((_, key)) = self.offered.loaded.iter().find(|(p, _)| p == path) {
+            return Ok(key.clone());
+        }
+        let key = Arc::new(load_private_key(path, self.prompter).await?);
+        self.offered.loaded.push((path.to_owned(), key.clone()));
+        Ok(key)
+    }
+
     /// Offers a key file's certificate (`<file>-cert.pub`), if any, then
     /// the key itself, leaving out what was offered before.
     async fn key_file(&mut self, path: &Path) -> Result<Step, SshError> {
@@ -425,8 +439,8 @@ impl Login<'_> {
             // Not even the passphrase is asked.
             return Ok(Step::Skipped);
         }
-        let key = match load_private_key(path, self.prompter).await {
-            Ok(key) => Arc::new(key),
+        let key = match self.load(path).await {
+            Ok(key) => key,
             Err(error) => return Ok(Step::Failed(AuthOutcome::KeyFile(error), None)),
         };
         let certificate = certificate.filter(|certificate| certifies(certificate, &key));
@@ -474,13 +488,13 @@ impl Login<'_> {
     }
 
     /// Tries the remembered password, then asks the user, up to
-    /// [`PASSWORD_ATTEMPTS`] passwords in all.
+    /// [`SshTarget::password_attempts`] passwords in all.
     async fn password(&mut self) -> Result<Step, SshError> {
         let target = self.target;
         let (user, host, port) = (&target.user, &target.host, target.port);
         let mut remembered = target.passwords.get(user, host, port);
         let mut last = None;
-        for attempt in 1..=PASSWORD_ATTEMPTS {
+        for attempt in 1..=target.password_attempts {
             let (password, typed) = match remembered.take() {
                 Some(password) => (password, false),
                 None => {
@@ -525,10 +539,11 @@ impl Login<'_> {
     }
 
     /// Runs keyboard-interactive exchanges until one logs in, up to
-    /// [`PASSWORD_ATTEMPTS`]. Each exchange asks its prompts afresh.
+    /// [`SshTarget::password_attempts`]. Each exchange asks its prompts
+    /// afresh.
     async fn keyboard_interactive(&mut self) -> Result<Step, SshError> {
         let mut last = None;
-        for attempt in 1..=PASSWORD_ATTEMPTS {
+        for attempt in 1..=self.target.password_attempts {
             match self.keyboard_interactive_exchange(attempt).await? {
                 Step::Failed(AuthOutcome::Refused, remaining) => {
                     let still_accepted = remaining
