@@ -27,8 +27,11 @@ use crate::worker::SavingOptions;
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The only variables a worker inherits from whoever creates it. Everything
-/// else, such as `SSH_AUTH_SOCK` or the Client's locale, stays behind.
-const WORKER_ENV: [&str; 8] = [
+/// else, such as `SSH_AUTH_SOCK` or the Client's locale, stays behind. The
+/// test-only boot ID and machine ID overrides go along, so a worker sees
+/// the same machine as its creator; the worker gives its shell none of
+/// these but the first four.
+const WORKER_ENV: [&str; 10] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -37,6 +40,8 @@ const WORKER_ENV: [&str; 8] = [
     "XDG_STATE_HOME",
     "XDG_CACHE_HOME",
     "XDG_DATA_HOME",
+    crate::identity::BOOT_ID_OVERRIDE,
+    crate::layout::MACHINE_ID_OVERRIDE,
 ];
 
 /// The new Session's size.

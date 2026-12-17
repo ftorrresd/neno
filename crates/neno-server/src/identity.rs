@@ -1,7 +1,11 @@
 //! Process identity: a PID alone can be reused after its process exits, and
 //! after a reboot every PID means something else. A process is identified by
 //! the boot it runs in plus its PID plus the time it started.
+//!
+//! Tests simulate a reboot by setting [`BOOT_ID_OVERRIDE`]: restarting a
+//! container (or killing a process) doesn't change the kernel's boot ID.
 
+use std::env;
 use std::fs;
 use std::io;
 
@@ -51,8 +55,21 @@ impl ProcessIdentity {
     }
 }
 
-/// The kernel's boot ID, which changes at every boot.
+/// Test-only: an environment variable whose value neno-server reads as the
+/// kernel's boot ID instead of the real one, so that tests can simulate a
+/// reboot. Workers inherit it from whoever creates them; Sessions' shells
+/// never see it.
+pub const BOOT_ID_OVERRIDE: &str = "NENO_TEST_BOOT_ID";
+
+/// The kernel's boot ID, which changes at every boot (or
+/// [`BOOT_ID_OVERRIDE`]).
 pub fn boot_id() -> io::Result<String> {
+    if let Some(id) = env::var(BOOT_ID_OVERRIDE)
+        .ok()
+        .filter(|id| !id.trim().is_empty())
+    {
+        return Ok(id.trim().to_owned());
+    }
     Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?
         .trim()
         .to_owned())
