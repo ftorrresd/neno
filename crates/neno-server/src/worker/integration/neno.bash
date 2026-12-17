@@ -12,13 +12,18 @@
 # Shells started from this one must not read this file again.
 builtin unset ENV
 
-# The hook PROMPT_COMMAND runs first at each prompt: it reports the prompt
-# to the worker through the Session's FIFO, $__neno_reports, as one record
-# of NUL-ended key=value fields and an empty field (see the worker's
-# `integration` module). It keeps the exit status for the rest of
-# PROMPT_COMMAND and the prompt, prints nothing and never forks.
+# The hook PROMPT_COMMAND runs first at each prompt. It appends the
+# commands entered since the last prompt to the Session's own history file,
+# $__neno_history (history -a writes only what passed HISTCONTROL and
+# HISTIGNORE, in bash's own format), then reports the prompt to the worker
+# through the Session's FIFO, $__neno_reports, as one record of NUL-ended
+# key=value fields and an empty field (see the worker's `integration`
+# module). The worker copies the new history to $HISTFILE. The hook keeps
+# the exit status for the rest of PROMPT_COMMAND and the prompt, prints
+# nothing and never forks.
 __neno_prompt() {
     builtin local __neno_status=$?
+    builtin history -a "$__neno_history" 2>/dev/null
     if [[ -p $__neno_reports ]]; then
         builtin printf 'shell=bash\0pid=%s\0status=%s\0cwd=%s\0histfile=%s\0\0' \
             "$$" "$__neno_status" "${PWD-}" "${HISTFILE-}" 2>/dev/null >>"$__neno_reports"

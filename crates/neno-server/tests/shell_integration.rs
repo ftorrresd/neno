@@ -270,3 +270,103 @@ fn each_prompt_tells_the_worker_how_the_last_command_ended_and_where_the_shell_i
     let ((_, status), _) = next_prompt(&sandbox, &session, again);
     assert_eq!(status, 0);
 }
+
+/// Types each command and waits for the prompt that follows it.
+fn run_commands(
+    sandbox: &Sandbox,
+    session: &str,
+    attacher: &mut common::Attacher,
+    commands: &[&str],
+) {
+    let (mut prompts, _) = next_prompt(sandbox, session, 0).0;
+    for command in commands {
+        attacher.type_bytes(format!("{command}\n").as_bytes());
+        prompts = next_prompt(sandbox, session, prompts).0.0;
+    }
+}
+
+#[test]
+fn each_command_goes_to_the_session_s_history_and_the_user_s_history_file() {
+    let sandbox = Sandbox::new();
+    write(
+        &sandbox.home.join(".bash_profile"),
+        "PS1='$ '\nunset PROMPT_COMMAND\n\
+         HISTCONTROL=ignorespace:ignoredups\nHISTIGNORE='ls:secret *'\n",
+    );
+    write(&sandbox.home.join(".bash_history"), "from before\n");
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+
+    run_commands(
+        &sandbox,
+        &session,
+        &mut attacher,
+        &[
+            "echo one",
+            " echo hidden",
+            "echo one",
+            "ls",
+            "secret stuff",
+            "for i in 1 2; do\necho $i\ndone",
+            "echo two",
+        ],
+    );
+
+    let session_history = session_dir(&sandbox, &session).join("shell/bash_history");
+    let wanted = "echo one\nfor i in 1 2; do echo $i; done\necho two\n";
+    assert_eq!(fs::read_to_string(&session_history).unwrap(), wanted);
+    // The user's file has them while the Session runs, after what it had.
+    assert_eq!(
+        fs::read_to_string(sandbox.home.join(".bash_history")).unwrap(),
+        format!("from before\n{wanted}")
+    );
+}
+
+#[test]
+fn history_keeps_timestamps_and_a_profile_that_appends_history_itself() {
+    let sandbox = Sandbox::new();
+    // A common way to share history between terminals.
+    write(
+        &sandbox.home.join(".bash_profile"),
+        "PS1='$ '\nPROMPT_COMMAND='history -a; history -n'\n\
+         HISTTIMEFORMAT='%F %T '\nHISTFILE=~/.my_history\n",
+    );
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+
+    run_commands(&sandbox, &session, &mut attacher, &["echo one", "echo two"]);
+
+    let history = fs::read_to_string(sandbox.home.join(".my_history")).unwrap();
+    let commands: Vec<&str> = history
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(commands, ["echo one", "echo two"], "{history}");
+    let stamps = history
+        .lines()
+        .filter(|line| line.len() > 1 && line[1..].bytes().all(|b| b.is_ascii_digit()))
+        .count();
+    assert_eq!(stamps, 2, "{history}");
+    assert!(!sandbox.home.join(".bash_history").exists());
+}
+
+#[test]
+fn the_session_s_own_history_is_deleted_when_the_session_ends() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    run_commands(&sandbox, &session, &mut attacher, &["echo kept"]);
+    let session_history = session_dir(&sandbox, &session).join("shell/bash_history");
+    assert_eq!(fs::read_to_string(&session_history).unwrap(), "echo kept\n");
+
+    attacher.type_bytes(b"exit\n");
+    attacher.wait();
+
+    assert!(!session_history.exists());
+    // The user's history file keeps the Session's commands, and bash adds
+    // the last one on its way out, as it always does.
+    assert_eq!(
+        fs::read_to_string(sandbox.home.join(".bash_history")).unwrap(),
+        "echo kept\nexit\n"
+    );
+}

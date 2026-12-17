@@ -10,6 +10,11 @@
 //! - `reports`: a FIFO, the private channel from the shell to the worker.
 //!   The worker holds it open for reading and writing, so it never sees an
 //!   end of file and a writer never blocks on opening it.
+//! - `bash_history`: the Session's own history, in bash's format. The shell
+//!   appends each prompt's new commands (`history -a`) before it reports;
+//!   on the report the worker appends the same bytes to the user's history
+//!   file. It is deleted with the rest of the Session's state when the
+//!   Session Ends.
 //!
 //! # Prompt reports
 //!
@@ -32,8 +37,10 @@
 //! prompt.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use neno_proto::PromptState;
@@ -57,6 +64,9 @@ const BASH_FILE: &str = "neno.bash";
 /// The FIFO's name inside [`DIR`].
 const REPORTS: &str = "reports";
 
+/// The Session's own bash history, inside [`DIR`].
+const BASH_HISTORY: &str = "bash_history";
+
 /// The longest record the worker waits for. A real one holds two paths and
 /// a few numbers.
 const MAX_RECORD: usize = 64 * 1024;
@@ -76,6 +86,15 @@ pub struct Integration {
     reports: pipe::Receiver,
     /// Bytes of a record not yet ended.
     pending: Vec<u8>,
+    /// The Session's own history file.
+    history: SessionHistory,
+}
+
+/// The Session's own history file, and how much of it the user's history
+/// file has been given.
+struct SessionHistory {
+    path: PathBuf,
+    copied: u64,
 }
 
 /// Prepares the integration for `shell` in a Session's state directory:
@@ -120,8 +139,10 @@ fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
             script.display()
         )));
     }
+    let history = dir.join(BASH_HISTORY);
     let mut text = b"# Written by neno-server for this Session.\n".to_vec();
     assign(&mut text, "__neno_reports", reports.as_os_str());
+    assign(&mut text, "__neno_history", history.as_os_str());
     text.extend_from_slice(BASH_SCRIPT.as_bytes());
     write_atomically(dir, BASH_FILE, &text)?;
     Ok((
@@ -132,6 +153,7 @@ fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
         Integration {
             reports: receiver,
             pending: Vec::new(),
+            history: SessionHistory::open(history),
         },
     ))
 }
@@ -236,6 +258,47 @@ impl Integration {
     }
 }
 
+impl SessionHistory {
+    /// Starts from the end of what the file holds already.
+    fn open(path: PathBuf) -> SessionHistory {
+        let copied = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+        SessionHistory { path, copied }
+    }
+
+    /// Appends what the shell added to the Session's history since the last
+    /// time to the user's history file, if the shell has one. A relative
+    /// one is relative to the shell's directory, as bash takes it.
+    fn copy_new(&mut self, histfile: Option<&Path>, cwd: Option<&Path>) -> io::Result<()> {
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let len = file.metadata()?.len();
+        if len <= self.copied {
+            self.copied = len;
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(self.copied))?;
+        let mut new = Vec::new();
+        file.take(len - self.copied).read_to_end(&mut new)?;
+        self.copied += new.len() as u64;
+        let Some(histfile) = histfile else {
+            return Ok(());
+        };
+        let histfile = match cwd {
+            Some(cwd) if histfile.is_relative() => cwd.join(histfile),
+            _ => histfile.to_owned(),
+        };
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(&histfile)?
+            .write_all(&new)
+    }
+}
+
 /// Waits until the shell has reported, or forever if it has no
 /// integration.
 pub async fn readable(integration: &Option<Integration>) -> io::Result<()> {
@@ -251,7 +314,31 @@ impl SessionState {
         let Some(integration) = &mut self.integration else {
             return;
         };
-        for report in integration.read() {
+        let shell = self.record.shell.pid;
+        let mut reports = integration.read();
+        reports.retain(|report| {
+            let ours = report.pid == shell;
+            if !ours {
+                log(format_args!(
+                    "ignored a prompt report from PID {}, not the shell",
+                    report.pid
+                ));
+            }
+            ours
+        });
+        for report in &reports {
+            // Before the report counts, so whoever sees the prompt also
+            // finds its commands in the user's history file.
+            let copied = integration
+                .history
+                .copy_new(report.histfile.as_deref(), report.cwd.as_deref());
+            if let Err(error) = copied {
+                log(format_args!(
+                    "cannot add to the user's history file: {error}"
+                ));
+            }
+        }
+        for report in reports {
             self.on_prompt(report);
         }
     }
@@ -259,13 +346,6 @@ impl SessionState {
     /// One prompt: remember how the last command ended and where the shell
     /// is now.
     fn on_prompt(&mut self, report: PromptReport) {
-        if report.pid != self.record.shell.pid {
-            log(format_args!(
-                "ignored a prompt report from PID {}, not the shell",
-                report.pid
-            ));
-            return;
-        }
         let prompts = self.prompt.as_ref().map_or(0, |prompt| prompt.prompts) + 1;
         self.prompt = Some(PromptState {
             shell: report.shell,
