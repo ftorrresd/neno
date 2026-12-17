@@ -3,7 +3,11 @@
 //!
 //! OpenSSH, PKCS#8 and PEM keys are made with `ssh-keygen` at test time.
 //! PuTTY keys can't be: `tests/keys/*.ppk` were made with puttygen 0.81,
-//! along with their `.pub` files (`puttygen -O public-openssh`).
+//! along with their `.pub` files (`puttygen -O public-openssh`). Hardware
+//! security keys can't be either without a token: `tests/keys/sk-*` are
+//! OpenSSH `sk-ssh-ed25519@openssh.com` and `sk-ecdsa-sha2-nistp256@openssh.com`
+//! key files written byte by byte, with a random key handle (the ECDSA one
+//! then encrypted with `ssh-keygen -p`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -232,4 +236,28 @@ async fn a_missing_or_unreadable_file_says_which_file() {
         .unwrap_err();
     assert!(matches!(error, KeyFileError::Invalid { .. }), "{error:?}");
     assert!(error.to_string().contains("not-a-key"), "{error}");
+}
+
+/// A hardware security key's file holds only a handle for the token, so
+/// it can't sign without an ssh-agent: loading it says so, before asking
+/// for any passphrase.
+#[tokio::test]
+async fn a_security_key_file_is_not_supported_without_an_agent() {
+    for name in ["sk-ed25519", "sk-ecdsa-encrypted"] {
+        let path = fixture(name);
+        let prompter = ScriptedPassphrases::new(&[Some(PASSPHRASE)]);
+        let error = load_private_key(&path, &prompter).await.unwrap_err();
+        assert!(
+            matches!(error, KeyFileError::SecurityKey { .. }),
+            "{name}: {error:?}"
+        );
+        assert!(prompter.requests().is_empty(), "{name}");
+        let message = error.to_string();
+        assert!(
+            message.contains(name)
+                && message.contains("hardware security key")
+                && message.contains("not supported without an ssh-agent"),
+            "{message}"
+        );
+    }
 }

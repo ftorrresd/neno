@@ -9,6 +9,7 @@
 //! lists them.
 
 use std::fmt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ssh2_config::{
@@ -38,6 +39,19 @@ impl ConfigWarning {
             directive: directive.into(),
             message,
         }
+    }
+
+    /// A `CertificateFile` that no `IdentityFile` holds the key of (or
+    /// that can't be read).
+    pub(in crate::ssh) fn unpaired_certificate(path: &Path) -> ConfigWarning {
+        ConfigWarning::new(
+            "CertificateFile",
+            format!(
+                "CertificateFile {} is not used: neno offers a certificate only together with \
+                 the IdentityFile of its key, and none matches it",
+                path.display()
+            ),
+        )
     }
 }
 
@@ -119,11 +133,6 @@ const RULES: &[Rule] = &[
                 .is_some_and(|provider| provider != "internal")
         },
         "is not supported: use an ssh-agent for security keys",
-    ),
-    (
-        "CertificateFile",
-        |p| p.certificate_file.as_ref().is_some_and(|f| !f.is_empty()),
-        "is not supported yet: keys are offered without these certificates",
     ),
     // How the Host's key is checked.
     (

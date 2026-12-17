@@ -11,13 +11,21 @@ use std::path::PathBuf;
 use sha1::{Digest, Sha1};
 use ssh2_config::{HostParams, HostQuery, ParseRule, PubkeyAuthentication};
 
-use super::client::{AgentSocket, AuthMethod, SshTarget};
+use russh::keys::ssh_key::public::KeyData;
+
+use super::auth::{AgentSocket, AuthMethod};
+use super::client::SshTarget;
+use super::key_file::{load_certificate, public_key_of};
 use super::known_hosts::KnownHostsFiles;
 
 mod warnings;
 
 pub use warnings::ConfigWarning;
 use warnings::SkippedMatches;
+
+/// `PreferredAuthentications` when ssh_config doesn't set it (OpenSSH 9.9).
+const DEFAULT_PREFERRED_AUTHENTICATIONS: &str =
+    "gssapi-with-mic,hostbased,publickey,keyboard-interactive,password";
 
 /// The key files `ssh` tries when ssh_config names none (OpenSSH 9.9; the
 /// XMSS and DSA keys it also lists can't be used by neno).
@@ -228,7 +236,8 @@ impl SshConfig {
         };
         let mut target = SshTarget::new(host.clone(), port, user.clone(), known_hosts);
         target.host_key_alias = params.host_key_alias.clone();
-        target.auth = self.auth_methods(&params, &tokens)?;
+        let (auth, certificate_warnings) = self.auth_methods(&params, &tokens)?;
+        target.auth = auth;
         if let Some(timeout) = params.connect_timeout.filter(|t| !t.is_zero()) {
             target.connect_timeout = timeout;
         }
@@ -237,12 +246,15 @@ impl SshConfig {
         if let Some(interval) = params.server_alive_interval.filter(|i| !i.is_zero()) {
             target.keepalive_interval = Some(interval);
         }
+        if let Some(attempts) = params.number_of_password_prompts {
+            target.password_attempts = u32::try_from(attempts).unwrap_or(u32::MAX);
+        }
         if let Some(count) = params.server_alive_count_max {
             target.keepalive_max = count.max(1);
         }
         Ok(ResolvedHost {
             target,
-            warnings: warnings::warnings(&params, &skipped),
+            warnings: [warnings::warnings(&params, &skipped), certificate_warnings].concat(),
         })
     }
 
@@ -277,17 +289,51 @@ impl SshConfig {
         Ok(paths)
     }
 
-    /// Public-key authentication as `ssh` does it: the agent's keys for the
-    /// identity files first, then (without `IdentitiesOnly`) its other
-    /// keys, then the identity files themselves.
+    /// The authentication methods `ssh` would use, in
+    /// `PreferredAuthentications` order (by default publickey, then
+    /// keyboard-interactive, then password), each unless turned off. Also
+    /// the warnings for certificate files neno can't offer.
     fn auth_methods(
         &self,
         params: &HostParams,
         tokens: &Tokens<'_>,
-    ) -> Result<Vec<AuthMethod>, SshConfigError> {
-        if params.pubkey_authentication == Some(PubkeyAuthentication::No) {
-            return Ok(Vec::new());
+    ) -> Result<(Vec<AuthMethod>, Vec<ConfigWarning>), SshConfigError> {
+        let mut public_key = Vec::new();
+        let mut warnings = Vec::new();
+        if params.pubkey_authentication != Some(PubkeyAuthentication::No) {
+            (public_key, warnings) = self.public_key_methods(params, tokens)?;
         }
+        let mut keyboard_interactive = (params.kbd_interactive_authentication != Some(false))
+            .then_some(AuthMethod::KeyboardInteractive);
+        let mut password =
+            (params.password_authentication != Some(false)).then_some(AuthMethod::Password);
+        let preferred = params
+            .preferred_authentications
+            .as_deref()
+            .unwrap_or(DEFAULT_PREFERRED_AUTHENTICATIONS);
+        let mut methods = Vec::new();
+        for name in preferred.split(',').map(str::trim) {
+            match name {
+                "publickey" => methods.append(&mut public_key),
+                "keyboard-interactive" => methods.extend(keyboard_interactive.take()),
+                "password" => methods.extend(password.take()),
+                // GSSAPI and host-based logins are named by their own
+                // warnings, if turned on.
+                _ => {}
+            }
+        }
+        Ok((methods, warnings))
+    }
+
+    /// Public-key authentication as `ssh` does it: the agent's keys for the
+    /// identity files first, then (without `IdentitiesOnly`) its other
+    /// keys, then the identity files themselves, each with the
+    /// `CertificateFile` that certifies its key, if any, just before it.
+    fn public_key_methods(
+        &self,
+        params: &HostParams,
+        tokens: &Tokens<'_>,
+    ) -> Result<(Vec<AuthMethod>, Vec<ConfigWarning>), SshConfigError> {
         let key_files: Vec<PathBuf> = match &params.identity_file {
             Some(files) => files
                 .iter()
@@ -299,6 +345,16 @@ impl SshConfig {
                 .filter(|path| path.exists())
                 .collect(),
         };
+        // Each certificate file, with the key it certifies if it can be read.
+        let mut certificates: Vec<(PathBuf, Option<KeyData>)> = Vec::new();
+        for file in params.certificate_file.iter().flatten() {
+            let path = tokens.path("CertificateFile", &file.to_string_lossy())?;
+            let key = load_certificate(&path)
+                .ok()
+                .map(|certificate| certificate.public_key().clone());
+            certificates.push((path, key));
+        }
+
         let mut methods = Vec::new();
         if let Some(socket) = self.agent_socket(params, tokens)? {
             if !key_files.is_empty() {
@@ -311,8 +367,31 @@ impl SshConfig {
                 methods.push(AuthMethod::Agent(socket));
             }
         }
-        methods.extend(key_files.into_iter().map(AuthMethod::KeyFile));
-        Ok(methods)
+        let mut paired = vec![false; certificates.len()];
+        for key_file in key_files {
+            let key = public_key_of(&key_file);
+            for (index, (certificate, certified)) in certificates.iter().enumerate() {
+                let matches = match (&key, certified) {
+                    (Some(key), Some(certified)) => key.key_data() == certified,
+                    _ => false,
+                };
+                if matches && !paired[index] {
+                    paired[index] = true;
+                    methods.push(AuthMethod::Certificate {
+                        certificate: certificate.clone(),
+                        key: key_file.clone(),
+                    });
+                }
+            }
+            methods.push(AuthMethod::KeyFile(key_file));
+        }
+        let warnings = certificates
+            .iter()
+            .zip(paired)
+            .filter(|(_, paired)| !paired)
+            .map(|((path, _), _)| ConfigWarning::unpaired_certificate(path))
+            .collect();
+        Ok((methods, warnings))
     }
 
     /// The agent `IdentityAgent` names: `none`, `SSH_AUTH_SOCK` (the
