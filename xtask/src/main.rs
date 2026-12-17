@@ -88,11 +88,19 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// Runs neno-render's golden-image tests, rewriting the images when
-/// `update` is set.
+/// Runs neno-render's golden-image tests (the terminal's and the
+/// widgets'), rewriting the images when `update` is set.
 fn golden(update: bool) -> Result<(), String> {
     let mut command = cargo();
-    command.args(["test", "--package", "neno-render", "--test", "golden"]);
+    command.args([
+        "test",
+        "--package",
+        "neno-render",
+        "--test",
+        "golden",
+        "--test",
+        "ui_golden",
+    ]);
     if update {
         command.env("NENO_UPDATE_GOLDEN", "1");
     }
