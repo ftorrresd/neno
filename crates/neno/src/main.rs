@@ -6,8 +6,11 @@
 //! `neno config path|check|schema` work without a display, so that users
 //! and coding agents can find and check the config file, and `neno skill
 //! install` installs the skill that teaches coding agents to edit it
-//! (ADR 0013).
+//! (ADR 0013). So do `neno --version` and `neno --doctor` ([`doctor`]),
+//! which says what keeps neno from working here: the display libraries are
+//! loaded only when a window opens (ADR 0010).
 
+mod doctor;
 mod skill;
 
 use std::io::{ErrorKind, Write};
@@ -28,6 +31,7 @@ use neno_client_core::ssh::SshConfig;
 #[command(
     name = "neno",
     about = "A terminal whose shells live on remote Hosts",
+    version = neno_client_core::RELEASE_ID,
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -36,6 +40,11 @@ struct Cli {
     /// takes it. Logs in with key files and the ssh-agent.
     #[arg(long, value_name = "HOST")]
     connect: Option<String>,
+    /// Check this computer for what keeps neno from working (the display,
+    /// display libraries, the config file) and explain each problem. Works
+    /// without a display. Exits with status 1 if anything is an error.
+    #[arg(long, conflicts_with = "connect")]
+    doctor: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -96,6 +105,7 @@ fn main() -> ExitCode {
         Some(Command::Skill {
             command: SkillCommand::Install { dir },
         }) => skill_install(dir),
+        None if cli.doctor => doctor::run(),
         None => match cli.connect {
             Some(host) => connect(&host),
             None => {
