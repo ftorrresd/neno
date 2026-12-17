@@ -149,6 +149,23 @@ mod tests {
     }
 
     #[test]
+    fn a_binding_matches_the_character_the_key_types_on_the_layout() {
+        let text = "[keys]\n\"tab.new\" = \"Ctrl+Shift+Y\"\n";
+        let config = Config::parse(text, &Default::default()).unwrap().config;
+        let commands = Commands::from_config(&config);
+        let mut router = KeyRouter::default();
+        // On a German keyboard, the key where US keyboards have Z types Y.
+        let german_y = press(Key::Z, 'y', Mods::CTRL | Mods::SHIFT);
+        let german_z = press(Key::Y, 'z', Mods::CTRL | Mods::SHIFT);
+
+        assert_eq!(
+            router.route(&german_y, &commands),
+            KeyTarget::Command(CommandId::new("tab.new").unwrap())
+        );
+        assert_eq!(router.route(&german_z, &commands), KeyTarget::Terminal);
+    }
+
+    #[test]
     fn other_keys_and_their_releases_reach_the_terminal() {
         let commands = Commands::default();
         let mut router = KeyRouter::default();
