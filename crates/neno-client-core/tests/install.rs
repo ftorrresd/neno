@@ -476,3 +476,33 @@ fn noisy_login_scripts_are_explained_on_debian_11() {
 fn noisy_login_scripts_are_explained_on_almalinux_9() {
     noisy_login_scripts(Distro::AlmaLinux9);
 }
+
+#[test]
+fn an_unsupported_platform_is_explained_on_ubuntu_24_04() {
+    let Some(fixture) = Fixture::start(Distro::Ubuntu2404, HostOptions::default()) else {
+        return;
+    };
+    // This Host claims to be an ARM machine.
+    fixture.sh(
+        TEST_USER,
+        r#"real=$(command -v uname) && mkdir -p ~/fake &&
+printf '#!/bin/sh\ncase $1 in -m) echo aarch64 ;; *) exec %s "$@" ;; esac\n' "$real" > ~/fake/uname &&
+chmod +x ~/fake/uname && sed -i '1i PATH=$HOME/fake:$PATH' ~/.bashrc"#,
+    );
+    runtime().block_on(async {
+        let connection = fixture.connect().await;
+        let error = ensure_installed(&connection, &fixture.release, &InstallOptions::default())
+            .await
+            .expect_err("an ARM Host");
+        match &error {
+            InstallError::UnsupportedPlatform { os, arch } => {
+                assert_eq!((os.as_str(), arch.as_str()), ("Linux", "aarch64"))
+            }
+            other => panic!("expected UnsupportedPlatform, got {other:?}"),
+        }
+        assert_eq!(
+            error.to_string(),
+            "this Host runs Linux on aarch64, but neno-server is only available for Linux on x86_64"
+        );
+    });
+}
