@@ -1,12 +1,10 @@
-//! Input from a window to its active Tab's Session: keys (unless neno
-//! takes them for a command), the mouse in the modes the program asked
-//! for, the wheel, and focus reports.
+//! Input from a window to its active Tab's Session: keys neno didn't take
+//! for a command, the mouse in the modes the program asked for, the wheel,
+//! and focus reports.
 //!
-//! - Keys go through the `[keys]` bindings first. A key bound to a command
-//!   never reaches the terminal, nor do its repeats and its release (which
-//!   the Kitty keyboard protocol would otherwise report); every other key
-//!   is encoded for the terminal's modes (cursor and keypad modes, the
-//!   Kitty keyboard protocol) by libghostty-vt's key encoder.
+//! - Keys are encoded for the terminal's modes (cursor and keypad modes,
+//!   the Kitty keyboard protocol) by libghostty-vt's key encoder; typing
+//!   scrolls the viewport back to the live screen.
 //! - The mouse is reported while the program tracks it, as libghostty-vt's
 //!   mouse encoder formats it, except with Shift held (kept for selecting
 //!   text) unless the program asked for Shift too (XTSHIFTESCAPE).
@@ -16,12 +14,10 @@
 //!   through the scrollback.
 
 use neno_client_core::bridge::AttachedSession;
-use neno_commands::{KeyBindings, KeyRoute, Registry};
 use neno_platform::{MouseButton, PointerAction, PointerEvent, ScrollDelta};
-use neno_render::ui::KeyInput;
 use neno_vt::{
-    Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseButton as VtButton, MouseEncoder,
-    MouseEvent, MouseGeometry, Screen,
+    KeyEncoder, KeyEvent, Mods, MouseAction, MouseButton as VtButton, MouseEncoder, MouseEvent,
+    MouseGeometry, Screen,
 };
 
 /// Lines a wheel notch scrolls.
@@ -48,9 +44,6 @@ pub(crate) enum Pointed {
 
 /// A window's input state, for whichever Tab is active.
 pub(crate) struct Input {
-    bindings: KeyBindings,
-    /// Keys whose press neno took: their repeats and release are its too.
-    taken: Vec<Key>,
     keys: KeyEncoder,
     mouse: MouseEncoder,
     /// Buttons held, in the order pressed.
@@ -61,11 +54,8 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    /// Input with the default key bindings.
     pub fn new() -> Input {
         Input {
-            bindings: KeyBindings::defaults(&Registry::builtin()),
-            taken: Vec::new(),
             keys: KeyEncoder::new().expect("a key encoder"),
             mouse: MouseEncoder::new().expect("a mouse encoder"),
             held: Vec::new(),
@@ -74,53 +64,9 @@ impl Input {
         }
     }
 
-    /// Uses `bindings` from now on (the config file's `[keys]`).
-    #[allow(dead_code)] // The config's `[keys]` reach windows with ticket 31.
-    pub fn set_bindings(&mut self, bindings: KeyBindings) {
-        self.bindings = bindings;
-    }
-
-    /// Where a key goes; `None` when neno took its press, so it goes
-    /// nowhere. With the palette open, every key is the palette's.
-    pub fn route(&mut self, key: &KeyEvent, palette_open: bool) -> Option<KeyRoute> {
-        if key.action == KeyAction::Release {
-            let taken = self.taken.iter().position(|k| *k == key.key);
-            return match taken {
-                Some(i) => {
-                    self.taken.swap_remove(i);
-                    None
-                }
-                None => Some(KeyRoute::Terminal),
-            };
-        }
-        let route = KeyInput::from_vt(key)
-            .and_then(|input| input.event)
-            .map_or(KeyRoute::Terminal, |event| {
-                self.bindings.route(&event, palette_open)
-            });
-        let taken = self.taken.iter().position(|k| *k == key.key);
-        match (route, taken) {
-            // Held down after its modifiers came up: still neno's.
-            (KeyRoute::Terminal, Some(_)) if key.action == KeyAction::Repeat => None,
-            // Pressed again (its release went elsewhere): the program's.
-            (route @ KeyRoute::Terminal, Some(i)) => {
-                self.taken.swap_remove(i);
-                Some(route)
-            }
-            (route @ KeyRoute::Terminal, None) => Some(route),
-            (route, taken) => {
-                if taken.is_none() {
-                    self.taken.push(key.key);
-                }
-                Some(route)
-            }
-        }
-    }
-
-    /// Forgets keys held when the window loses focus: their releases go
-    /// elsewhere.
+    /// Forgets the buttons held when the window loses focus: their
+    /// releases go elsewhere.
     pub fn focus_lost(&mut self) {
-        self.taken.clear();
         self.held.clear();
     }
 

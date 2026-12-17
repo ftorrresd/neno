@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession};
 use neno_client_core::config::Host;
-use neno_commands::KeyRoute;
 use neno_platform::Event;
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, Fonts, GridSize};
@@ -133,25 +132,21 @@ impl Connection {
                 surface.request_redraw();
             }
             Event::Redraw => self.draw(surface),
-            Event::Key(key) => match self.input.route(&key, false) {
-                Some(KeyRoute::Terminal) => {
-                    let Connection {
-                        tabs,
-                        active,
-                        input,
-                        ..
-                    } = self;
-                    let session = active_session(tabs, *active);
-                    if let Some(session) = session
-                        && input.key(&key, session)
-                    {
-                        surface.request_redraw();
-                    }
+            Event::Key(key) => {
+                // Keys bound to neno's commands are taken here first once
+                // there are commands (command-palette ticket 01).
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                if let Some(session) = active_session(tabs, *active)
+                    && input.key(&key, session)
+                {
+                    surface.request_redraw();
                 }
-                Some(KeyRoute::Command(id)) => self.command(id.as_str(), surface),
-                // The palette's keys (its ticket), and keys neno took.
-                Some(_) | None => {}
-            },
+            }
             Event::ImePreedit { text, cursor } => {
                 self.view.set_preedit(&text, cursor);
                 surface.request_redraw();
@@ -355,13 +350,6 @@ impl Connection {
             .map(Box::new);
             inbox.post(Message::Attached { tab: id, result });
         });
-    }
-
-    /// Runs the command a key is bound to. The commands come with their
-    /// tickets (the palette, Tabs, the clipboard); until then a bound key
-    /// does nothing, and still never reaches the terminal.
-    fn command(&mut self, id: &str, surface: &mut dyn Surface) {
-        let _ = (id, surface);
     }
 
     fn detach_later(&self, mut session: Box<neno_client_core::bridge::AttachedSession>) {

@@ -1702,7 +1702,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "neno-client-core",
- "neno-commands",
  "neno-platform",
  "neno-proto",
  "neno-render",

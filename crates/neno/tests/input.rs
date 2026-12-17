@@ -45,11 +45,6 @@ fn expect(window: &mut Window, expected: &str) {
     assert_eq!(received(window), expected);
 }
 
-fn with_mods(mut event: KeyEvent, mods: Mods) -> KeyEvent {
-    event.mods = mods;
-    event
-}
-
 fn release(mut event: KeyEvent) -> KeyEvent {
     event.action = KeyAction::Release;
     event.text.clear();
@@ -108,45 +103,6 @@ fn kitty_keyboard_protocol_reports_presses_and_releases() {
     shift.mods = Mods::empty();
     key(&mut window, release(shift));
     expect(&mut window, "^[[97u^[[97;1:3u^[[57441;2u^[[57441;1:3u");
-}
-
-/// Ctrl+Shift+P opens the command palette, by default.
-fn palette_key() -> KeyEvent {
-    with_mods(press(Key::P, "P", Some('p')), Mods::CTRL | Mods::SHIFT)
-}
-
-#[test]
-fn keys_bound_to_commands_never_reach_the_terminal() {
-    let mut window = program("");
-    key(&mut window, palette_key());
-    // Ctrl+PageDown: the next Tab.
-    key(
-        &mut window,
-        with_mods(press(Key::PageDown, "", None), Mods::CTRL),
-    );
-    // An unbound Ctrl+Shift combination reaches the program (as a CSI u
-    // sequence: there is no control character for it).
-    key(
-        &mut window,
-        with_mods(press(Key::X, "X", Some('x')), Mods::CTRL | Mods::SHIFT),
-    );
-    key(&mut window, typing("z").remove(0));
-    expect(&mut window, "^[[120;6uz");
-}
-
-#[test]
-fn repeats_and_releases_of_a_bound_key_never_reach_the_terminal() {
-    let mut window = program("\\033[>11u");
-    let bound = palette_key();
-    key(&mut window, bound.clone());
-    let mut repeat = bound.clone();
-    repeat.action = KeyAction::Repeat;
-    key(&mut window, repeat);
-    key(&mut window, release(bound));
-    let z = typing("z").remove(0);
-    key(&mut window, z.clone());
-    key(&mut window, release(z));
-    expect(&mut window, "^[[122u^[[122;1:3u");
 }
 
 #[test]
