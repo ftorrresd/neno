@@ -16,6 +16,8 @@ usage: cargo xtask <command>
 
 commands:
   build-server [--release-id ID]   build the static neno-server (release, musl)
+  golden [--update]                check the renderer's golden images; --update
+                                   rewrites them (review the PNG diff)
   ci test                          cargo test --workspace (no containers, no display)
   ci static-server [--release-id ID]
                                    build neno-server and audit that it is fully static
@@ -33,6 +35,8 @@ fn main() -> ExitCode {
         ["build-server", rest @ ..] => {
             build_server(release_id(rest)).map(|path| println!("{}", path.display()))
         }
+        ["golden"] => golden(false),
+        ["golden", "--update"] => golden(true),
         ["ci", "test"] => ci_test(),
         ["ci", "static-server", rest @ ..] => ci_static_server(release_id(rest)),
         ["ci", "hosts", rest @ ..] => ci_hosts(rest),
@@ -82,6 +86,17 @@ fn run(command: &mut Command) -> Result<(), String> {
     } else {
         Err(format!("{command:?} failed: {status}"))
     }
+}
+
+/// Runs neno-render's golden-image tests, rewriting the images when
+/// `update` is set.
+fn golden(update: bool) -> Result<(), String> {
+    let mut command = cargo();
+    command.args(["test", "--package", "neno-render", "--test", "golden"]);
+    if update {
+        command.env("NENO_UPDATE_GOLDEN", "1");
+    }
+    run(&mut command)
 }
 
 /// Builds the static `neno-server` and returns its path.
