@@ -22,5 +22,14 @@ pub const STORAGE: &str = "storage";
 /// running Session of another Release (ADR 0009).
 pub const RELEASES: &str = "releases";
 
+/// `neno-server transfer --stdio` moves files between the Client and the
+/// Host (uploads, downloads and Drops; see "Transfers" in the messages'
+/// docs). A bridge announces it so a Client knows the command exists; the
+/// transfer channel announces it in its own `Hello`.
+pub const TRANSFER: &str = "transfer";
+
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, RELEASES];
+pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, RELEASES, TRANSFER];
+
+/// Everything a transfer channel of this Release offers.
+pub const TRANSFER_CHANNEL: &[&str] = &[TRANSFER];
