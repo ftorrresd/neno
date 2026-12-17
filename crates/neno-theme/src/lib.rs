@@ -1,5 +1,6 @@
 //! Themes for neno.
 
+mod catalogue;
 mod chrome;
 mod colours;
 mod diagnostic;
@@ -10,6 +11,9 @@ mod theme;
 mod toml_theme;
 mod xterm;
 
+pub use catalogue::{
+    BundledTheme, DEFAULT_THEME, ThemeSource, bundled_themes, default_theme, theme_sources,
+};
 pub use chrome::{Chrome, ChromeRole, MINIMUM_CONTRAST};
 pub use diagnostic::{Diagnostic, LoadedTheme, ThemeFileError};
 pub use files::read_ghostty_theme;
