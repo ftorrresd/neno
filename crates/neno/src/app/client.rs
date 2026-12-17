@@ -117,6 +117,8 @@ impl Client {
         match config.reload_if_changed() {
             None | Some(Reload::Unchanged) => return,
             Some(Reload::Applied) => {
+                // Windows opened from now on start with it.
+                self.look = Look::from_config(config.config());
                 for warning in config.live().warnings() {
                     eprintln!("neno: {}, {warning}", config.live().path().display());
                 }

@@ -121,11 +121,12 @@ impl Connection {
     }
 
     /// Takes the configuration in effect: the commands and the keys bound
-    /// to them. While the config file as saved can't be used, the window
+    /// to them, and the font. While the config file as saved can't be used, the window
     /// says so in its title (`neno config check` shows why); the last good
     /// configuration stays in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
+        self.set_font(&Look::from_config(config.config()).font, surface);
         let problem = config.problem();
         if problem != self.config_problem {
             self.config_problem = problem;

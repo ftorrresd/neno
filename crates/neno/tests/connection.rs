@@ -651,3 +651,20 @@ fn a_new_font_refits_the_window_and_its_session() {
     window.run("clear; stty size", &format!("{} {}", big.rows, big.cols));
     assert_eq!(window.surface.damage_misses, 0);
 }
+
+#[test]
+fn a_saved_font_applies_to_an_open_window() {
+    let mut config = ConfigFile::new("");
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    let small = grid(640, 400);
+    window.run("stty size", &format!("{} {}", small.rows, small.cols));
+
+    assert_eq!(config.save("[font]\nsize = 18\n"), Reload::Applied);
+    window.configure(&config.config);
+
+    let big = grid_in(&look_of("[font]\nsize = 18\n").font, 640, 400);
+    assert_ne!(small, big);
+    window.run("clear; stty size", &format!("{} {}", big.rows, big.cols));
+}
