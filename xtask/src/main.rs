@@ -175,6 +175,7 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-client-core", "install"),
     ("neno-client-core", "ssh_config"),
     ("neno-server", "hosts_session"),
+    ("neno-client-core", "auth"),
 ];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static

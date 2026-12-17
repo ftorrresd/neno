@@ -1534,6 +1534,7 @@ name = "neno-client-core"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "log",
  "neno-proto",
  "neno-test-hosts",
  "neno-vt",
