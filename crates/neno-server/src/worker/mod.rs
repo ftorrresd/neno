@@ -24,6 +24,7 @@ mod outbox;
 mod presentation;
 mod programs;
 mod pty;
+mod recovery;
 mod replay;
 mod saving;
 pub mod shell;
@@ -54,11 +55,12 @@ use tokio::time::Instant;
 
 use crate::identity::ProcessIdentity;
 use crate::layout::Layout;
-use crate::record::{SessionId, SessionRecord, ShellRecord, session_name};
+use crate::record::{LimitsRecord, SessionId, SessionRecord, ShellRecord, session_name};
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, ClientId, Clients};
 use integration::Integration;
 use presentation::Presentation;
+use recovery::{Banner, Recovery};
 pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
 use replay::ReplayBuffer;
 use saving::Saving;
@@ -235,85 +237,91 @@ impl Worker {
                 dir.display()
             )));
         }
-        // Recovering: what the Session's last worker recorded.
-        let previous = if args.recover {
-            Some(SessionRecord::read(&dir)?)
+        // Recovering: what the Session's last worker left.
+        let mut recovery = if args.recover {
+            Some(Recovery::read(&dir)?)
         } else {
             None
         };
-        let name = match (&previous, &args.name) {
-            (Some(previous), _) => previous.name.clone(),
+        let name = match (&recovery, &args.name) {
+            (Some(recovery), _) => recovery.previous.name.clone(),
             (None, Some(name)) => session_name(name).map_err(io::Error::other)?,
             (None, None) => None,
         };
-        let size = Size {
-            cols: args.cols.max(1),
-            rows: args.rows.max(1),
+        // A Recovered Session keeps its saved size unless the attacher
+        // that Recovers it gave one.
+        let size = match (args.cols, args.rows) {
+            (0, _) | (_, 0) => recovery
+                .as_ref()
+                .and_then(Recovery::saved_size)
+                .unwrap_or(Size { cols: 80, rows: 24 }),
+            (cols, rows) => Size { cols, rows },
         };
         let mut login = LoginShell::for_session(&session)?;
-        if let Some(cwd) = previous.as_ref().and_then(|previous| previous.cwd.as_ref()) {
-            if cwd.is_dir() {
-                login.cwd = cwd.clone();
-            } else {
-                log(format_args!(
-                    "the Session's working directory {} is gone; its shell starts in {}",
-                    cwd.display(),
-                    login.cwd.display()
-                ));
+        let mut cwd_warning = None;
+        if let Some(recovery) = &recovery {
+            let (cwd, warning) = recovery.working_directory(&login.cwd);
+            if warning.is_none() {
+                // The shell names it as the user did, through any symbolic
+                // links (shells take `PWD` if it leads to where they are).
+                login
+                    .env
+                    .push(("PWD".to_owned(), cwd.clone().into_os_string()));
             }
+            login.cwd = cwd;
+            cwd_warning = warning;
         }
-        // A Recovered Session starts a generation that neither its record
-        // nor its saved files have seen.
-        let generation = match &previous {
-            None => sync::FIRST_GENERATION,
-            Some(previous) => {
-                let saved = crate::saved::SavedFiles::list(&dir)?;
-                let newest_saved = saved
-                    .snapshots
-                    .iter()
-                    .chain(&saved.journals)
-                    .map(|position| position.generation)
-                    .max();
-                previous
-                    .generation
-                    .unwrap_or(sync::FIRST_GENERATION)
-                    .max(newest_saved.unwrap_or(sync::FIRST_GENERATION))
-                    + 1
-            }
-        };
+        let generation = recovery
+            .as_ref()
+            .map_or(sync::FIRST_GENERATION, |recovery| recovery.generation);
         let integration =
             integration::prepare(&dir, &login.path).map(|(injection, integration)| {
                 login.args = injection.args;
                 login.env.extend(injection.env);
                 integration
             });
-        let presentation = Presentation::fallback();
+        let presentation = recovery
+            .as_ref()
+            .and_then(Recovery::presentation)
+            .unwrap_or_else(Presentation::fallback);
+        let mut terminal = match &mut recovery {
+            Some(recovery) => {
+                let banner = Banner {
+                    cwd: login.cwd.clone(),
+                    history: integration.is_some(),
+                    cwd_warning,
+                };
+                recovery.terminal(size, &banner)
+            }
+            None => Terminal::new(size.cols, size.rows),
+        }
+        .map_err(io::Error::other)?;
+        terminal.set_side_effects(true).map_err(io::Error::other)?;
+        presentation
+            .apply(&mut terminal)
+            .map_err(io::Error::other)?;
         let pty = pty::open(size.cols, size.rows, presentation.cell)?;
         let shell = spawn_shell(&login, pty.slave)?;
         let shell_pid = shell
             .id()
             .ok_or_else(|| io::Error::other("the shell exited at once"))?;
-        let mut terminal = Terminal::new(size.cols, size.rows).map_err(io::Error::other)?;
-        terminal.set_side_effects(true).map_err(io::Error::other)?;
-        presentation
-            .apply(&mut terminal)
-            .map_err(io::Error::other)?;
         let listener = Listener::bind(&layout, &session)?;
         // Written before the record, whose directory sync covers it.
-        let saving = Saving::start(&dir, &session, args.saving, generation, size)?;
-        let record = SessionRecord {
+        let saving = match &recovery {
+            None => Saving::start(&dir, &session, args.saving, generation, size)?,
+            Some(_) => {
+                let snapshot = terminal.snapshot().map_err(io::Error::other)?;
+                Saving::start_recovered(&dir, &session, args.saving, generation, size, &snapshot)?
+            }
+        };
+        let current = SessionRecord {
             format: SessionRecord::FORMAT,
             session_id: session.as_str().to_owned(),
             release_id: ReleaseIdentity::current().release_id.to_owned(),
-            created_at: previous.as_ref().map_or_else(
-                || {
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs()
-                },
-                |previous| previous.created_at,
-            ),
+            created_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
             socket: listener.path.clone(),
             worker: ProcessIdentity::current()?,
             shell: ShellRecord {
@@ -324,6 +332,27 @@ impl Worker {
             cwd: Some(login.cwd.clone()),
             presentation: None,
             generation: Some(generation),
+            limits: Some(LimitsRecord {
+                replay_buffer: args.replay_buffer as u64,
+                storage_quota: args.saving.storage_quota,
+                snapshot_interval_ms: args.saving.snapshot_interval.as_millis() as u64,
+            }),
+        };
+        let record = match recovery {
+            None => current,
+            // Everything else in the Session's metadata (its creation time,
+            // presentation facts, and what later Releases add) stays.
+            Some(recovery) => SessionRecord {
+                format: current.format,
+                release_id: current.release_id,
+                socket: current.socket,
+                worker: current.worker,
+                shell: current.shell,
+                cwd: current.cwd,
+                generation: current.generation,
+                limits: current.limits,
+                ..recovery.previous
+            },
         };
         record.write(&dir)?;
         log(format_args!(

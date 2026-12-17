@@ -46,7 +46,7 @@ pub fn recover_session(
     if record.worker.is_running() {
         return Ok(());
     }
-    create::recover_worker(layout, session, size)
+    create::recover_worker(layout, session, &record, size)
 }
 
 /// Takes the Session's recovery lock, waiting up to [`LOCK_WAIT`]. Dropping

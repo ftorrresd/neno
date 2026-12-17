@@ -10,7 +10,163 @@
 
 mod common;
 
-use common::{Sandbox, is_running, kill};
+use std::time::Duration;
+
+use common::{Sandbox, TIMEOUT, is_running, kill};
+use neno_client_core::bridge::{
+    AttachOptions, AttachedSession, Bridge, BridgeOptions, ClientIdentity, Launcher, NewSession,
+    SessionEvent, SessionState,
+};
+
+// ---- The client core's Session API over local bridges (Seam 1) ----
+
+/// A bridge started the way a Client starts one over SSH, with the
+/// sandbox's environment as it is now (after a reboot, a Client connects
+/// again and gets a new bridge).
+async fn connect(sandbox: &Sandbox, client: &str) -> Bridge {
+    let launcher = Launcher::Local {
+        program: common::server_bin().into(),
+        env: sandbox
+            .env()
+            .into_iter()
+            .map(|(name, value)| (name.into(), value))
+            .collect(),
+    };
+    let options = BridgeOptions {
+        client: ClientIdentity::new(client),
+        request_timeout: TIMEOUT,
+        ..BridgeOptions::default()
+    };
+    Bridge::start(launcher, options)
+        .await
+        .expect("start the bridge")
+}
+
+async fn create(bridge: &Bridge, sandbox: &Sandbox, name: Option<&str>) -> String {
+    let session = bridge
+        .create_session(&NewSession {
+            name: name.map(str::to_owned),
+            ..NewSession::default()
+        })
+        .await
+        .expect("create a Session");
+    sandbox.track(&session.session_id);
+    session.session_id
+}
+
+fn sized(cols: u16, rows: u16) -> AttachOptions {
+    AttachOptions {
+        cols,
+        rows,
+        ..AttachOptions::default()
+    }
+}
+
+/// The replica's screen, scrollback included.
+fn screen(session: &AttachedSession) -> String {
+    session
+        .terminal()
+        .map(|terminal| terminal.screen_text().unwrap())
+        .unwrap_or_default()
+}
+
+/// Applies events until the replica's screen (with scrollback) holds
+/// `text`.
+async fn wait_for_text(session: &mut AttachedSession, text: &str) {
+    let mut seen = Vec::new();
+    let found = tokio::time::timeout(TIMEOUT, async {
+        while !screen(session).contains(text) {
+            match session.next_event().await {
+                Some(event) => seen.push(event),
+                None => return,
+            }
+        }
+    })
+    .await;
+    assert!(
+        found.is_ok() && screen(session).contains(text),
+        "{text:?} never showed up; events {seen:?}; the screen:\n{}",
+        screen(session)
+    );
+}
+
+/// Applies events until one matches, and returns it.
+async fn wait_for_event(
+    session: &mut AttachedSession,
+    what: &str,
+    matches: impl Fn(&SessionEvent) -> bool,
+) -> SessionEvent {
+    let mut seen = Vec::new();
+    let found = tokio::time::timeout(TIMEOUT, async {
+        while let Some(event) = session.next_event().await {
+            if matches(&event) {
+                return Some(event);
+            }
+            seen.push(event);
+        }
+        None
+    })
+    .await;
+    match found {
+        Ok(Some(event)) => event,
+        _ => panic!("no {what}; events {seen:?}"),
+    }
+}
+
+/// Types a command and waits for its output.
+async fn run(session: &mut AttachedSession, command: &str, output: &str) {
+    session
+        .input(format!("{command}\n").into_bytes())
+        .expect("type");
+    wait_for_text(session, output).await;
+}
+
+/// Lets output that is still arriving reach the replica.
+async fn settle(session: &mut AttachedSession) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while session.try_next_event().is_some() {}
+}
+
+/// The digest of the worker's terminal, compared with the replica's.
+async fn digest_agrees(session: &mut AttachedSession) -> Option<bool> {
+    session.request_digest().unwrap();
+    match wait_for_event(session, "a digest", |e| {
+        matches!(e, SessionEvent::Digest { .. })
+    })
+    .await
+    {
+        SessionEvent::Digest { agrees, .. } => agrees,
+        _ => unreachable!(),
+    }
+}
+
+/// The value a command printed after `marker=`, on a line of its own.
+async fn ask(session: &mut AttachedSession, marker: &str, expression: &str) -> String {
+    run(
+        session,
+        &format!("echo {marker}=\"{expression}\""),
+        &format!("{marker}="),
+    )
+    .await;
+    settle(session).await;
+    let text = screen(session);
+    text.lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(&format!("{marker}=")))
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+/// The first line holding `needle`, counted from the top of the
+/// scrollback.
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle:?} in:\n{text}"))
+}
+
+// ---- Interrupted ----
 
 #[test]
 fn a_worker_from_an_earlier_boot_is_interrupted() {
@@ -86,4 +242,56 @@ fn machines_sharing_a_home_never_see_each_others_sessions() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["session_id"], on_a.as_str());
     assert_eq!(listed[0]["state"], "interrupted");
+}
+
+// ---- Recovering ----
+
+#[tokio::test]
+async fn attaching_brings_back_the_screen_and_scrollback_under_a_banner() {
+    let sandbox = Sandbox::booted();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, Some("build")).await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(&mut session, "seq -f 'old-line-%g' 1 200", "old-line-200").await;
+    run(&mut session, "echo before-$((40+2))", "before-42").await;
+    let old_shell: u32 = ask(&mut session, "shell", "$$").await.parse().unwrap();
+    bridge.close().await;
+
+    sandbox.reboot();
+    let bridge = connect(&sandbox, "desk").await;
+    let listed = bridge.list_sessions().await.unwrap();
+    assert_eq!(listed[0].state, SessionState::Interrupted);
+
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.expect("Recover");
+    assert_eq!(recovered.generation(), 2);
+    assert_eq!(recovered.name(), Some("build"));
+    wait_for_text(&mut recovered, "This machine restarted").await;
+    let text = screen(&recovered);
+    assert!(
+        text.lines().any(|line| line.trim_end() == "old-line-1"),
+        "the scrollback is back:\n{text:?}"
+    );
+    let old = line_of(&text, "before-42");
+    let banner = line_of(&text, "This machine restarted");
+    assert!(
+        old < banner,
+        "the banner comes after the old screen:\n{text}"
+    );
+    assert!(
+        text.contains("the programs running in this Session stopped."),
+        "{text}"
+    );
+    assert!(text.contains("Nothing was run again."), "{text}");
+
+    // A fresh login shell, below the banner.
+    let new_shell: u32 = ask(&mut recovered, "shell", "$$").await.parse().unwrap();
+    assert_ne!(new_shell, old_shell);
+    let text = screen(&recovered);
+    assert!(
+        banner < line_of(&text, &format!("shell={new_shell}")),
+        "{text}"
+    );
+    assert_eq!(digest_agrees(&mut recovered).await, Some(true));
+    let listed = bridge.list_sessions().await.unwrap();
+    assert_eq!(listed[0].state, SessionState::Running);
 }

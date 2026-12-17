@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::layout::{Layout, ensure_private_dir};
-use crate::record::{LOG_FILE, SessionId};
+use crate::record::{LOG_FILE, SessionId, SessionRecord};
 use crate::worker::SavingOptions;
 
 /// How long a worker may take to report that it is ready.
@@ -85,21 +85,33 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
 
 /// Starts a fresh worker for an Interrupted Session in its existing
 /// directory, which keeps its state whatever happens. Only
-/// [`crate::recover`] calls this, under the Session's lock. `size` is the
-/// attacher's; the worker starts at 80 × 24 otherwise.
+/// [`crate::recover`] calls this, under the Session's lock, with the
+/// Session's record. `size` is the attacher's; without one the Session keeps
+/// the size its screen was saved at. The Session keeps the limits it was
+/// created with (the defaults if its record predates them).
 pub fn recover_worker(
     layout: &Layout,
     session: &SessionId,
+    record: &SessionRecord,
     size: Option<(u16, u16)>,
 ) -> io::Result<()> {
-    let (cols, rows) = size.unwrap_or((80, 24));
+    // 0 × 0: the saved size.
+    let (cols, rows) = size.unwrap_or((0, 0));
     let options = CreateOptions {
         cols,
         rows,
-        replay_buffer: crate::worker::DEFAULT_REPLAY_BUFFER,
+        replay_buffer: record
+            .limits
+            .map_or(crate::worker::DEFAULT_REPLAY_BUFFER, |limits| {
+                usize::try_from(limits.replay_buffer).unwrap_or(usize::MAX)
+            }),
         name: None,
-        // Not recorded: a Recovered Session saves with the defaults.
-        saving: SavingOptions::default(),
+        saving: record
+            .limits
+            .map_or_else(SavingOptions::default, |limits| SavingOptions {
+                storage_quota: limits.storage_quota,
+                snapshot_interval: Duration::from_millis(limits.snapshot_interval_ms),
+            }),
     };
     let log = layout.session_dir(session).join(LOG_FILE);
     start_worker(session, &log, &options, true)
