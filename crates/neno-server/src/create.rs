@@ -1,0 +1,171 @@
+//! Creating a Session: start a detached worker for it and wait until it is
+//! ready to be attached.
+//!
+//! The worker is a fresh `neno-server worker` process (fork and exec through
+//! `std::process::Command`, so this is safe from a multithreaded caller such
+//! as the bridge). Its standard input is `/dev/null`, its standard error is
+//! the Session's `worker.log`, and its standard output is a pipe on which it
+//! reports `ready` or `error: <reason>` before pointing it at `/dev/null`. It
+//! detaches itself (see [`crate::worker`]).
+
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use crate::layout::{Layout, ensure_private_dir};
+use crate::record::{LOG_FILE, SessionId};
+
+/// How long a worker may take to report that it is ready.
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The only variables a worker inherits from whoever creates it. Everything
+/// else, such as `SSH_AUTH_SOCK` or the Client's locale, stays behind.
+const WORKER_ENV: [&str; 8] = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+];
+
+/// The new Session's size.
+#[derive(Clone, Debug)]
+pub struct CreateOptions {
+    /// Width in cells.
+    pub cols: u16,
+    /// Height in cells.
+    pub rows: u16,
+    /// The Session's name, if it has one.
+    pub name: Option<String>,
+}
+
+/// Starts a worker for a new Session and returns the Session's ID once the
+/// worker is ready to be attached.
+pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<SessionId> {
+    ensure_private_dir(&layout.machine_cache_dir())?;
+    ensure_private_dir(&layout.sessions_dir())?;
+    let session = loop {
+        let session = SessionId::generate()?;
+        match DirBuilder::new()
+            .mode(0o700)
+            .create(layout.session_dir(&session))
+        {
+            Ok(()) => break session,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let session_dir = layout.session_dir(&session);
+    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&session_dir);
+    }
+    result.map(|()| session)
+}
+
+fn start_worker(
+    session: &SessionId,
+    log: &std::path::Path,
+    options: &CreateOptions,
+) -> io::Result<()> {
+    let log = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .mode(0o600)
+        .open(log)?;
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .arg("worker")
+        .args(["--session", session.as_str()])
+        .args(["--cols", &options.cols.to_string()])
+        .args(["--rows", &options.rows.to_string()]);
+    if let Some(name) = &options.name {
+        // One argument, so a name starting with `-` isn't taken for an option.
+        command.arg(format!("--name={name}"));
+    }
+    command
+        .env_clear()
+        .envs(worker_env())
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(log);
+    let mut child = command.spawn()?;
+    let report = read_report(child.stdout.take().expect("piped stdout"));
+    match report {
+        Ok(line) if line == "ready" => {
+            reap_in_background(child);
+            Ok(())
+        }
+        Ok(line) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let reason = line.strip_prefix("error: ").unwrap_or(&line);
+            Err(io::Error::other(if reason.is_empty() {
+                "the Session's worker exited before it was ready".to_owned()
+            } else {
+                format!("the Session's worker failed: {reason}")
+            }))
+        }
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
+        }
+    }
+}
+
+fn worker_env() -> Vec<(&'static str, OsString)> {
+    WORKER_ENV
+        .iter()
+        .filter_map(|&name| env::var_os(name).map(|value| (name, value)))
+        .collect()
+}
+
+/// Reads the worker's one-line report, or fails after [`READY_TIMEOUT`].
+fn read_report(mut stdout: ChildStdout) -> io::Result<String> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    let mut report = Vec::new();
+    let mut buf = [0u8; 256];
+    while !report.contains(&b'\n') {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the Session's worker did not become ready",
+            ));
+        }
+        let timeout = Timespec::try_from(left).expect("a short timeout fits");
+        let mut fds = [PollFd::new(&stdout, PollFlags::IN)];
+        if poll(&mut fds, Some(&timeout))? == 0 {
+            continue;
+        }
+        match stdout.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => report.extend_from_slice(&buf[..n]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let line = report.split(|&b| b == b'\n').next().unwrap_or_default();
+    Ok(String::from_utf8_lossy(line).trim().to_owned())
+}
+
+/// Waits for the worker in a thread, so a long-lived creator (the bridge)
+/// never leaves a zombie. A short-lived one (`session create`) exits first,
+/// and the worker is re-parented.
+fn reap_in_background(mut child: Child) {
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
+}

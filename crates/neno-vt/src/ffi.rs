@@ -118,6 +118,15 @@ pub const GHOSTTY_TERMINAL_DATA_COLS: GhosttyTerminalData = 1;
 pub const GHOSTTY_TERMINAL_DATA_ROWS: GhosttyTerminalData = 2;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_X: GhosttyTerminalData = 3;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_Y: GhosttyTerminalData = 4;
+pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: GhosttyTerminalData = 15;
+
+pub type GhosttyTerminalOption = c_int;
+/// `size_t*`; SIZE_MAX means no byte limit.
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: GhosttyTerminalOption = 28;
+/// `size_t*`; SIZE_MAX means no line limit.
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: GhosttyTerminalOption = 29;
+/// `size_t*`; 0 turns tracking off.
+pub const GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES: GhosttyTerminalOption = 32;
 
 // ---- formatter.h / types.h ----
 
@@ -149,6 +158,11 @@ unsafe extern "C" {
         rows: u16,
         cell_width_px: u32,
         cell_height_px: u32,
+    ) -> GhosttyResult;
+    pub fn ghostty_terminal_set(
+        terminal: GhosttyTerminal,
+        option: GhosttyTerminalOption,
+        value: *const c_void,
     ) -> GhosttyResult;
     pub fn ghostty_terminal_vt_write(terminal: GhosttyTerminal, data: *const u8, len: usize);
     pub fn ghostty_terminal_get(

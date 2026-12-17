@@ -1,12 +1,24 @@
 //! `neno-server`: the program neno installs on each Host.
 
+mod attach;
+mod connect;
+mod create;
+mod identity;
+mod layout;
+mod record;
 mod release;
+mod sessions;
+mod worker;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use create::CreateOptions;
+use layout::Layout;
 use release::ReleaseIdentity;
+use worker::WorkerArgs;
 
 // musl's own allocator is slow, and neno-server is a static musl binary.
 // libghostty-vt allocates through this too (see neno-vt).
@@ -29,11 +41,93 @@ enum Command {
         #[arg(long)]
         sha256: bool,
     },
+    /// Create, list, name, attach and terminate Sessions.
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+    /// Run one Session (started by `session create`).
+    #[command(hide = true)]
+    Worker {
+        #[arg(long)]
+        session: String,
+        #[arg(long, default_value_t = 80)]
+        cols: u16,
+        #[arg(long, default_value_t = 24)]
+        rows: u16,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Become a Session's login shell (started by its worker on the PTY).
+    #[command(hide = true)]
+    ExecShell { shell: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// Start a new Session running your login shell, and print its ID.
+    Create {
+        /// Width in cells until something attaches.
+        #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u16).range(1..=4096))]
+        cols: u16,
+        /// Height in cells until something attaches.
+        #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=4096))]
+        rows: u16,
+        /// The Session's name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Show a Session in this terminal (a debug tool). Ctrl+\ detaches and
+    /// leaves the Session running.
+    Attach {
+        /// The Session's ID.
+        session: String,
+    },
+    /// List this machine's Sessions: name, state, Release, attachers and
+    /// last known working directory.
+    List {
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Give a Session a name that every Client shows. An empty name removes
+    /// it.
+    Rename {
+        /// The Session's ID.
+        session: String,
+        /// The new name.
+        name: String,
+    },
+    /// End a Session: hang up its shell and every program in it, kill what
+    /// is left after a grace period, and delete its saved state.
+    Terminate {
+        /// The Session's ID.
+        session: String,
+    },
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Version { sha256 } => version(sha256),
+        Command::Session { command } => match command {
+            SessionCommand::Create { cols, rows, name } => create(cols, rows, name),
+            SessionCommand::Attach { session } => attach::run(&session),
+            SessionCommand::List { json } => sessions::run_list(json),
+            SessionCommand::Rename { session, name } => sessions::run_rename(&session, &name),
+            SessionCommand::Terminate { session } => sessions::run_terminate(&session),
+        },
+        Command::Worker {
+            session,
+            cols,
+            rows,
+            name,
+        } => worker::run(WorkerArgs {
+            session,
+            cols,
+            rows,
+            name,
+        }),
+        Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
     }
 }
 
@@ -49,4 +143,26 @@ fn version(sha256: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn create(cols: u16, rows: u16, name: Option<String>) -> ExitCode {
+    let name = match name.as_deref().map(record::session_name).transpose() {
+        Ok(name) => name.flatten(),
+        Err(error) => {
+            eprintln!("neno-server: cannot create a Session: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let options = CreateOptions { cols, rows, name };
+    let result = Layout::from_env().and_then(|layout| create::create_session(&layout, options));
+    match result {
+        Ok(session) => {
+            println!("{session}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("neno-server: cannot create a Session: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
