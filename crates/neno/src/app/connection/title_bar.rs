@@ -11,10 +11,16 @@ use neno_render::ui::{
 use neno_vt::Mods;
 
 use super::super::surface::Surface;
+use super::super::tab::{Tab, TabBar};
 use super::{Connection, Next};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
+/// The active Tab's bar: read-only under another Client's Control, or
+/// disconnected.
+const TAB_BANNER: u64 = 2;
+/// The Control bar's button.
+const TAKE_BACK: &str = "take-back";
 /// Banners for failures (a Tab whose Session couldn't attach) are
 /// numbered from here.
 pub(super) const FIRST_FAILURE_BANNER: u64 = 100;
@@ -84,8 +90,12 @@ impl Connection {
             UiAction::ToastDismissed(id) => {
                 self.view.ui_mut().toasts_mut().dismiss(id);
             }
-            // Banners and toasts with buttons come with later tickets
-            // (reconnecting, Transfers).
+            UiAction::BannerAction {
+                id: TAB_BANNER,
+                action: TAKE_BACK,
+            } => self.take_control(surface),
+            // Other banners and toasts with buttons come with later
+            // tickets (Transfers).
             UiAction::BannerAction { .. } | UiAction::ToastAction { .. } => {}
         }
         surface.request_redraw();
@@ -158,6 +168,54 @@ impl Connection {
         {
             self.view.ui_mut().remove_banner(id);
             self.resized(surface.size(), surface);
+        }
+    }
+
+    /// Takes Control of the active Tab's Session back from the Client that
+    /// holds it; its bar goes once the worker says so.
+    pub(super) fn take_control(&mut self, surface: &mut dyn Surface) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.take_control();
+        }
+        surface.request_redraw();
+    }
+
+    /// Shows the active Tab's bar (another computer holds Control, or the
+    /// link is down), or takes it down.
+    pub(super) fn sync_tab_bar(&mut self, surface: &mut dyn Surface) {
+        let host = &self.host.name;
+        let wanted = self.active_tab().and_then(Tab::bar).map(|bar| match bar {
+            TabBar::ReadOnly { holder } => Banner::new(
+                TAB_BANNER,
+                BannerKind::Control,
+                format!("Controlled from {holder}"),
+            )
+            .with_action(TAKE_BACK, "Take back"),
+            TabBar::Reconnecting => Banner::new(
+                TAB_BANNER,
+                BannerKind::Warning,
+                format!("Disconnected from {host}: typing is off until neno reconnects."),
+            ),
+            TabBar::Disconnected => Banner::new(
+                TAB_BANNER,
+                BannerKind::Warning,
+                format!(
+                    "Disconnected from {host}: typing is off. Close the window and connect again."
+                ),
+            ),
+        });
+        let shown = self
+            .view
+            .ui()
+            .banners()
+            .iter()
+            .find(|banner| banner.id == TAB_BANNER);
+        if shown == wanted.as_ref() {
+            return;
+        }
+        match wanted {
+            Some(banner) => self.show_banner(banner, surface),
+            None => self.remove_banner(TAB_BANNER, surface),
         }
     }
 

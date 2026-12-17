@@ -132,6 +132,37 @@ impl LocalHost {
         }
     }
 
+    /// Kills this Host's bridge processes, as a dropped network would end
+    /// them: every window on it loses its link (its Sessions go on).
+    pub fn cut_bridges(&self) {
+        let runtime = format!("XDG_RUNTIME_DIR={}", self.runtime_dir.display());
+        let pids: Vec<u32> = std::fs::read_dir("/proc")
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| {
+                        let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+                        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+                        let bridge = cmdline
+                            .split(|&b| b == 0)
+                            .nth(1)
+                            .is_some_and(|arg| arg == b"bridge");
+                        let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+                        let ours = environ
+                            .split(|&b| b == 0)
+                            .any(|var| var == runtime.as_bytes());
+                        (bridge && ours).then_some(pid)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(!pids.is_empty(), "no bridge runs for this Host");
+        for pid in pids {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+    }
+
     /// `neno-server session list --json` on this Host.
     pub fn sessions(&self) -> Vec<serde_json::Value> {
         let output = Command::new(&self.server)

@@ -29,6 +29,24 @@ pub(crate) struct Changes {
     pub more: bool,
     /// Programs' clipboard writes (OSC 52), in order.
     pub clipboard: Vec<ClipboardWrite>,
+    /// Control moved, or the Session's link dropped or came back: the
+    /// Tab's bar may change.
+    pub control: bool,
+}
+
+/// The bar a Tab shows above its terminal, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TabBar {
+    /// Another Client holds Control: the Tab is read-only.
+    ReadOnly {
+        /// The name of the computer that holds it.
+        holder: String,
+    },
+    /// The link to the Host dropped: typing is off until it is back.
+    Reconnecting,
+    /// The terminal channel closed for good (the Session goes on on the
+    /// Host): typing is off.
+    Disconnected,
 }
 
 /// One Tab. Its Session is `None` while it is being started or attached.
@@ -44,6 +62,8 @@ pub(crate) struct Tab {
     title: Option<String>,
     /// What the window shows while the Tab has no attached Session to show.
     pub notice: String,
+    /// The terminal channel closed while the Session goes on.
+    lost: bool,
 }
 
 impl Tab {
@@ -56,6 +76,7 @@ impl Tab {
             name,
             title: None,
             notice,
+            lost: false,
         }
     }
 
@@ -117,6 +138,55 @@ impl Tab {
             .filter(|session| session.is_attached())
     }
 
+    /// The terminal the Tab shows: its Session's replica while attached,
+    /// and also, frozen at the last screen, while its link is down.
+    pub fn shown_terminal(&mut self) -> Option<&mut neno_vt::Terminal> {
+        if !self.shows_screen() {
+            return None;
+        }
+        self.session
+            .as_deref_mut()
+            .and_then(AttachedSession::terminal_mut)
+    }
+
+    /// Whether the Tab shows its Session's screen (else its notice).
+    pub fn shows_screen(&self) -> bool {
+        self.session().is_some_and(|session| {
+            (self.lost || session.is_attached() || session.is_reconnecting())
+                && session.terminal().is_some()
+        })
+    }
+
+    /// The Tab's bar: why typing is off, if it is.
+    pub fn bar(&self) -> Option<TabBar> {
+        let session = self.session()?;
+        if self.lost {
+            Some(TabBar::Disconnected)
+        } else if session.is_reconnecting() {
+            Some(TabBar::Reconnecting)
+        } else if session.is_attached() && !session.in_control() {
+            Some(TabBar::ReadOnly {
+                holder: session.holder().to_owned(),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Whether another Client holds Control of the Tab's Session.
+    pub fn read_only(&self) -> bool {
+        matches!(self.bar(), Some(TabBar::ReadOnly { .. }))
+    }
+
+    /// Takes Control back from the Client that holds it.
+    pub fn take_control(&mut self) {
+        if let Some(session) = self.attached()
+            && let Err(error) = session.take_control()
+        {
+            eprintln!("neno: cannot take back Control: {error}");
+        }
+    }
+
     /// Whether the Session is attached.
     pub fn is_attached(&self) -> bool {
         self.session().is_some_and(AttachedSession::is_attached)
@@ -176,15 +246,25 @@ impl Tab {
                         let _ = terminal.set_default_colors(colors);
                     }
                     changes.caught_up = true;
+                    // After a relink, too: the Tab's bar may go.
+                    changes.control = true;
                 }
                 SessionEvent::Renamed { name } => {
                     changes.label |= name != self.name;
                     self.name = name;
                 }
                 SessionEvent::Ended { .. } => changes.ended = true,
-                SessionEvent::Closed { reason } => changes.lost = Some(reason),
+                SessionEvent::Closed { reason } => {
+                    self.lost = true;
+                    changes.control = true;
+                    changes.lost = Some(reason);
+                }
                 SessionEvent::Clipboard(write) => changes.clipboard.push(write),
-                // Control (ticket 29) and refusals have no view yet.
+                SessionEvent::Control { .. } | SessionEvent::Reconnecting { .. } => {
+                    changes.control = true;
+                }
+                // Refusals (typing while read-only) have no view: the
+                // Tab's bar says why.
                 _ => {}
             }
         }

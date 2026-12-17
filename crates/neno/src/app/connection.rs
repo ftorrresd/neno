@@ -230,8 +230,8 @@ impl Connection {
     pub fn shown_text(&self) -> String {
         let terminal = self
             .active_tab()
+            .filter(|tab| tab.shows_screen())
             .and_then(|tab| tab.session())
-            .filter(|session| session.is_attached())
             .and_then(|session| session.terminal());
         match terminal {
             Some(terminal) => terminal.screen_text().unwrap_or_default(),
@@ -318,6 +318,7 @@ impl Connection {
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
+        self.sync_tab_bar(surface);
         self.sync_palette(surface);
         self.sync_ime(surface);
         next
@@ -401,6 +402,8 @@ impl Connection {
             }
         }
         let next = self.read_sessions(surface);
+        // Control may have moved, or a link dropped.
+        self.sync_tab_bar(surface);
         // The commands that apply may have changed.
         self.sync_palette(surface);
         // A Tab that went may have taken its rename dialog with it.
@@ -488,6 +491,7 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
+            ids::SESSION_TAKE_CONTROL => self.take_control(surface),
             ids::SESSION_RENAME => {
                 if let Some(active) = self.active {
                     self.start_rename(active, surface);
@@ -504,9 +508,12 @@ impl Connection {
     fn command_context(&self) -> Context {
         Context {
             host_connected: matches!(self.link, Link::Connected(_)),
-            // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
+            // Moves (30) and Recipes (recipes 07) fill
             // in the rest.
-            tab: self.active_tab().map(|_| TabContext::default()),
+            tab: self.active_tab().map(|tab| TabContext {
+                read_only: tab.read_only(),
+                ..TabContext::default()
+            }),
         }
     }
 
@@ -583,9 +590,7 @@ impl Connection {
             .find(|tab| Some(tab.id) == *active)
             .and_then(|tab| {
                 let id = tab.id;
-                tab.attached()
-                    .and_then(|session| session.terminal_mut())
-                    .map(|terminal| (id, terminal))
+                tab.shown_terminal().map(|terminal| (id, terminal))
             });
         let source = match terminal {
             Some((id, terminal)) => Source::Tab(id, terminal),
@@ -615,7 +620,8 @@ impl Connection {
             }
             redraw |= active && (changes.screen || changes.caught_up);
             more |= changes.more;
-            labels |= changes.label;
+            // A read-only Tab is marked in the strip.
+            labels |= changes.label || changes.control;
             if changes.ended {
                 ended.push(tab.id);
             } else if let Some(reason) = changes.lost {
@@ -629,16 +635,15 @@ impl Connection {
             // Read the rest after the next frame.
             (self.inbox.wake())();
         }
+        // The Tab keeps its last screen, and its bar says why typing is
+        // off (`sync_tab_bar`).
         for (tab, reason) in lost {
-            let what = format!("The connection to {} was lost", self.host.name);
-            let detail = format!(
-                "{reason}\n\nThe Session keeps running on {}. Reconnecting comes \
-                 with a later version of neno: close this window and connect again.",
+            eprintln!(
+                "neno: the connection to {} was lost: {reason}",
                 self.host.name
             );
-            eprintln!("neno: {what}: {detail}");
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab) {
-                tab.notice = format!("{what}:\n\n{detail}");
+                tab.notice = format!("The connection to {} was lost:\n\n{reason}", self.host.name);
             }
             redraw |= Some(tab) == self.active;
         }
