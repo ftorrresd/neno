@@ -4,14 +4,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use neno_client_core::bridge::{AttachOptions, NewSession};
+use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession};
 use neno_client_core::config::Host;
+use neno_commands::KeyRoute;
 use neno_platform::Event;
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, Fonts, GridSize};
-use neno_vt::{DefaultColors, KeyEncoder};
+use neno_vt::DefaultColors;
 
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
+use super::input::{Input, Pointed};
 use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
@@ -59,8 +61,7 @@ pub struct Connection {
     grid: GridSize,
     /// The cell size the Sessions' presentation facts give.
     cell: CellSize,
-    encoder: KeyEncoder,
-    keys: Vec<u8>,
+    input: Input,
 }
 
 impl Connection {
@@ -89,8 +90,7 @@ impl Connection {
             grid,
             cell,
             view,
-            encoder: KeyEncoder::new().expect("a key encoder"),
-            keys: Vec::new(),
+            input: Input::new(),
             host,
         };
         connection.view.fit_notice(grid);
@@ -133,35 +133,93 @@ impl Connection {
                 surface.request_redraw();
             }
             Event::Redraw => self.draw(surface),
-            Event::Key(key) => {
-                // Keys bound to neno's commands are taken here first once
-                // there are commands (tickets 23 and 25).
+            Event::Key(key) => match self.input.route(&key, false) {
+                Some(KeyRoute::Terminal) => {
+                    let Connection {
+                        tabs,
+                        active,
+                        input,
+                        ..
+                    } = self;
+                    let session = active_session(tabs, *active);
+                    if let Some(session) = session
+                        && input.key(&key, session)
+                    {
+                        surface.request_redraw();
+                    }
+                }
+                Some(KeyRoute::Command(id)) => self.command(id.as_str(), surface),
+                // The palette's keys (its ticket), and keys neno took.
+                Some(_) | None => {}
+            },
+            Event::ImePreedit { text, cursor } => {
+                self.view.set_preedit(&text, cursor);
+                surface.request_redraw();
+            }
+            Event::ImeCommit(text) => {
+                self.view.set_preedit("", None);
+                surface.request_redraw();
                 let Connection {
                     tabs,
                     active,
-                    encoder,
-                    keys,
+                    input,
                     ..
                 } = self;
-                if let Some(tab) = tabs.iter_mut().find(|tab| Some(tab.id) == *active) {
-                    tab.key(&key, encoder, keys);
+                let session = active_session(tabs, *active);
+                if let Some(session) = session {
+                    input.text(&text, session);
                 }
             }
-            Event::ImeCommit(text) => {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.input(text.as_bytes());
+            Event::Pointer(pointer) => {
+                // The title bar's widgets take pointer events first once
+                // they are in the window (ticket 25).
+                let geometry = self.view.mouse_geometry(surface.size(), self.grid);
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                let session = active_session(tabs, *active);
+                if let Some(session) = session {
+                    match input.pointer(&pointer, &geometry, session) {
+                        Pointed::Scrolled => surface.request_redraw(),
+                        // Selecting text comes with ticket 24.
+                        Pointed::Unreported | Pointed::Reported => {}
+                    }
                 }
             }
             Event::Focused(focused) => {
                 // The cursor turns into an outline without focus.
                 self.view.set_focused(focused);
                 surface.request_redraw();
+                if !focused {
+                    self.input.focus_lost();
+                }
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                let session = active_session(tabs, *active);
+                if let Some(session) = session {
+                    input.focus(focused, session);
+                }
             }
             Event::CloseRequested => return Next::Close,
-            // Composing text is drawn with ticket 23.
             _ => {}
         }
         Next::Open
+    }
+
+    /// Whether the active Tab's viewport is scrolled back through the
+    /// scrollback, away from the live screen.
+    pub fn scrolled_back(&self) -> bool {
+        self.active_tab()
+            .and_then(|tab| tab.session())
+            .and_then(|session| session.terminal())
+            .is_some_and(|terminal| !terminal.viewport_at_bottom())
     }
 
     /// Handles what the client core sent, and reads every Session's events.
@@ -299,6 +357,13 @@ impl Connection {
         });
     }
 
+    /// Runs the command a key is bound to. The commands come with their
+    /// tickets (the palette, Tabs, the clipboard); until then a bound key
+    /// does nothing, and still never reaches the terminal.
+    fn command(&mut self, id: &str, surface: &mut dyn Surface) {
+        let _ = (id, surface);
+    }
+
     fn detach_later(&self, mut session: Box<neno_client_core::bridge::AttachedSession>) {
         self.core.runtime.spawn(async move {
             let _ = session.detach(DETACH_TIMEOUT).await;
@@ -415,11 +480,13 @@ impl Connection {
     fn active_tab(&self) -> Option<&Tab> {
         self.tabs.iter().find(|tab| Some(tab.id) == self.active)
     }
+}
 
-    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
-        let active = self.active;
-        self.tabs.iter_mut().find(|tab| Some(tab.id) == active)
-    }
+/// The active Tab's Session, while it is attached.
+fn active_session(tabs: &mut [Tab], active: Option<u64>) -> Option<&mut AttachedSession> {
+    tabs.iter_mut()
+        .find(|tab| Some(tab.id) == active)
+        .and_then(Tab::attached)
 }
 
 /// A window being closed: its Sessions are detaching.

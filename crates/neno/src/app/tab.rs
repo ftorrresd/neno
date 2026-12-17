@@ -5,7 +5,7 @@ use std::time::Instant;
 use neno_client_core::bridge::{AttachedSession, SessionEvent};
 use neno_proto::PresentationFacts;
 use neno_render::GridSize;
-use neno_vt::{DefaultColors, KeyEncoder, KeyEvent};
+use neno_vt::DefaultColors;
 
 /// What happened to a Tab's Session while its events were read.
 #[derive(Debug, Default)]
@@ -66,30 +66,6 @@ impl Tab {
     /// The Session, attached or not.
     pub fn take_session(&mut self) -> Option<Box<AttachedSession>> {
         self.session.take()
-    }
-
-    /// Text typed or composed: sent as is.
-    pub fn input(&mut self, bytes: &[u8]) {
-        if let Some(session) = self.attached() {
-            // Refused while another Client holds Control (ticket 29 shows
-            // it) or while the link is congested: never sent late.
-            let _ = session.input(bytes);
-        }
-    }
-
-    /// A key, encoded for the terminal's current modes.
-    pub fn key(&mut self, key: &KeyEvent, encoder: &mut KeyEncoder, scratch: &mut Vec<u8>) {
-        let Some(session) = self.attached() else {
-            return;
-        };
-        let Some(terminal) = session.terminal() else {
-            return;
-        };
-        encoder.sync(terminal);
-        scratch.clear();
-        if encoder.encode(key, scratch).is_ok() && !scratch.is_empty() {
-            let _ = session.input(scratch.as_slice());
-        }
     }
 
     pub fn resize(&mut self, grid: GridSize) {

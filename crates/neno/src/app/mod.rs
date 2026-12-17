@@ -35,6 +35,7 @@
 mod client;
 mod connection;
 mod core;
+mod input;
 mod look;
 mod surface;
 mod tab;
