@@ -29,7 +29,27 @@ pub(super) struct ConfigFile {
     /// and a Host's own settings win over it.
     #[schemars(extend("propertyNames" = { "minLength": 1, "pattern": "^\\S(.*\\S)?$" }))]
     pub hosts: BTreeMap<String, HostEntry>,
+    /// Recipes, by name: `[recipes.<name>]`, each with its Tabs as
+    /// `[[recipes.<name>.tabs]]`. A Recipe opens its Tabs in one step: in
+    /// each new Session, neno types the Tab's commands at the shell's
+    /// prompt, one at a time, stopping at the first that fails. Opening a
+    /// Recipe again reuses the Sessions it created, and runs commands only
+    /// in Sessions it creates; Sessions Recovered after a reboot never run
+    /// them again by themselves. neno shows the commands and asks before
+    /// running them the first time, and again after they change. The name
+    /// uses only ASCII letters, digits, `-` and `_`; the command palette
+    /// shows it.
+    #[schemars(extend("propertyNames" = { "pattern": NAME_PATTERN }))]
+    pub recipes: BTreeMap<String, RecipeEntry>,
 }
+
+/// The names of Recipes and their Tabs: ASCII letters, digits, `-` and
+/// `_`, so that a Recipe's name can be part of a command ID (ADR 0016).
+pub(super) const NAME_PATTERN: &str = "^[A-Za-z0-9_-]+$";
+
+/// Text a shell or path can't hold: line breaks, tabs and other control
+/// characters (Unicode category Cc).
+const NO_CONTROL_PATTERN: &str = "^[^\\x00-\\x1f\\x7f-\\x9f]*$";
 
 /// One Host. An empty entry is just the name: an alias from ~/.ssh/config
 /// or a host name.
@@ -53,6 +73,77 @@ pub(super) struct HostEntry {
     /// directory, and relative paths are relative to it.
     #[schemars(length(min = 1))]
     pub identity_file: Option<String>,
+}
+
+/// One Recipe: its Tabs, and the Host they open on unless they name
+/// their own.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[schemars(rename = "Recipe")]
+pub(super) struct RecipeEntry {
+    /// The Host of every Tab that doesn't name its own: a Host in
+    /// `[hosts]`, or an alias in ~/.ssh/config.
+    #[schemars(length(min = 1))]
+    pub host: Option<String>,
+    /// The Tabs, in the order they open, after the Tabs already open in
+    /// each Host's window. The Recipe's Tabs may be on several Hosts.
+    #[schemars(length(min = 1))]
+    pub tabs: Vec<TabEntry>,
+}
+
+/// One Tab of a Recipe, and the Session it creates.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[schemars(rename = "RecipeTab")]
+pub(super) struct TabEntry {
+    /// The Tab's name, different from the Recipe's other Tabs: ASCII
+    /// letters, digits, `-` and `_`. It is the name of the Session the Tab
+    /// creates. Opening the Recipe again finds that Session by the Recipe's
+    /// and the Tab's names, even if the Session was renamed since.
+    #[schemars(regex(pattern = NAME_PATTERN))]
+    pub name: String,
+    /// The Tab's Host: a Host in `[hosts]`, or an alias in ~/.ssh/config.
+    /// Default: the Recipe's `host`.
+    #[schemars(length(min = 1))]
+    pub host: Option<String>,
+    /// The directory on the Host that the shell starts in, instead of a
+    /// `cd` command. `~` is the home directory on the Host, and a relative
+    /// path starts there. If it doesn't exist, the shell starts in the home
+    /// directory and the Tab shows a warning.
+    #[schemars(length(min = 1), regex(pattern = NO_CONTROL_PATTERN))]
+    pub directory: Option<String>,
+    /// The commands to type into the new Session's shell, in order, each
+    /// when the prompt is ready and the one before it succeeded. One
+    /// command per string, without line breaks; a long-running command,
+    /// like a dev server, goes last. They run only in bash and zsh; other
+    /// shells show them in a banner instead. There are no environment
+    /// settings: a command can `export` what the others need.
+    #[serde(default)]
+    #[schemars(extend("default" = []))]
+    pub commands: Vec<Command>,
+    /// Whether to focus this Tab once the Recipe is open. At most one Tab
+    /// of a Recipe can; without one, the first Tab is focused.
+    #[serde(default)]
+    pub focus: bool,
+}
+
+/// A command of a Recipe's Tab.
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Command(pub String);
+
+impl JsonSchema for Command {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "Command".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "string", "pattern": "\\S", "allOf": [{ "pattern": NO_CONTROL_PATTERN }] })
+    }
 }
 
 /// A TCP port, 1 to 65535.

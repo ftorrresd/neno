@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
-use super::{Config, Diagnostic, Host, Invalid, Location, Severity};
+use super::{CheckContext, Config, Diagnostic, Host, Invalid, Location, Severity};
 
 /// Mode of a config file neno creates.
 const NEW_FILE_MODE: u32 = 0o600;
@@ -198,8 +198,10 @@ impl ConfigEdit {
             return Err(EditError::Changed { path: self.path });
         }
         let text = self.text();
-        if let Err(invalid) = Config::parse(&text) {
-            let errors_before = match self.original.as_deref().map(Config::parse) {
+        let context = CheckContext::for_current_user();
+        if let Err(invalid) = Config::parse(&text, &context) {
+            let before = self.original.as_deref();
+            let errors_before = match before.map(|text| Config::parse(text, &context)) {
                 Some(Err(before)) => before.errors().count(),
                 _ => 0,
             };

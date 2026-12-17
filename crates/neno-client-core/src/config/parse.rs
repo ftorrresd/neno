@@ -47,13 +47,21 @@ impl<'a> Source<'a> {
     pub(super) fn parse(text: &'a str) -> Result<Source<'a>, Diagnostic> {
         match DeTable::parse(text) {
             Ok(root) => Ok(Source { text, root }),
-            Err(error) => Err(Diagnostic {
-                severity: Severity::Error,
-                location: error
-                    .span()
-                    .map(|span| Location::of_offset(text, span.start)),
-                message: error.message().trim_end().to_owned(),
-            }),
+            Err(error) => {
+                let mut message = error.message().trim_end().to_owned();
+                // A Host or Recipe defined twice: say which.
+                let key = error.span().and_then(|span| text.get(span));
+                if let Some(key) = key.filter(|key| message == "duplicate key" && !key.is_empty()) {
+                    write!(message, " `{key}`").unwrap();
+                }
+                Err(Diagnostic {
+                    severity: Severity::Error,
+                    location: error
+                        .span()
+                        .map(|span| Location::of_offset(text, span.start)),
+                    message,
+                })
+            }
         }
     }
 
@@ -292,10 +300,9 @@ fn remove_in_value(value: &mut DeValue<'_>, path: &[Segment]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    //! The recovery works for any table later tickets add, arrays of
-    //! tables (Recipes' Tabs) and arrays of values (their commands)
-    //! included. The config file has none of those yet, so a shape of its
-    //! own is used here.
+    //! The recovery works for any table, arrays of tables (Recipes' Tabs)
+    //! and arrays of values (their commands) included. A shape of its own
+    //! is used here, so that this doesn't change with the config file.
 
     use std::collections::BTreeMap;
 

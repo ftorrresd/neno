@@ -42,6 +42,15 @@ impl Sandbox {
         self.write_in_config_dir(Path::new("config.toml"), text)
     }
 
+    /// Writes `path`, relative to the home directory (`.ssh/config`), and
+    /// returns its full path.
+    pub fn write_home_file(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.home.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
     /// Writes `path`, relative to the config file's folder, and returns
     /// its full path.
     pub fn write_in_config_dir(&self, path: &Path, text: &str) -> PathBuf {
