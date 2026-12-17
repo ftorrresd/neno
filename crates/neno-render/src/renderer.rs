@@ -69,7 +69,11 @@ impl Damage {
     pub fn full(width: u32, height: u32) -> Damage {
         let rect = Rect::new(0, 0, width, height);
         Damage {
-            rects: if rect.is_empty() { Vec::new() } else { vec![rect] },
+            rects: if rect.is_empty() {
+                Vec::new()
+            } else {
+                vec![rect]
+            },
             full: true,
         }
     }

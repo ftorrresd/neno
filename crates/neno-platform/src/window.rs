@@ -312,9 +312,7 @@ impl Window {
     }
 }
 
-fn resize_direction(
-    direction: neno_render::ui::ResizeDirection,
-) -> winit::window::ResizeDirection {
+fn resize_direction(direction: neno_render::ui::ResizeDirection) -> winit::window::ResizeDirection {
     use neno_render::ui::ResizeDirection as Ours;
     use winit::window::ResizeDirection as Winit;
     match direction {
