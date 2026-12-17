@@ -282,6 +282,7 @@ impl App for LocalShell {
             width: 820.0,
             height: 520.0,
             app_id: "neno-local-shell".to_owned(),
+            ..WindowOptions::default()
         };
         let id = match platform.open_window(&options) {
             Ok(id) => id,

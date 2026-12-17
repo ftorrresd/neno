@@ -38,3 +38,20 @@ fn the_snapshot_format_names_the_library_release_and_snapshot_version() {
     assert_eq!(neno_vt::library_version(), "1.1.0");
     assert_eq!(neno_vt::snapshot_format(), "ghostty-vt-1.1.0/snapshot-v1");
 }
+
+#[test]
+fn the_title_programs_set_can_be_read_back() {
+    let mut terminal = Terminal::new(20, 5).expect("terminal");
+    assert_eq!(terminal.title(), None);
+
+    // OSC 2 with BEL, then OSC 0 with ST.
+    terminal.write(b"\x1b]2;vim notes.txt\x07");
+    assert_eq!(terminal.title().as_deref(), Some("vim notes.txt"));
+    terminal.write(b"\x1b]0;~/src \xe2\x9c\x93\x1b\\");
+    assert_eq!(terminal.title().as_deref(), Some("~/src \u{2713}"));
+
+    // An empty title is no title.
+    terminal.write(b"\x1b]2;\x07");
+    assert_eq!(terminal.title(), None);
+    assert_eq!(terminal.screen_text().expect("screen text"), "");
+}

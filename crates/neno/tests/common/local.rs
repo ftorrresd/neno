@@ -95,6 +95,43 @@ impl LocalHost {
         }
     }
 
+    /// Starts a detached Session named `name` (none if empty), as another
+    /// Client would, and returns its ID.
+    pub fn create_session(&self, name: &str) -> String {
+        let mut command = Command::new(&self.server);
+        command.args(["session", "create"]);
+        if !name.is_empty() {
+            command.args(["--name", name]);
+        }
+        let output = command
+            .env_clear()
+            .envs(self.env())
+            .output()
+            .expect("run neno-server session create");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Kills Session `id`'s worker, as a logout or the OOM killer would:
+    /// the Session is Interrupted.
+    pub fn interrupt(&self, id: &str) {
+        let pid = worker_pid(id).expect("the Session's worker");
+        let status = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self
+            .sessions()
+            .iter()
+            .any(|s| s["session_id"] == id && s["state"] != "interrupted")
+        {
+            assert!(std::time::Instant::now() < deadline, "never Interrupted");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// `neno-server session list --json` on this Host.
     pub fn sessions(&self) -> Vec<serde_json::Value> {
         let output = Command::new(&self.server)

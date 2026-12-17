@@ -258,6 +258,10 @@ impl Window {
     }
 }
 
+/// The height of neno's own title bar at scale 1: the terminal is drawn
+/// below it.
+pub const TITLE_BAR: u32 = 38;
+
 /// The cell metrics of a window at scale 1 with the default font: the cell
 /// size and the padding around the grid.
 pub fn metrics() -> (CellSize, u32) {

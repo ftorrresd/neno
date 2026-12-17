@@ -277,17 +277,16 @@ impl Driver {
             .unwrap_or_default()
     }
 
-    /// What fits the window now, by the renderer's rule.
+    /// What fits the window below its title bar now, by the renderer's
+    /// rule.
     fn grid(platform: &mut Platform<'_>, id: WindowId) -> GridSize {
         let window = platform.window(id).expect("open");
         let (width, height) = window.size();
-        TerminalRenderer::new(
-            Fonts::embedded(),
-            &FontSettings::default(),
-            window.scale_factor(),
-        )
-        .unwrap()
-        .grid_size(width, height)
+        let scale = window.scale_factor();
+        let title_bar = (38.0 * scale).round() as u32;
+        TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), scale)
+            .unwrap()
+            .grid_size(width, height - title_bar)
     }
 
     fn type_text(&mut self, platform: &mut Platform<'_>, text: &str) {

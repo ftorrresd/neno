@@ -67,6 +67,44 @@ pub struct Damage {
 }
 
 impl Damage {
+    /// The whole of a `width × height` frame changed (nothing, if it has
+    /// no pixels).
+    pub fn full(width: u32, height: u32) -> Damage {
+        let rect = Rect::new(0, 0, width, height);
+        Damage {
+            rects: if rect.is_empty() {
+                Vec::new()
+            } else {
+                vec![rect]
+            },
+            full: true,
+        }
+    }
+
+    /// These rectangles changed: top to bottom, with rectangles of the
+    /// same columns that touch or overlap merged, and empty ones left
+    /// out. For a frame put together from parts (a window's terminal and
+    /// its widgets).
+    pub fn of(rects: impl IntoIterator<Item = Rect>) -> Damage {
+        let mut parts: Vec<Rect> = rects.into_iter().filter(|r| !r.is_empty()).collect();
+        parts.sort_by_key(|r| (r.y, r.x));
+        let mut merged: Vec<Rect> = Vec::with_capacity(parts.len());
+        for rect in parts {
+            if let Some(last) = merged.last_mut()
+                && (last.x, last.width) == (rect.x, rect.width)
+                && rect.y <= last.y + last.height
+            {
+                last.height = last.height.max(rect.y + rect.height - last.y);
+                continue;
+            }
+            merged.push(rect);
+        }
+        Damage {
+            rects: merged,
+            full: false,
+        }
+    }
+
     /// Nothing changed: there's nothing to present.
     pub fn is_empty(&self) -> bool {
         self.rects.is_empty()

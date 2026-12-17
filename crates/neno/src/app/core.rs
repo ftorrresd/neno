@@ -55,6 +55,14 @@ impl HostLink {
         }
     }
 
+    /// The Host's Sessions (through the Release new Sessions use).
+    pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
+        match self {
+            HostLink::Releases(sessions) => sessions.list_sessions().await.map_err(message),
+            HostLink::Bridge(bridge) => bridge.list_sessions().await.map_err(message),
+        }
+    }
+
     /// Attaches a Session.
     pub async fn attach(
         &self,
@@ -205,6 +213,11 @@ pub(crate) enum Message {
     Attached {
         tab: u64,
         result: Result<Box<AttachedSession>, String>,
+    },
+    /// The Host's Sessions, for the new-tab menu opened `menu`th.
+    Sessions {
+        menu: u64,
+        result: Result<Vec<SessionSummary>, String>,
     },
 }
 
