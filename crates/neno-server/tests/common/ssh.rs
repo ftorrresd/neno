@@ -87,6 +87,11 @@ impl Ssh {
         let stdout = Collected::collect(child.stdout.take().unwrap());
         let stderr = Collected::collect(child.stderr.take().unwrap());
         let status = wait_with_timeout(&mut child, &format!("ssh {command}"));
+        // The readers may not have read the last bytes yet.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !(stdout.has_ended() && stderr.has_ended()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(status.success(), "{command}: {}", stderr.text());
         stdout.text()
     }
