@@ -1,11 +1,15 @@
 //! neno's built-in SSH client.
 //!
 //! [`connect`] opens an authenticated [`SshConnection`] to a Host described
-//! by an [`SshTarget`]. It authenticates with private key files (OpenSSH,
-//! PKCS#8, PEM and PuTTY formats, encrypted or not) and ssh-agents, and it
-//! never forwards the agent. Host keys are checked by neno itself
-//! ([`KnownHosts`], ADR 0008). Questions for the user (trusting a new host
-//! key, key passphrases) go to a [`Prompter`].
+//! by an [`SshTarget`]. It tries the target's [`AuthMethod`]s in order:
+//! private key files (OpenSSH, PKCS#8, PEM and PuTTY formats, encrypted or
+//! not), OpenSSH user certificates (from files or the agent), ssh-agents
+//! (never forwarded), passwords and keyboard-interactive prompts. Kerberos
+//! (GSSAPI) and security keys without an agent fail with a clear error.
+//! Passwords that log in are kept in memory only ([`Passwords`]). Host keys
+//! are checked by neno itself ([`KnownHosts`], ADR 0008). Questions for the
+//! user (trusting a new host key, passphrases, passwords, prompts) go to a
+//! [`Prompter`].
 //!
 //! [`SshConfig::resolve`] turns a Host's address, which may be any alias
 //! from the user's `~/.ssh/config`, into the [`SshTarget`] that `ssh` would
