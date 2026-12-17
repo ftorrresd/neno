@@ -6,13 +6,15 @@
 mod common;
 
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Sandbox, TIMEOUT, wait_for};
 use neno_client_core::replica::Replica;
+use neno_proto::control::Control;
 use neno_proto::{
-    Attach, Attached, Body, Detach, Envelope, ErrorCode, GetDigest, Hello, Input,
-    PROTOCOL_REVISION, SyncMethod, read_frame, write_frame,
+    Attach, Attached, Body, Detach, Envelope, ErrorCode, GetDigest, Hello, PROTOCOL_REVISION,
+    SyncMethod, read_frame, write_frame,
 };
 
 /// A connection to a Session's worker that keeps a replica of its screen.
@@ -22,6 +24,13 @@ struct Client {
     next_request: u64,
     /// Catch-ups seen since connecting: how the replica was synced.
     syncs: Vec<SyncMethod>,
+    control: Control,
+}
+
+/// A client ID no other Client in this test process uses.
+fn new_client_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Client {
@@ -39,6 +48,7 @@ impl Client {
             replica,
             next_request: 1,
             syncs: Vec::new(),
+            control: Control::new(new_client_id()),
         };
         let request = client.send(Body::Hello(Hello {
             release_id: "test".to_owned(),
@@ -97,6 +107,7 @@ impl Client {
         let request = self.send(Body::Attach(attach));
         match self.receive_reply(request) {
             Body::Attached(attached) => {
+                self.control.attached(&attached);
                 if attached.sync() == SyncMethod::Replay {
                     self.syncs.push(SyncMethod::Replay);
                 }
@@ -109,9 +120,7 @@ impl Client {
     fn type_bytes(&mut self, bytes: &[u8]) {
         write_frame(
             &mut self.stream,
-            &Envelope::event(Body::Input(Input {
-                data: bytes.to_vec(),
-            })),
+            &Envelope::event(Body::Input(self.control.input(bytes.to_vec()))),
         )
         .unwrap();
     }

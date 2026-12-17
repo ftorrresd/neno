@@ -30,6 +30,8 @@
 //!     RenameSession rename_session = 32;
 //!     SessionChanged session_changed = 33;
 //!     Terminate terminate = 34;
+//!     TakeControl take_control = 50;
+//!     ControlChanged control_changed = 51;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -40,17 +42,23 @@
 //! message Attach {
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
 //!   uint64 generation = 4; uint64 sequence = 5; bool plain_output = 6;
+//!   string client_name = 50;
 //! }
 //! message Attached {
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
 //!   uint64 generation = 4; uint64 sequence = 5; SyncMethod sync = 6;
 //!   string name = 30;
+//!   uint64 control_token = 50;
 //! }
 //! message Detach {}
 //! message Detached {}
-//! message Input { bytes data = 1; }
+//! message Input {
+//!   bytes data = 1;
+//!   uint64 client_id = 50; uint64 control_token = 51;
+//!   uint64 generation = 52; uint64 input_id = 53;
+//! }
 //! message Output { bytes data = 1; uint64 generation = 2; uint64 sequence = 3; }
-//! message Resize { uint32 cols = 1; uint32 rows = 2; }
+//! message Resize { uint32 cols = 1; uint32 rows = 2; uint64 control_token = 50; }
 //! message SessionEnded {
 //!   optional int32 exit_code = 1; optional int32 signal = 2; bool terminated = 30;
 //! }
@@ -88,6 +96,8 @@
 //! message SnapshotEnd {}
 //! message GetDigest {}
 //! message Digest { uint64 generation = 1; uint64 sequence = 2; bytes digest = 3; }
+//! message TakeControl { uint32 cols = 1; uint32 rows = 2; }
+//! message ControlChanged { bool in_control = 1; uint64 control_token = 2; string holder = 3; }
 //! ```
 //!
 //! # Events and sync
@@ -100,6 +110,31 @@
 //! `SnapshotEnd`) of the state through `sequence`, followed by every later
 //! event. A snapshot can also arrive unasked, to re-sync an attacher that
 //! fell behind. See `crate::snapshot` for chunking and compression.
+//!
+//! # Control
+//!
+//! One attacher at a time holds Control of a Session: the right to type
+//! into it and set its size. Every [`Attach`] takes it; [`Attached`] carries
+//! the new holder's `control_token`, and every other attacher gets a
+//! [`ControlChanged`] event saying it is read-only now and who holds Control
+//! (the holder's `client_name`). A read-only attacher takes Control back with
+//! [`TakeControl`]. When the holder leaves, Control passes to the attacher
+//! that held it most recently before, which hears so in a `ControlChanged`
+//! event.
+//!
+//! Only the holder's [`Input`], [`Resize`] and [`PresentationFacts`] are
+//! taken; anyone else's are refused with [`ErrorCode::NotInControl`]. Input
+//! and resizes carry the holder's token, so nothing sent under an earlier
+//! grant of Control is applied. Each [`Input`] also carries the Client's ID,
+//! the Session's generation and an input ID that grows with every input the
+//! Client sends, across connections. The worker considers each input ID of
+//! a Client once: a repeat is dropped without a reply, whatever happened to
+//! the first, so input whose delivery was uncertain is never applied twice
+//! even if it is sent again. Input from another generation is refused with
+//! [`ErrorCode::GenerationMismatch`]. Whoever gains Control should send its
+//! size (unless its `TakeControl` carried it) and its presentation facts.
+//! [`crate::control::Control`] keeps track of all this on the attacher's
+//! side.
 //!
 //! Field numbers are never reused. New messages and fields only add numbers
 //! (ADR 0009).
@@ -119,7 +154,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51"
     )]
     pub body: Option<Body>,
 }
@@ -202,6 +237,15 @@ pub enum Body {
     /// programs in it.
     #[prost(message, tag = "34")]
     Terminate(Terminate),
+
+    /// Read-only attacher to worker: give me Control. The reply is a
+    /// [`ControlChanged`].
+    #[prost(message, tag = "50")]
+    TakeControl(TakeControl),
+    /// Worker to attacher: who holds Control now. Also the reply to
+    /// [`TakeControl`].
+    #[prost(message, tag = "51")]
+    ControlChanged(ControlChanged),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -248,6 +292,12 @@ pub enum ErrorCode {
     /// The attacher fell too far behind the Session's output, even after a
     /// re-sync. The worker closes the connection; attaching again catches up.
     FellBehind = 20,
+    /// The sender doesn't hold Control of the Session (or named a token from
+    /// an earlier grant of it), so it can't type or set the size.
+    NotInControl = 50,
+    /// The input belongs to another generation of the Session than the one
+    /// running: it was meant for a Session that has since been Recovered.
+    GenerationMismatch = 51,
 }
 
 /// The first message each side sends.
@@ -290,7 +340,15 @@ pub struct Attach {
     /// for attachers that write to a real terminal.
     #[prost(bool, tag = "6")]
     pub plain_output: bool,
+    /// The name of the attacher's computer, which other attachers see while
+    /// this one holds Control: at most [`MAX_CLIENT_NAME_LEN`] bytes with no
+    /// control characters. May be empty.
+    #[prost(string, tag = "50")]
+    pub client_name: String,
 }
+
+/// The most bytes [`Attach::client_name`] may have.
+pub const MAX_CLIENT_NAME_LEN: usize = 256;
 
 /// The reply to [`Attach`]. The catch-up it announces follows, then every
 /// later event.
@@ -319,6 +377,10 @@ pub struct Attached {
     /// The Session's name; empty if it has none.
     #[prost(string, tag = "30")]
     pub name: String,
+    /// The attacher holds Control now: the token its [`Input`] and
+    /// [`Resize`] carry.
+    #[prost(uint64, tag = "50")]
+    pub control_token: u64,
 }
 
 /// Stop showing the Session. It keeps running.
@@ -329,12 +391,27 @@ pub struct Detach {}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Detached {}
 
-/// Bytes for the Session's PTY, as if typed.
+/// Bytes for the Session's PTY, as if typed. Taken only from the attacher in
+/// Control, once (see "Control" in the module docs).
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Input {
     /// The bytes.
     #[prost(bytes = "vec", tag = "1")]
     pub data: Vec<u8>,
+    /// The sending Client's ID: random, not 0, the same for as long as the
+    /// Client runs.
+    #[prost(uint64, tag = "50")]
+    pub client_id: u64,
+    /// The token the sender got when it took Control.
+    #[prost(uint64, tag = "51")]
+    pub control_token: u64,
+    /// The generation of the Session the input is meant for.
+    #[prost(uint64, tag = "52")]
+    pub generation: u64,
+    /// Grows by at least one with every input the Client sends to the
+    /// Session, over any connection; starts at 1.
+    #[prost(uint64, tag = "53")]
+    pub input_id: u64,
 }
 
 /// Bytes the Session's programs wrote to its PTY.
@@ -351,7 +428,7 @@ pub struct Output {
     pub sequence: u64,
 }
 
-/// A new Session size.
+/// A new Session size, from the attacher in Control.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Resize {
     /// Width in cells (at least 1).
@@ -360,6 +437,9 @@ pub struct Resize {
     /// Height in cells (at least 1).
     #[prost(uint32, tag = "2")]
     pub rows: u32,
+    /// The token the sender got when it took Control.
+    #[prost(uint64, tag = "50")]
+    pub control_token: u64,
 }
 
 /// The Session's shell exited, or was terminated, so the Session is Ended:
@@ -623,3 +703,31 @@ pub struct SessionChanged {
 /// may be sent by a connection that has not attached.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Terminate {}
+
+/// Moves Control of the Session to the attacher that sends it, and sets the
+/// Session to its size. The reply is a [`ControlChanged`] with the new token;
+/// every other attacher gets a `ControlChanged` event.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct TakeControl {
+    /// The attacher's width in cells, or 0 to keep the Session's size.
+    #[prost(uint32, tag = "1")]
+    pub cols: u32,
+    /// The attacher's height in cells, or 0 to keep the Session's size.
+    #[prost(uint32, tag = "2")]
+    pub rows: u32,
+}
+
+/// Who holds Control of the Session now, as the recipient sees it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ControlChanged {
+    /// Whether the recipient holds Control. If not, it is read-only.
+    #[prost(bool, tag = "1")]
+    pub in_control: bool,
+    /// When the recipient holds Control: the token its [`Input`] and
+    /// [`Resize`] carry. Otherwise 0.
+    #[prost(uint64, tag = "2")]
+    pub control_token: u64,
+    /// The `client_name` the holder attached with; empty if it gave none.
+    #[prost(string, tag = "3")]
+    pub holder: String,
+}

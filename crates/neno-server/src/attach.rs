@@ -11,6 +11,12 @@
 //! When stdin is a terminal it is put in raw mode, so every key, Ctrl+C
 //! included, goes to the Session. Otherwise the Session keeps its size.
 //!
+//! Attaching takes Control of the Session. When another attach takes it,
+//! this one is told and becomes read-only: what it sends is refused by the
+//! worker (the first refusal is shown). Ctrl+] then takes Control back,
+//! with this terminal's size; while in Control, Ctrl+] goes to the Session
+//! like any other key. Input is never sent twice.
+//!
 //! The worker answers programs' terminal queries (ADR 0006), so queries are
 //! taken out of the output ([`QueryFilter`]): the terminal running this
 //! command must not answer them a second time through stdin. It sends no
@@ -21,10 +27,11 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use neno_proto::control::Control;
 use neno_proto::{
-    Attach, Body, Detach, Envelope, ErrorCode, Hello, Input, MAX_SNAPSHOT_LEN, PROTOCOL_REVISION,
-    Resize, SessionEnded, SnapshotReceiver, SyncMethod, decode_payload, encode_frame, frame_len,
-    read_frame, write_frame,
+    Attach, Body, Detach, Envelope, ErrorCode, Hello, MAX_CLIENT_NAME_LEN, MAX_SNAPSHOT_LEN,
+    PROTOCOL_REVISION, SessionEnded, SnapshotReceiver, SyncMethod, TakeControl, decode_payload,
+    encode_frame, frame_len, read_frame, write_frame,
 };
 use rustix::termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -40,6 +47,12 @@ use crate::release::ReleaseIdentity;
 
 /// Ctrl+\ detaches.
 pub const DETACH_KEY: u8 = 0x1c;
+
+/// Ctrl+] takes Control back, while read-only.
+pub const TAKE_CONTROL_KEY: u8 = 0x1d;
+
+/// The request ID of the first take-back request; later ones count up.
+const FIRST_TAKE_CONTROL_REQUEST: u64 = 4;
 
 /// How long to wait for the worker to confirm a detach.
 const DETACH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -94,13 +107,20 @@ fn attach(session: &SessionId) -> Result<(), String> {
                 rows,
                 // A real terminal shows the screen; it can't load a snapshot.
                 plain_output: true,
+                client_name: client_name(),
                 ..Attach::default()
             }),
         ),
     )?;
+    let mut control = Control::new(client_id().map_err(|error| error.to_string())?);
     let name = match attached.body {
-        Some(Body::Attached(attached)) if !attached.name.is_empty() => {
-            format!(" ({:?})", attached.name)
+        Some(Body::Attached(attached)) => {
+            control.attached(&attached);
+            if attached.name.is_empty() {
+                String::new()
+            } else {
+                format!(" ({:?})", attached.name)
+            }
         }
         _ => String::new(),
     };
@@ -115,7 +135,7 @@ fn attach(session: &SessionId) -> Result<(), String> {
         .map_err(|error| error.to_string())
         .and_then(|runtime| {
             runtime
-                .block_on(pump(stream, session, is_tty))
+                .block_on(pump(stream, session, is_tty, control))
                 .map_err(|e| e.to_string())
         });
     drop(raw_mode);
@@ -165,6 +185,33 @@ fn request(stream: &mut UnixStream, envelope: Envelope) -> Result<Envelope, Stri
     }
 }
 
+/// A random ID for this run, never 0.
+fn client_id() -> io::Result<u64> {
+    loop {
+        let mut bytes = [0u8; 8];
+        rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())?;
+        let id = u64::from_ne_bytes(bytes);
+        if id != 0 {
+            return Ok(id);
+        }
+    }
+}
+
+/// What other attachers see while this one holds Control: the Host's name
+/// and this process.
+fn client_name() -> String {
+    let uname = rustix::system::uname();
+    let host = uname.nodename().to_string_lossy();
+    let mut name: String = format!("{host} (debug attach {})", std::process::id())
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    while name.len() > MAX_CLIENT_NAME_LEN {
+        name.pop();
+    }
+    name
+}
+
 fn terminal_size() -> (u32, u32) {
     match tcgetwinsize(io::stdin()) {
         Ok(size) if size.ws_col > 0 && size.ws_row > 0 => (size.ws_col.into(), size.ws_row.into()),
@@ -173,7 +220,12 @@ fn terminal_size() -> (u32, u32) {
 }
 
 /// Moves bytes both ways until the user detaches or the Session ends.
-async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Result<Ending> {
+async fn pump(
+    stream: UnixStream,
+    session: &SessionId,
+    is_tty: bool,
+    mut control: Control,
+) -> io::Result<Ending> {
     stream.set_nonblocking(true)?;
     let (reader, mut writer) = tokio::net::UnixStream::from_std(stream)?.into_split();
     let mut frames = spawn_frame_reader(reader);
@@ -183,6 +235,9 @@ async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Resu
     let mut stdout = io::stdout();
     let mut queries = QueryFilter::default();
     let mut screen: Option<SnapshotReceiver> = None;
+    let mut next_request = FIRST_TAKE_CONTROL_REQUEST;
+    // Whether a refusal was shown since Control last changed.
+    let mut refusal_shown = false;
     loop {
         tokio::select! {
             frame = frames.recv() => match frame {
@@ -220,6 +275,30 @@ async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Resu
                     Some(Body::SessionChanged(changed)) => {
                         eprint!("[Session {session} is now named {:?}]\r\n", changed.name);
                     }
+                    Some(Body::ControlChanged(changed)) => {
+                        control.changed(&changed);
+                        refusal_shown = false;
+                        if control.in_control() {
+                            eprint!("[Control of Session {session} is here now]\r\n");
+                            // Handed over, not taken back: no size came with it.
+                            let (cols, rows) = if is_tty { terminal_size() } else { (0, 0) };
+                            if envelope.request_id == 0 && cols > 0 {
+                                send(&mut writer, Envelope::event(Body::Resize(control.resize(cols, rows)))).await?;
+                            }
+                        } else {
+                            let holder = match control.holder() {
+                                "" => "another attacher".to_owned(),
+                                holder => format!("{holder:?}"),
+                            };
+                            eprint!("[Session {session} is read-only here: Control is with {holder}; Ctrl+] takes it back]\r\n");
+                        }
+                    }
+                    Some(Body::Error(error)) if error.code() == ErrorCode::NotInControl => {
+                        if !refusal_shown {
+                            eprint!("[refused: {}]\r\n", error.message);
+                            refusal_shown = true;
+                        }
+                    }
                     Some(Body::Error(error)) => {
                         eprint!("[the worker reported {:?}: {}]\r\n", error.code(), error.message);
                     }
@@ -231,22 +310,39 @@ async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Resu
             },
             chunk = keys.recv(), if !detaching => {
                 let chunk = chunk.unwrap_or_default();
-                let (typed, detach) = match chunk.iter().position(|&b| b == DETACH_KEY) {
-                    Some(at) => (&chunk[..at], true),
-                    None => (&chunk[..], chunk.is_empty()),
+                let read_only = !control.in_control();
+                let (typed, key) = match chunk
+                    .iter()
+                    .position(|&b| b == DETACH_KEY || (read_only && b == TAKE_CONTROL_KEY))
+                {
+                    Some(at) => (&chunk[..at], Some(chunk[at])),
+                    None if chunk.is_empty() => (&chunk[..], Some(DETACH_KEY)),
+                    None => (&chunk[..], None),
                 };
                 if !typed.is_empty() {
-                    send(&mut writer, Envelope::event(Body::Input(Input { data: typed.to_vec() }))).await?;
+                    let input = control.input(typed.to_vec());
+                    send(&mut writer, Envelope::event(Body::Input(input))).await?;
                 }
-                if detach {
-                    send(&mut writer, Envelope::request(3, Body::Detach(Detach {}))).await?;
-                    detaching = true;
+                match key {
+                    Some(DETACH_KEY) => {
+                        send(&mut writer, Envelope::request(3, Body::Detach(Detach {}))).await?;
+                        detaching = true;
+                    }
+                    // Keys after it in the same read would be refused: the
+                    // new token isn't here yet.
+                    Some(_) => {
+                        let (cols, rows) = if is_tty { terminal_size() } else { (0, 0) };
+                        let take = Body::TakeControl(TakeControl { cols, rows });
+                        send(&mut writer, Envelope::request(next_request, take)).await?;
+                        next_request += 1;
+                    }
+                    None => {}
                 }
             }
             _ = window.recv(), if is_tty => {
                 let (cols, rows) = terminal_size();
                 if cols > 0 {
-                    send(&mut writer, Envelope::event(Body::Resize(Resize { cols, rows }))).await?;
+                    send(&mut writer, Envelope::event(Body::Resize(control.resize(cols, rows)))).await?;
                 }
             }
             _ = tokio::time::sleep(DETACH_TIMEOUT), if detaching => return Ok(Ending::Detached),
