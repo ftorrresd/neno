@@ -124,10 +124,23 @@ impl Platform<'_> {
     /// mapped.
     pub fn open_window(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
         let wayland = self.event_loop.is_wayland();
+        let token = options
+            .activation_token
+            .clone()
+            .map(winit::window::ActivationToken::from_raw);
         let platform: Box<dyn winit::window::PlatformWindowAttributes> = if wayland {
-            Box::new(WindowAttributesWayland::default().with_name(&options.app_id, ""))
+            let mut attributes = WindowAttributesWayland::default().with_name(&options.app_id, "");
+            if let Some(token) = token {
+                attributes = attributes.with_activation_token(token);
+            }
+            Box::new(attributes)
         } else {
-            Box::new(WindowAttributesX11::default().with_name(&options.app_id, &options.app_id))
+            let mut attributes =
+                WindowAttributesX11::default().with_name(&options.app_id, &options.app_id);
+            if let Some(token) = token {
+                attributes = attributes.with_activation_token(token);
+            }
+            Box::new(attributes)
         };
         let attributes = WindowAttributes::default()
             .with_title(&options.title)
