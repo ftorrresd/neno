@@ -33,7 +33,11 @@ fn a_frame_reads_back_as_the_envelope_it_was_made_from() {
     let mut stream = Cursor::new(encode_frame(&sent).unwrap());
 
     assert_eq!(read_frame(&mut stream).unwrap(), Some(sent));
-    assert_eq!(read_frame(&mut stream).unwrap(), None, "clean end of stream");
+    assert_eq!(
+        read_frame(&mut stream).unwrap(),
+        None,
+        "clean end of stream"
+    );
 }
 
 #[test]
