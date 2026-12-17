@@ -47,8 +47,8 @@ use std::time::Duration;
 
 use neno_proto::{
     Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
-    PROTOCOL_REVISION, Pong, ProtocolError, ReleasesRemoved, SessionCreated, SessionEnded,
-    SessionList, SessionMoved, SessionState, Storage, decode_payload, frame_len,
+    PROTOCOL_REVISION, Pong, ProtocolError, RecipeLink, ReleasesRemoved, SessionCreated,
+    SessionEnded, SessionList, SessionMoved, SessionState, Storage, decode_payload, frame_len,
 };
 
 use crate::connect::{ConnectError, connect};
@@ -59,7 +59,7 @@ use crate::moving::{MoveError, move_session};
 use crate::record::{SessionId, SessionRecord, session_name};
 use crate::release::ReleaseIdentity;
 use crate::sessions::{self, Interruption, RequestError, SessionSummary, State};
-use crate::{recover, releases, storage, worker};
+use crate::{recipe, recover, releases, storage, worker};
 
 /// How long a worker may take to answer the bridge's `Hello`.
 const WORKER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -387,6 +387,12 @@ fn create_session(
     let name = session_name(&request.name).map_err(|error| {
         ProtocolError::new(ErrorCode::InvalidArgument, request_id, error.to_string())
     })?;
+    let invalid = |error: recipe::InvalidStart| {
+        ProtocolError::new(ErrorCode::InvalidArgument, request_id, error.to_string())
+    };
+    let directory = recipe::starting_directory(&request.directory).map_err(invalid)?;
+    recipe::check_commands(&request.commands).map_err(invalid)?;
+    let recipe = recipe::recipe_link(&request.recipe, &request.tab).map_err(invalid)?;
     let used = storage::used(layout);
     if used > shared.storage_quota {
         return Err(ProtocolError::new(
@@ -406,6 +412,9 @@ fn create_session(
         name,
         replay_buffer: worker::DEFAULT_REPLAY_BUFFER,
         saving: worker::SavingOptions::default(),
+        directory,
+        commands: request.commands.clone(),
+        recipe,
     };
     let session = create::create_session(layout, options).map_err(|e| internal(request_id, &e))?;
     let summary = sessions::summary(layout, &session)
@@ -433,6 +442,11 @@ fn summary_message(summary: &SessionSummary) -> neno_proto::SessionSummary {
             .unwrap_or_default(),
         attachers: summary.attachers,
         created_at: summary.created_at,
+        recipe: summary.recipe.as_ref().map(|recipe| RecipeLink {
+            recipe: recipe.name.clone(),
+            tab: recipe.tab.clone(),
+        }),
+        alerts: summary.alerts.clone(),
         interruption: match summary.interruption {
             None => neno_proto::Interruption::Unspecified,
             Some(Interruption::Reboot) => neno_proto::Interruption::Reboot,

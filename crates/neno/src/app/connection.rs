@@ -22,17 +22,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use neno_client_core::bridge::AttachedSession;
 use neno_client_core::config::Host;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
 use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
-use neno_vt::{DefaultColors, KeyEncoder};
+use neno_vt::DefaultColors;
 
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
+use super::input::{Input, Sent};
 use super::look::Look;
 use super::surface::Surface;
 use super::tab::Tab;
@@ -88,8 +90,7 @@ pub struct Connection {
     grid: GridSize,
     /// The cell size the Sessions' presentation facts give.
     cell: CellSize,
-    encoder: KeyEncoder,
-    keys: Vec<u8>,
+    input: Input,
     /// The commands and the keys that run them.
     commands: Commands,
     router: KeyRouter,
@@ -147,8 +148,7 @@ impl Connection {
             grid,
             cell,
             view,
-            encoder: KeyEncoder::new().expect("a key encoder"),
-            keys: Vec::new(),
+            input: Input::new(),
             commands: Commands::default(),
             router: KeyRouter::default(),
             config_problem: None,
@@ -177,12 +177,13 @@ impl Connection {
     }
 
     /// Takes the configuration in effect: the commands and the keys bound
-    /// to them, and the font. While the config file as saved can't be
-    /// used, a banner and the window's title say so (`neno config check`
-    /// shows why); the last good configuration stays in effect.
+    /// to them, the Theme, the font and bold brightening. While the config
+    /// file as saved can't be used, a banner and the window's title say so
+    /// (`neno config check` shows why); the last good configuration stays
+    /// in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
-        self.set_font(&Look::from_config(config.config()).font, surface);
+        self.set_look(&Look::from_config(config.config()), surface);
         let problem = config.problem();
         if problem != self.config_problem {
             self.config_problem = problem;
@@ -244,22 +245,34 @@ impl Connection {
             }
             Event::Key(key) => self.key(key, surface),
             Event::ImePreedit { text, cursor } => {
-                // Composing in the terminal is drawn with ticket 23.
-                if self.view.ui_mut().preedit(&text, cursor) {
-                    surface.request_redraw();
+                // A dialog's or menu's field, else the terminal, composes.
+                if !self.view.ui_mut().preedit(&text, cursor) {
+                    self.view.set_preedit(&text, cursor);
                 }
+                surface.request_redraw();
                 Next::Open
             }
             Event::ImeCommit(text) => {
-                if self.view.ui_mut().text(&text) {
-                    surface.request_redraw();
-                } else if let Some(tab) = self.active_tab_mut() {
-                    tab.input(text.as_bytes());
-                    self.typed(surface);
+                if !self.view.ui_mut().text(&text) {
+                    self.view.set_preedit("", None);
+                    let Connection {
+                        tabs,
+                        active,
+                        input,
+                        ..
+                    } = self;
+                    let sent = active_session(tabs, *active)
+                        .map_or(Sent::Nothing, |session| input.text(&text, session));
+                    self.sent(sent, surface);
                 }
+                surface.request_redraw();
                 Next::Open
             }
-            Event::Pointer { event, mods } => self.pointer(event, mods, surface),
+            Event::Pointer {
+                event,
+                mods,
+                scroll,
+            } => self.pointer(event, mods, scroll, surface),
             Event::ClipboardText { clipboard, text } => {
                 if !self.paste_into_field(clipboard, text.as_deref(), surface) {
                     self.clipboard_text(clipboard, text, surface);
@@ -271,6 +284,18 @@ impl Connection {
                 // title bar dims.
                 self.view.set_focused(focused);
                 surface.request_redraw();
+                if !focused {
+                    self.input.focus_lost();
+                }
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                if let Some(session) = active_session(tabs, *active) {
+                    input.focus(focused, session);
+                }
                 Next::Open
             }
             Event::CloseRequested => Next::Close,
@@ -278,6 +303,43 @@ impl Connection {
         };
         self.sync_ime(surface);
         next
+    }
+
+    /// Draws the window with `look` from now on. A new Theme repaints every
+    /// Tab, scrollback included, without reattaching: its colours become
+    /// each replica's defaults, so colours programs set stay on top, and
+    /// the Sessions' workers get them as presentation facts (the Theme is
+    /// kept, not previewed). A new font refits the window
+    /// ([`Connection::set_font`]).
+    pub fn set_look(&mut self, look: &Look, surface: &mut dyn Surface) {
+        self.set_font(&look.font, surface);
+        if look.bold_is_bright != self.look.bold_is_bright {
+            self.look.bold_is_bright = look.bold_is_bright;
+            self.view.set_bold_is_bright(look.bold_is_bright);
+            surface.request_redraw();
+        }
+        if look.theme != self.look.theme {
+            self.look.theme = look.theme.clone();
+            self.colors = self.look.default_colors();
+            for tab in &mut self.tabs {
+                tab.set_colors(&self.colors);
+            }
+            self.view.set_look_colors(&self.colors, look.theme.chrome());
+            let facts = self.presentation();
+            for tab in &mut self.tabs {
+                tab.set_presentation(&facts);
+            }
+            surface.request_redraw();
+        }
+    }
+
+    /// Whether the active Tab's viewport is scrolled back through the
+    /// scrollback, away from the live screen.
+    pub fn scrolled_back(&self) -> bool {
+        self.active_tab()
+            .and_then(|tab| tab.session())
+            .and_then(|session| session.terminal())
+            .is_some_and(|terminal| !terminal.viewport_at_bottom())
     }
 
     /// Draws with `font` from now on (a family that isn't installed is
@@ -370,17 +432,12 @@ impl Connection {
                 let Connection {
                     tabs,
                     active,
-                    encoder,
-                    keys,
+                    input,
                     ..
                 } = self;
-                let sent = tabs
-                    .iter_mut()
-                    .find(|tab| Some(tab.id) == *active)
-                    .is_some_and(|tab| tab.key(&key, encoder, keys));
-                if sent {
-                    self.typed(surface);
-                }
+                let sent = active_session(tabs, *active)
+                    .map_or(Sent::Nothing, |session| input.key(&key, session));
+                self.sent(sent, surface);
             }
         }
         Next::Open
@@ -607,6 +664,26 @@ impl Connection {
         let active = self.active;
         self.tabs.iter_mut().find(|tab| Some(tab.id) == active)
     }
+
+    /// After input went to the program: the selection goes, and the
+    /// viewport may have come back to the live screen.
+    fn sent(&mut self, sent: Sent, surface: &mut dyn Surface) {
+        match sent {
+            Sent::Nothing => {}
+            Sent::Bytes => self.typed(surface),
+            Sent::BytesAndScrolled => {
+                surface.request_redraw();
+                self.typed(surface);
+            }
+        }
+    }
+}
+
+/// The active Tab's Session, while it is attached.
+fn active_session(tabs: &mut [Tab], active: Option<u64>) -> Option<&mut AttachedSession> {
+    tabs.iter_mut()
+        .find(|tab| Some(tab.id) == active)
+        .and_then(Tab::attached)
 }
 
 /// A window being closed: its Sessions are detaching.

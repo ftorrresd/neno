@@ -6,16 +6,18 @@ use neno_render::{CellSize, FontSettings};
 use neno_theme::{Appearance, Theme};
 use neno_vt::{DefaultColors, Rgb};
 
-/// A window's Theme and font settings. The default is the default Theme
-/// (Tokyo Night) and the embedded font at 12 pt; [`Look::from_config`]
-/// takes the font from the config file (its `theme` comes with themes
-/// ticket 01).
-#[derive(Clone, Debug)]
+/// A window's Theme, font settings and bold brightening. The default is
+/// the default Theme (Tokyo Night), the embedded font at 12 pt, and bold
+/// text in its own colour; [`Look::from_config`] takes them from the config
+/// file.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     /// The Theme.
     pub theme: Theme,
     /// The terminal font.
     pub font: FontSettings,
+    /// Bold text in colours 0–7 is drawn in colours 8–15.
+    pub bold_is_bright: bool,
 }
 
 impl Default for Look {
@@ -23,17 +25,22 @@ impl Default for Look {
         Look {
             theme: neno_theme::default_theme().clone(),
             font: FontSettings::default(),
+            bold_is_bright: false,
         }
     }
 }
 
 impl Look {
-    /// The Look the config file asks for: its `[font]`, defaults for what
-    /// it leaves out.
+    /// The Look the config file asks for: its `theme`, `bold-is-bright`
+    /// and `[font]`, defaults for what it leaves out.
     pub fn from_config(config: &Config) -> Look {
+        // The file was checked: its Theme exists.
+        let theme = neno_theme::bundled_theme(config.theme_name())
+            .unwrap_or_else(|| neno_theme::default_theme());
         Look {
+            theme: theme.clone(),
             font: font_settings(&config.font),
-            ..Look::default()
+            bold_is_bright: config.bold_is_bright,
         }
     }
 

@@ -63,6 +63,10 @@ pub enum Event {
         event: neno_render::ui::PointerEvent,
         /// The modifiers held.
         mods: neno_vt::Mods,
+        /// For wheel and touchpad scrolling (`event` is `Scrolled`): how
+        /// far, as the device said it, both ways. Programs that track the
+        /// mouse are told per line, and a wheel notch scrolls three.
+        scroll: Option<crate::ScrollDelta>,
     },
     /// The text on a clipboard, as asked for with
     /// [`crate::Window::read_clipboard`]; `None` when it holds no text.
@@ -332,6 +336,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 Event::Pointer {
                     event: pointer,
                     mods: window.keyboard.mods(),
+                    scroll: crate::pointer::scroll_delta(&event),
                 }
             }
             WindowEvent::DataTransferReceived { serial, value, .. } => {
@@ -342,10 +347,18 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => Event::ImePreedit { text, cursor },
             WindowEvent::Ime(Ime::Commit(text)) => Event::ImeCommit(text),
+            // Whatever was being composed is gone.
+            WindowEvent::Ime(Ime::Disabled) => Event::ImePreedit {
+                text: String::new(),
+                cursor: None,
+            },
             WindowEvent::Focused(focused) => {
                 window.focused = focused;
                 if !focused {
                     window.keyboard.focus_lost();
+                    // A dead key pressed before leaving doesn't compose
+                    // with the first key after coming back.
+                    window.surface.window().reset_dead_keys();
                 }
                 Event::Focused(focused)
             }

@@ -11,10 +11,10 @@
 
 use neno_render::ui::WindowUi;
 use neno_render::{
-    CellSize, Damage, EMBEDDED_FAMILY, FontSettings, Fonts, Frame, GridSize, Rect,
+    CellSize, Damage, EMBEDDED_FAMILY, FontSettings, Fonts, Frame, GridSize, Preedit, Rect,
     TerminalRenderer, UiState,
 };
-use neno_vt::{RenderState, Terminal};
+use neno_vt::{DefaultColors, MouseGeometry, RenderState, Terminal};
 
 use super::look::Look;
 use super::surface::Surface;
@@ -56,12 +56,13 @@ impl View {
     /// The view of a window of `size` physical pixels on `host`.
     pub fn new(fonts: Fonts, look: &Look, scale: f64, size: (u32, u32), host: &str) -> View {
         let font = usable_font(&fonts, &look.font);
-        let renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
+        let mut renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
             // Only fonts without the embedded family get here.
             eprintln!("neno: {error}; using the embedded font");
             TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), scale)
                 .expect("the embedded font loads")
         });
+        renderer.set_bold_is_bright(look.bold_is_bright);
         let mut ui = WindowUi::new(Fonts::embedded(), scale, look.theme.chrome(), host);
         ui.set_size(size.0, size.1);
         let area = ui.terminal_area();
@@ -118,9 +119,50 @@ impl View {
         }
     }
 
+    /// Draws the notice in a new Theme's colours, and the widgets in its
+    /// chrome colours; the next frame is drawn in full.
+    pub fn set_look_colors(&mut self, colors: &DefaultColors, chrome: &neno_theme::Chrome) {
+        let _ = self.notice.set_default_colors(colors);
+        self.ui.set_chrome(chrome);
+        self.invalidate();
+    }
+
+    /// Draws bold text in colours 0–7 in colours 8–15, or not.
+    pub fn set_bold_is_bright(&mut self, on: bool) {
+        self.renderer.set_bold_is_bright(on);
+    }
+
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
         self.ui.set_focused(focused);
+    }
+
+    /// Shows an input method's composing text at the cursor; empty when
+    /// it stopped composing.
+    pub fn set_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        let preedit = (!text.is_empty()).then(|| Preedit::new(text, cursor));
+        self.renderer.set_preedit(preedit);
+    }
+
+    /// Where the grid of `grid` cells is drawn in the terminal area, for
+    /// placing pointer events (in the area's coordinates) on cells.
+    pub fn mouse_geometry(&self, grid: GridSize) -> MouseGeometry {
+        let area = self.ui.terminal_area();
+        let size = (area.width, area.height);
+        let cell = self.renderer.cell_size();
+        let padding = self.renderer.padding();
+        let used_width = padding + u32::from(grid.cols) * cell.width;
+        let used_height = padding + u32::from(grid.rows) * cell.height;
+        MouseGeometry {
+            width: size.0,
+            height: size.1,
+            cell_width: cell.width.max(1),
+            cell_height: cell.height.max(1),
+            padding_left: padding,
+            padding_top: padding,
+            padding_right: size.0.saturating_sub(used_width),
+            padding_bottom: size.1.saturating_sub(used_height),
+        }
     }
 
     /// Draws everything again next time (the terminal shown was replaced).

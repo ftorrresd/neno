@@ -5,7 +5,7 @@ use std::time::Instant;
 use neno_client_core::bridge::{AttachedSession, SessionEvent};
 use neno_proto::{ClipboardWrite, PresentationFacts};
 use neno_render::GridSize;
-use neno_vt::{DefaultColors, KeyEncoder, KeyEvent};
+use neno_vt::DefaultColors;
 
 /// What a Tab shows when its Session has no name and its programs set no
 /// terminal title.
@@ -127,36 +127,22 @@ impl Tab {
         self.session.take()
     }
 
-    /// Text typed or composed: sent as is.
-    pub fn input(&mut self, bytes: &[u8]) {
-        if let Some(session) = self.attached() {
-            // Refused while another Client holds Control (ticket 29 shows
-            // it) or while the link is congested: never sent late.
-            let _ = session.input(bytes);
-        }
-    }
-
-    /// A key, encoded for the terminal's current modes. Returns whether it
-    /// typed something.
-    pub fn key(&mut self, key: &KeyEvent, encoder: &mut KeyEncoder, scratch: &mut Vec<u8>) -> bool {
-        let Some(session) = self.attached() else {
-            return false;
-        };
-        let Some(terminal) = session.terminal() else {
-            return false;
-        };
-        encoder.sync(terminal);
-        scratch.clear();
-        if encoder.encode(key, scratch).is_ok() && !scratch.is_empty() {
-            let _ = session.input(scratch.as_slice());
-            return true;
-        }
-        false
-    }
-
     pub fn resize(&mut self, grid: GridSize) {
         if let Some(session) = self.attached() {
             let _ = session.resize(grid.cols, grid.rows);
+        }
+    }
+
+    /// Gives the replica a new Theme's colours as its defaults: every row,
+    /// scrollback included, is drawn in them from now on, and colours
+    /// programs set stay on top. The Session isn't reattached.
+    pub fn set_colors(&mut self, colors: &DefaultColors) {
+        if let Some(terminal) = self
+            .session
+            .as_deref_mut()
+            .and_then(AttachedSession::terminal_mut)
+        {
+            let _ = terminal.set_default_colors(colors);
         }
     }
 

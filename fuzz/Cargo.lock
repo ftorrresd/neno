@@ -1107,6 +1107,7 @@ dependencies = [
  "hmac",
  "neno-commands",
  "neno-proto",
+ "neno-theme",
  "neno-vt",
  "prost",
  "russh",

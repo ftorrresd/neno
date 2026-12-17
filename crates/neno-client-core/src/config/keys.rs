@@ -283,7 +283,7 @@ fn closest_id(id: &str, registry: &Registry) -> Option<CommandId> {
 
 /// The optimal string alignment distance: insertions, deletions,
 /// substitutions and swaps of neighbours count one each.
-fn edit_distance(a: &str, b: &str) -> usize {
+pub(super) fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];

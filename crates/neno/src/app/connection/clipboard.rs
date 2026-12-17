@@ -3,8 +3,9 @@
 //! - The left button selects: drag over cells, two clicks select a word,
 //!   three a line, Ctrl+Alt drags a block. Letting go puts the selection on
 //!   the primary selection, as other terminals on Linux do. While a program
-//!   has asked for mouse reports only a Shift drag selects; the rest is the
-//!   program's (ticket 23). Typing clears the selection.
+//!   has asked for mouse reports only a Shift drag selects (unless it asked
+//!   for Shift too); the rest is reported to it (`Input`, ticket 23), and
+//!   so is the wheel. Typing clears the selection.
 //! - `clipboard.copy` (Ctrl+Shift+C) copies the selection;
 //!   `clipboard.paste` (Ctrl+Shift+V) pastes the clipboard, the middle
 //!   button the primary selection: the window asks the platform
@@ -19,12 +20,13 @@
 
 use std::time::Duration;
 
-use neno_platform::Clipboard;
+use neno_platform::{Clipboard, ScrollDelta};
 use neno_proto::{ClipboardLocation, ClipboardWrite};
 use neno_render::ui::{PointerButton, PointerEvent};
 use neno_vt::{ClickSettings, Mods, PointerAt, SelectionLayout, Terminal, encode_paste};
 
-use super::Connection;
+use super::{Connection, active_session};
+use crate::app::input::{Input, Wheeled};
 use crate::app::surface::Surface;
 use crate::app::tab::Tab;
 
@@ -35,10 +37,6 @@ const MULTI_CLICK: Duration = Duration::from_millis(500);
 /// drops input that doesn't fit its 256 KiB queue to the shell whole, so
 /// a larger paste would vanish without a word; it is refused instead.
 const PASTE_MAX: usize = 192 * 1024;
-
-/// The DEC modes in which a program takes the pointer: X10, normal,
-/// button-event and any-event mouse tracking.
-const MOUSE_MODES: [u16; 4] = [9, 1000, 1002, 1003];
 
 /// MIME types of clipboard text, in the order a program's OSC 52 write is
 /// read.
@@ -71,16 +69,20 @@ impl Connection {
     }
 
     /// The pointer over the terminal, in the terminal area's coordinates
-    /// (the title bar's widgets had it first).
+    /// (the title bar's widgets had it first): the program's while it has
+    /// the pointer (mouse reports, ticket 23), else selection. The wheel
+    /// goes to the program or scrolls (`Input::scroll`).
     pub(super) fn terminal_pointer(
         &mut self,
         event: PointerEvent,
         mods: Mods,
+        scroll: Option<ScrollDelta>,
         surface: &mut dyn Surface,
     ) {
         let (_, _, cell_width, cell_height) = self.view.first_cell();
         let pad = self.view.padding();
         let (grid, height) = (self.grid, self.view.ui().terminal_area().height);
+        let geometry = self.view.mouse_geometry(grid);
         let at = |x: f64, y: f64| PointerAt {
             col: cell_index(x, pad, cell_width, grid.cols),
             row: cell_index(y, pad, cell_height, grid.rows),
@@ -91,13 +93,50 @@ impl Connection {
             tabs,
             active,
             clipboard: state,
+            input,
             ..
         } = self;
-        let Some(terminal) = terminal_of(tabs, *active) else {
+        input.track(&event);
+        let Some(session) = active_session(tabs, *active) else {
             return;
         };
-        let program_has_pointer =
-            MOUSE_MODES.iter().any(|mode| terminal.dec_mode(*mode)) && !mods.contains(Mods::SHIFT);
+        if let PointerEvent::Scrolled { x, y, lines } = event {
+            let delta = scroll.unwrap_or(ScrollDelta::Lines { x: 0.0, y: lines });
+            if input.scroll((x, y), delta, mods, &geometry, session) == Wheeled::Scrolled {
+                surface.request_redraw();
+            }
+            return;
+        }
+        let Some(terminal) = session.terminal() else {
+            return;
+        };
+        let program_has_pointer = Input::program_has_pointer(terminal, mods);
+        // A selection started before keeps the drag that makes it.
+        let selection_drag = state.selecting
+            && matches!(
+                event,
+                PointerEvent::Moved { .. }
+                    | PointerEvent::Released {
+                        button: PointerButton::Left,
+                        ..
+                    }
+            );
+        if program_has_pointer && !selection_drag {
+            if let PointerEvent::Pressed {
+                button: PointerButton::Left,
+                ..
+            } = event
+                && let Some(terminal) = session.terminal_mut()
+            {
+                terminal.cancel_select();
+                state.selecting = false;
+            }
+            input.report(&event, mods, &geometry, session);
+            return;
+        }
+        let Some(terminal) = session.terminal_mut() else {
+            return;
+        };
         match event {
             PointerEvent::Pressed {
                 x,
@@ -105,11 +144,6 @@ impl Connection {
                 button: PointerButton::Left,
                 time,
             } => {
-                if program_has_pointer {
-                    terminal.cancel_select();
-                    state.selecting = false;
-                    return;
-                }
                 let settings = ClickSettings {
                     repeat_interval: MULTI_CLICK,
                     repeat_distance: f64::from(cell_width),
@@ -150,7 +184,7 @@ impl Connection {
             PointerEvent::Pressed {
                 button: PointerButton::Middle,
                 ..
-            } if !program_has_pointer => self.paste(Clipboard::Primary, surface),
+            } => self.paste(Clipboard::Primary, surface),
             _ => {}
         }
     }

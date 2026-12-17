@@ -102,7 +102,7 @@ impl Connection {
                         let new = NewSession {
                             cols: grid.cols,
                             rows: grid.rows,
-                            name: None,
+                            ..NewSession::default()
                         };
                         link.create_session(&new).await?.session_id
                     }

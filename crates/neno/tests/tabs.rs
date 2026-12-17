@@ -245,6 +245,7 @@ impl Window {
         self.event(Event::Pointer {
             event,
             mods: Mods::empty(),
+            scroll: None,
         });
     }
 

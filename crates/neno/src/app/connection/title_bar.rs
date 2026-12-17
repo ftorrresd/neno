@@ -4,7 +4,7 @@
 //! open Tabs; the new-tab menu), keys while a dialog or menu is open,
 //! banners, and where the input method composes.
 
-use neno_platform::Clipboard;
+use neno_platform::{Clipboard, ScrollDelta};
 use neno_render::ui::{
     Banner, BannerKind, KeyInput, KeyResult, PointerEvent, PointerResult, TextPurpose, UiAction,
 };
@@ -27,6 +27,7 @@ impl Connection {
         &mut self,
         event: PointerEvent,
         mods: Mods,
+        scroll: Option<ScrollDelta>,
         surface: &mut dyn Surface,
     ) -> Next {
         let result = self.view.ui_mut().pointer(event);
@@ -45,7 +46,7 @@ impl Connection {
             PointerResult::Terminal => {
                 let area = self.view.ui().terminal_area();
                 let event = in_area(event, f64::from(area.x), f64::from(area.y));
-                self.terminal_pointer(event, mods, surface);
+                self.terminal_pointer(event, mods, scroll, surface);
                 Next::Open
             }
         };

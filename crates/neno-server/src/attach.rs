@@ -308,6 +308,9 @@ async fn pump(
                             eprint!("[Session {session} is read-only here: Control is with {holder}; Ctrl+] takes it back]\r\n");
                         }
                     }
+                    Some(Body::Alert(alert)) => {
+                        eprint!("[Alert from Session {session}: {}: {}]\r\n", alert.title, alert.body);
+                    }
                     Some(Body::Error(error)) if error.code() == ErrorCode::NotInControl => {
                         if !refusal_shown {
                             eprint!("[refused: {}]\r\n", error.message);
