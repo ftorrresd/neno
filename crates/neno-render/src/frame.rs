@@ -30,6 +30,27 @@ impl Rect {
     pub const fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
+
+    /// Whether the point `(x, y)` (in pixels, fractions allowed) lies
+    /// inside: left and top edges included, right and bottom excluded.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= f64::from(self.x)
+            && y >= f64::from(self.y)
+            && x < f64::from(self.x) + f64::from(self.width)
+            && y < f64::from(self.y) + f64::from(self.height)
+    }
+
+    /// The part of this rectangle inside `other` (empty if none).
+    pub fn intersect(&self, other: Rect) -> Rect {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = (self.x + self.width).min(other.x + other.width);
+        let y1 = (self.y + self.height).min(other.y + other.height);
+        if x1 <= x0 || y1 <= y0 {
+            return Rect::new(x0, y0, 0, 0);
+        }
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
+    }
 }
 
 /// A frame: `width × height` pixels, row-major, each `0x00RRGGBB` (the
