@@ -2,9 +2,9 @@
 //! (connecting, failures) while there is no Session to show.
 
 use neno_render::{
-    CellSize, EMBEDDED_FAMILY, FontSettings, Fonts, GridSize, TerminalRenderer, UiState,
+    CellSize, EMBEDDED_FAMILY, FontSettings, Fonts, GridSize, Preedit, TerminalRenderer, UiState,
 };
-use neno_vt::{RenderState, Terminal};
+use neno_vt::{DefaultColors, MouseGeometry, RenderState, Terminal};
 
 use super::look::Look;
 use super::surface::Surface;
@@ -39,12 +39,13 @@ pub(crate) struct View {
 impl View {
     pub fn new(fonts: Fonts, look: &Look, scale: f64, size: (u32, u32)) -> View {
         let font = usable_font(&fonts, &look.font);
-        let renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
+        let mut renderer = TerminalRenderer::new(fonts, &font, scale).unwrap_or_else(|error| {
             // Only fonts without the embedded family get here.
             eprintln!("neno: {error}; using the embedded font");
             TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), scale)
                 .expect("the embedded font loads")
         });
+        renderer.set_bold_is_bright(look.bold_is_bright);
         let grid = renderer.grid_size(size.0, size.1);
         let mut notice = Terminal::new(grid.cols, grid.rows).expect("a terminal");
         let _ = notice.set_default_colors(&look.default_colors());
@@ -81,8 +82,46 @@ impl View {
         }
     }
 
+    /// Draws the notice in a new Theme's colours; the next frame is drawn
+    /// in full.
+    pub fn set_colors(&mut self, colors: &DefaultColors) {
+        let _ = self.notice.set_default_colors(colors);
+        self.renderer.invalidate();
+    }
+
+    /// Draws bold text in colours 0–7 in colours 8–15, or not.
+    pub fn set_bold_is_bright(&mut self, on: bool) {
+        self.renderer.set_bold_is_bright(on);
+    }
+
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
+    }
+
+    /// Shows an input method's composing text at the cursor; empty when
+    /// it stopped composing.
+    pub fn set_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        let preedit = (!text.is_empty()).then(|| Preedit::new(text, cursor));
+        self.renderer.set_preedit(preedit);
+    }
+
+    /// Where the grid of `grid` cells is drawn on a surface of `size`, for
+    /// placing pointer events on cells.
+    pub fn mouse_geometry(&self, size: (u32, u32), grid: GridSize) -> MouseGeometry {
+        let cell = self.renderer.cell_size();
+        let padding = self.renderer.padding();
+        let used_width = padding + u32::from(grid.cols) * cell.width;
+        let used_height = padding + u32::from(grid.rows) * cell.height;
+        MouseGeometry {
+            width: size.0,
+            height: size.1,
+            cell_width: cell.width.max(1),
+            cell_height: cell.height.max(1),
+            padding_left: padding,
+            padding_top: padding,
+            padding_right: size.0.saturating_sub(used_width),
+            padding_bottom: size.1.saturating_sub(used_height),
+        }
     }
 
     /// Draws everything again next time (the terminal shown was replaced).

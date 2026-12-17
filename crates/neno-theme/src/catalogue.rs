@@ -107,6 +107,16 @@ pub fn bundled_themes() -> &'static [BundledTheme] {
     })
 }
 
+/// The bundled Theme named `name`, compared without regard to case like
+/// every Theme name (Unicode lower case).
+pub fn bundled_theme(name: &str) -> Option<&'static Theme> {
+    let wanted = name.to_lowercase();
+    bundled_themes()
+        .iter()
+        .map(BundledTheme::theme)
+        .find(|theme| theme.name().to_lowercase() == wanted)
+}
+
 /// Every upstream source of bundled Themes.
 pub fn theme_sources() -> &'static [ThemeSource] {
     &SOURCES

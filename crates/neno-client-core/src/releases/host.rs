@@ -10,7 +10,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::{Availability, ClientRelease, Plan, UpdateAnswers, UpdateDecision};
 use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, Launcher, NewSession,
-    SessionSummary,
+    SessionState, SessionSummary,
 };
 use crate::diagnostics::LogoutReport;
 use crate::install::{
@@ -94,8 +94,76 @@ struct State {
     installed: Vec<String>,
     decision: UpdateDecision,
     release_for_new_sessions: Option<String>,
-    /// The Release each Session runs on, as last listed or created.
-    releases_of: HashMap<String, String>,
+    /// The Release each Session runs on and its state, as last listed,
+    /// created or Moved.
+    sessions: HashMap<String, Known>,
+}
+
+/// What was last heard of a Session.
+#[derive(Clone, Debug)]
+struct Known {
+    release: String,
+    state: SessionState,
+}
+
+impl From<&SessionSummary> for Known {
+    fn from(session: &SessionSummary) -> Known {
+        Known {
+            release: session.release_id.clone(),
+            state: session.state,
+        }
+    }
+}
+
+/// A Move a Client can offer for a Session that runs on an older Release
+/// than the one new Sessions use (ADR 0009), from
+/// [`HostSessions::move_offer`]. Show [`MoveOffer::action`] with the
+/// Session; when the user picks it, ask them to confirm
+/// [`MoveOffer::warning`], since a Move ends the programs running in the
+/// Session, and only then [`MoveOffer::confirm`] it for
+/// [`HostSessions::move_session`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveOffer {
+    /// The Session.
+    pub session_id: String,
+    /// The Release it runs on.
+    pub from: String,
+    /// The Release it would run on.
+    pub to: String,
+}
+
+impl MoveOffer {
+    /// The action's label: "Move to neno-server <release>".
+    pub fn action(&self) -> String {
+        format!("Move to neno-server {}", self.to)
+    }
+
+    /// What the user confirms before the Session is Moved.
+    pub fn warning(&self) -> String {
+        format!(
+            "Moving this Session to neno-server {} ends the programs running in it. Its \
+             screen, scrollback, working directory and command history come back with a new \
+             shell; nothing that ran in it is started again.",
+            self.to
+        )
+    }
+
+    /// The user confirmed the Move.
+    pub fn confirm(self) -> ConfirmedMove {
+        ConfirmedMove(self)
+    }
+}
+
+/// A [`MoveOffer`] the user confirmed: [`HostSessions::move_session`] takes
+/// nothing less.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmedMove(MoveOffer);
+
+impl ConfirmedMove {
+    /// The Move confirmed.
+    pub fn offer(&self) -> &MoveOffer {
+        &self.0
+    }
 }
 
 /// A Host's Sessions, each served by the bridge of the Release it runs on,
@@ -166,7 +234,7 @@ impl HostSessions {
                 installed,
                 decision,
                 release_for_new_sessions,
-                releases_of: HashMap::new(),
+                sessions: HashMap::new(),
             }),
             bridges: AsyncMutex::new(HashMap::new()),
         };
@@ -310,9 +378,9 @@ impl HostSessions {
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, ReleaseError> {
         let sessions = self.bridge().await?.list_sessions().await?;
         let mut state = self.state();
-        state.releases_of = sessions
+        state.sessions = sessions
             .iter()
-            .map(|session| (session.session_id.clone(), session.release_id.clone()))
+            .map(|session| (session.session_id.clone(), Known::from(session)))
             .collect();
         Ok(sessions)
     }
@@ -328,31 +396,114 @@ impl HostSessions {
     /// Starts a new Session on the Release new Sessions use.
     pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, ReleaseError> {
         let session = self.bridge().await?.create_session(new).await?;
-        self.state()
-            .releases_of
-            .insert(session.session_id.clone(), session.release_id.clone());
+        self.remember(&session);
         Ok(session)
     }
 
-    /// Attaches a Session through the bridge of its own Release. Refused
-    /// when this Client can't attach that Release ([`Availability`]).
+    /// Attaches a Session through the bridge of its own Release, or, if it
+    /// is Interrupted, through the bridge of the Release new Sessions use
+    /// (the newest installed one this Client supports), which Recovers it
+    /// onto that Release (ADR 0009). Refused when this Client can't attach
+    /// the Session's Release ([`Availability`]).
     pub async fn attach(
         &self,
         session_id: &str,
         options: AttachOptions,
     ) -> Result<AttachedSession, ReleaseError> {
-        let bridge = self.attach_bridge(session_id).await?;
-        let attached = bridge.attach(session_id, options).await;
-        self.forget_on_error(session_id, attached)
+        let route = self.attach_bridge(session_id).await?;
+        let (route, attached) = match route.bridge.attach(session_id, options.clone()).await {
+            // Recovered or Moved onto another Release meanwhile.
+            Err(error) if is_other_release(&error) => {
+                self.forget(session_id);
+                let route = self.attach_bridge(session_id).await?;
+                let attached = route.bridge.attach(session_id, options).await;
+                (route, attached)
+            }
+            attached => (route, attached),
+        };
+        let attached = self.forget_on_error(session_id, attached)?;
+        self.attached_through(session_id, route).await;
+        Ok(attached)
     }
 
     /// Attaches `session` again (after a detach, or a dropped link) through
-    /// the bridge of its own Release.
+    /// the bridge of its own Release; an Interrupted Session through the
+    /// bridge that Recovers it, as [`HostSessions::attach`] does.
     pub async fn reattach(&self, session: &mut AttachedSession) -> Result<(), ReleaseError> {
         let session_id = session.session_id().to_owned();
-        let bridge = self.attach_bridge(&session_id).await?;
-        let attached = bridge.reattach(session).await;
-        self.forget_on_error(&session_id, attached)
+        let route = self.attach_bridge(&session_id).await?;
+        let (route, attached) = match route.bridge.reattach(session).await {
+            Err(error) if is_other_release(&error) => {
+                self.forget(&session_id);
+                let route = self.attach_bridge(&session_id).await?;
+                let attached = route.bridge.reattach(session).await;
+                (route, attached)
+            }
+            attached => (route, attached),
+        };
+        self.forget_on_error(&session_id, attached)?;
+        self.attached_through(&session_id, route).await;
+        Ok(())
+    }
+
+    /// The bridge a Session attached through a Connection attaches again
+    /// through after its channel dropped: the one [`HostSessions::attach`]
+    /// would take, so a Session Moved or Recovered onto another Release
+    /// meanwhile is found there. If that fails (the Session Ended, say),
+    /// the bridge of the Release new Sessions use, else that of the Release
+    /// it ran on (`last_release`), whose refusal says what happened.
+    pub(crate) async fn relink_bridge(
+        &self,
+        session_id: &str,
+        last_release: Option<&str>,
+    ) -> Result<Arc<Bridge>, ReleaseError> {
+        match self.attach_bridge(session_id).await {
+            Ok(route) => return Ok(route.bridge),
+            Err(_) => self.forget(session_id),
+        }
+        match (self.bridge().await, last_release) {
+            (Err(_), Some(release)) => self.bridge_of(release).await,
+            (bridge, _) => bridge,
+        }
+    }
+
+    /// The Move this Client can offer for `session`: onto the Release new
+    /// Sessions use, if that is newer than the Session's. `None` for a
+    /// Session that runs on that Release already (or a newer one), and for
+    /// an Interrupted one, which attaching Recovers onto that Release
+    /// anyway.
+    pub fn move_offer(&self, session: &SessionSummary) -> Option<MoveOffer> {
+        let to = self.release_for_new_sessions()?;
+        (session.state == SessionState::Running
+            && compare(&session.release_id, &to).is_lt()
+            && self.availability(&to).is_attachable())
+        .then(|| MoveOffer {
+            session_id: session.session_id.clone(),
+            from: session.release_id.clone(),
+            to,
+        })
+    }
+
+    /// Moves a Session onto a newer Release, once the user has confirmed
+    /// the [`MoveOffer`]: the programs running in it are ended, and it is
+    /// Recovered on that Release with its screen, scrollback, working
+    /// directory and command history. Returns the Session as it is now.
+    /// Clients attached to it see their channel drop: one attached through
+    /// a [`crate::connection::Connection`] attaches again by itself (on
+    /// the new Release), others close and attaching again shows it there. Afterwards the old Release is deleted
+    /// if no Session uses it any more.
+    pub async fn move_session(
+        &self,
+        confirmed: ConfirmedMove,
+    ) -> Result<SessionSummary, ReleaseError> {
+        let offer = confirmed.0;
+        let bridge = self.bridge_of(&offer.to).await?;
+        let moved = bridge.move_session(&offer.session_id).await;
+        drop(bridge);
+        let moved = self.forget_on_error(&offer.session_id, moved)?;
+        self.remember(&moved);
+        self.clean_up().await;
+        Ok(moved)
     }
 
     /// Names a Session, or removes its name (`""`).
@@ -369,7 +520,7 @@ impl HostSessions {
         // Let go of it: an idle bridge of an older Release is closed before
         // the clean-up, or it would keep its Release in use.
         drop(bridge);
-        self.state().releases_of.remove(session_id);
+        self.forget(session_id);
         if Some(release) != self.release_for_new_sessions() {
             self.clean_up().await;
         }
@@ -458,15 +609,19 @@ impl HostSessions {
         let _ = self.remove_unused_releases().await;
     }
 
-    /// The Release `session_id` runs on, listing the Sessions if it isn't
-    /// known.
-    async fn release_of(&self, session_id: &str) -> Result<String, ReleaseError> {
-        if let Some(release) = self.state().releases_of.get(session_id) {
-            return Ok(release.clone());
+    /// What is known of `session_id`, listing the Sessions if nothing is.
+    async fn known(&self, session_id: &str) -> Result<Known, ReleaseError> {
+        if let Some(known) = self.state().sessions.get(session_id) {
+            return Ok(known.clone());
         }
+        self.listed(session_id).await
+    }
+
+    /// What a fresh listing says of `session_id`.
+    async fn listed(&self, session_id: &str) -> Result<Known, ReleaseError> {
         self.list_sessions().await?;
         self.state()
-            .releases_of
+            .sessions
             .get(session_id)
             .cloned()
             .ok_or_else(|| ReleaseError::NoSuchSession {
@@ -474,11 +629,69 @@ impl HostSessions {
             })
     }
 
-    /// The bridge that may attach `session_id`.
-    async fn attach_bridge(&self, session_id: &str) -> Result<Arc<Bridge>, ReleaseError> {
-        let release = self.release_of(session_id).await?;
-        match self.availability(&release) {
-            Availability::Attachable => self.bridge_of(&release).await,
+    /// The Release `session_id` runs on, listing the Sessions if it isn't
+    /// known.
+    async fn release_of(&self, session_id: &str) -> Result<String, ReleaseError> {
+        Ok(self.known(session_id).await?.release)
+    }
+
+    fn remember(&self, session: &SessionSummary) {
+        self.state()
+            .sessions
+            .insert(session.session_id.clone(), Known::from(session));
+    }
+
+    fn forget(&self, session_id: &str) {
+        self.state().sessions.remove(session_id);
+    }
+
+    /// After an attach through `route`: a Session Recovered onto a newer
+    /// Release runs there now, and its old Release may be unused.
+    async fn attached_through(&self, session_id: &str, route: Route) {
+        if !route.recovers {
+            return;
+        }
+        let release = route.bridge.server().release_id.clone();
+        drop(route);
+        if let Some(known) = self.state().sessions.get_mut(session_id) {
+            known.release = release;
+            known.state = SessionState::Running;
+        }
+        // The old Release goes once no Session uses it.
+        self.clean_up().await;
+    }
+
+    /// The bridge that may attach `session_id`: its own Release's, or for
+    /// an Interrupted Session, the bridge of the Release new Sessions use,
+    /// so that it is Recovered onto that one (unless it ran on a newer one).
+    async fn attach_bridge(&self, session_id: &str) -> Result<Route, ReleaseError> {
+        let mut known = self.known(session_id).await?;
+        let newest = self.release_for_new_sessions();
+        let older = |known: &Known| {
+            newest
+                .as_ref()
+                .is_some_and(|newest| compare(&known.release, newest).is_lt())
+        };
+        // A Session of an older Release may have been Interrupted since it
+        // was listed (its own Release's bridge would Recover it onto that
+        // Release), so ask again.
+        if older(&known) && known.state != SessionState::Interrupted {
+            known = self.listed(session_id).await?;
+        }
+        if known.state == SessionState::Interrupted
+            && let Some(newest) = &newest
+            && compare(&known.release, newest).is_le()
+        {
+            return Ok(Route {
+                bridge: self.bridge_of(newest).await?,
+                recovers: known.release != *newest,
+            });
+        }
+        match self.availability(&known.release) {
+            Availability::Attachable => Ok(Route {
+                bridge: self.bridge_of(&known.release).await?,
+                recovers: false,
+            }),
             availability => Err(ReleaseError::NotAttachable {
                 session_id: session_id.to_owned(),
                 availability,
@@ -511,8 +724,21 @@ impl HostSessions {
         result: Result<T, BridgeError>,
     ) -> Result<T, ReleaseError> {
         if result.is_err() {
-            self.state().releases_of.remove(session_id);
+            self.forget(session_id);
         }
         Ok(result?)
     }
+}
+
+/// The bridge an attach goes through.
+struct Route {
+    bridge: Arc<Bridge>,
+    /// The Session is Interrupted on an older Release, and the bridge
+    /// Recovers it onto its own.
+    recovers: bool,
+}
+
+/// Whether a bridge refused a Session because another Release runs it.
+fn is_other_release(error: &BridgeError) -> bool {
+    error.code() == Some(neno_proto::ErrorCode::OtherRelease)
 }

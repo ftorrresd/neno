@@ -476,7 +476,8 @@ impl SessionState {
                 | Body::SessionInfo(_)
                 | Body::SessionChanged(_)
                 | Body::ControlChanged(_)
-                | Body::Pong(_),
+                | Body::Pong(_)
+                | Body::Alert(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
             (
                 _,
@@ -489,7 +490,9 @@ impl SessionState {
                 | Body::RemoveUnusedReleases(_)
                 | Body::ReleasesRemoved(_)
                 | Body::Diagnose(_)
-                | Body::Diagnosis(_),
+                | Body::Diagnosis(_)
+                | Body::MoveSession(_)
+                | Body::SessionMoved(_),
             ) => Err(unexpected(
                 request_id,
                 "a worker serves one Session; ask a bridge about Sessions",
@@ -586,6 +589,7 @@ impl SessionState {
         self.clients.set_stage(id, Stage::Attached);
         self.clients
             .sync(id, std::iter::once(reply).chain(catch_up.frames).collect());
+        self.deliver_alerts(id);
         if control_token != 0 {
             self.clients.tell_control(Some(id));
         }

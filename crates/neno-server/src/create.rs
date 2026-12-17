@@ -11,8 +11,9 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::layout::{Layout, ensure_private_dir};
-use crate::record::{LOG_FILE, SessionId, SessionRecord};
+use crate::record::{LOG_FILE, RecipeRecord, SessionId, SessionRecord};
 use crate::worker::SavingOptions;
 
 /// How long a worker may take to report that it is ready.
@@ -30,8 +31,9 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// else, such as `SSH_AUTH_SOCK` or the Client's locale, stays behind. The
 /// test-only boot ID and machine ID overrides go along, so a worker sees
 /// the same machine as its creator; the worker gives its shell none of
-/// these but the first four.
-const WORKER_ENV: [&str; 10] = [
+/// these but the first four. So does the test-only prompt timeout of the
+/// command runner.
+const WORKER_ENV: [&str; 11] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -42,9 +44,11 @@ const WORKER_ENV: [&str; 10] = [
     "XDG_DATA_HOME",
     crate::identity::BOOT_ID_OVERRIDE,
     crate::layout::MACHINE_ID_OVERRIDE,
+    crate::worker::PROMPT_TIMEOUT_OVERRIDE,
 ];
 
-/// The new Session's size.
+/// The new Session's size, name and limits, and what a Recipe's Tab gives
+/// it (see [`crate::recipe`]).
 #[derive(Clone, Debug)]
 pub struct CreateOptions {
     /// Width in cells.
@@ -57,6 +61,13 @@ pub struct CreateOptions {
     pub name: Option<String>,
     /// How the worker saves the Session's screen.
     pub saving: SavingOptions,
+    /// Where the shell starts, as written; `None` for the home directory.
+    pub directory: Option<PathBuf>,
+    /// Commands the worker types into the shell. They reach it on its
+    /// standard input, never its command line.
+    pub commands: Vec<String>,
+    /// The Recipe and Tab that create the Session.
+    pub recipe: Option<RecipeRecord>,
 }
 
 /// Starts a worker for a new Session and returns the Session's ID once the
@@ -76,7 +87,7 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
         }
     };
     let session_dir = layout.session_dir(&session);
-    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options, false);
+    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options, None);
     if result.is_err() {
         let _ = fs::remove_dir_all(&session_dir);
     }
@@ -88,12 +99,14 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
 /// [`crate::recover`] calls this, under the Session's lock, with the
 /// Session's record. `size` is the attacher's; without one the Session keeps
 /// the size its screen was saved at. The Session keeps the limits it was
-/// created with (the defaults if its record predates them).
+/// created with (the defaults if its record predates them). `moved`: the
+/// Session is being Moved onto this Release ([`crate::moving`]).
 pub fn recover_worker(
     layout: &Layout,
     session: &SessionId,
     record: &SessionRecord,
     size: Option<(u16, u16)>,
+    moved: bool,
 ) -> io::Result<()> {
     // 0 × 0: the saved size.
     let (cols, rows) = size.unwrap_or((0, 0));
@@ -112,17 +125,28 @@ pub fn recover_worker(
                 storage_quota: limits.storage_quota,
                 snapshot_interval: Duration::from_millis(limits.snapshot_interval_ms),
             }),
+        // Recovery never runs commands again (ADR 0017).
+        directory: None,
+        commands: Vec::new(),
+        recipe: None,
     };
     let log = layout.session_dir(session).join(LOG_FILE);
-    start_worker(session, &log, &options, true)
+    start_worker(session, &log, &options, Some(Recovering { moved }))
+}
+
+/// How a worker Recovers a Session.
+struct Recovering {
+    /// It Moves the Session onto this Release.
+    moved: bool,
 }
 
 fn start_worker(
     session: &SessionId,
     log: &std::path::Path,
     options: &CreateOptions,
-    recover: bool,
+    recovering: Option<Recovering>,
 ) -> io::Result<()> {
+    let recover = recovering.is_some();
     let log = OpenOptions::new()
         .create_new(!recover)
         .create(recover)
@@ -141,22 +165,59 @@ fn start_worker(
             "--snapshot-interval-ms",
             &options.saving.snapshot_interval.as_millis().to_string(),
         ]);
-    if recover {
+    if let Some(Recovering { moved }) = recovering {
         command.arg("--recover");
+        if moved {
+            command.arg("--moved");
+        }
     }
     if let Some(name) = &options.name {
         // One argument, so a name starting with `-` isn't taken for an option.
         command.arg(format!("--name={name}"));
     }
+    if let Some(directory) = &options.directory {
+        let mut arg = OsString::from("--directory=");
+        arg.push(directory);
+        command.arg(arg);
+    }
+    if let Some(recipe) = &options.recipe {
+        command
+            .arg(format!("--recipe={}", recipe.name))
+            .arg(format!("--tab={}", recipe.tab));
+    }
+    let commands = if options.commands.is_empty() {
+        None
+    } else {
+        command.arg("--commands-on-stdin");
+        Some(serde_json::to_vec(&options.commands).map_err(io::Error::other)?)
+    };
     command
         .env_clear()
         .envs(worker_env())
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(if commands.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(log);
     let mut child = command.spawn()?;
+    // The worker reads them before anything else; a thread, so that a
+    // worker that fails first can't block us.
+    let handover = child.stdin.take().zip(commands).map(|(mut stdin, json)| {
+        thread::spawn(move || {
+            let _ = stdin.write_all(&json);
+        })
+    });
     let report = read_report(child.stdout.take().expect("piped stdout"));
+    let ready = matches!(&report, Ok(line) if line == "ready");
+    if !ready {
+        let _ = child.kill();
+    }
+    if let Some(handover) = handover {
+        let _ = handover.join();
+    }
     match report {
         Ok(line) if line == "ready" => {
             reap_in_background(child);

@@ -3,6 +3,7 @@
 //! Every CI job in `.github/workflows/ci.yml` runs one `cargo xtask ci <job>`
 //! command, so each check can be run locally the same way.
 
+mod compat;
 mod elf;
 mod fuzz;
 mod licenses;
@@ -14,21 +15,31 @@ use std::process::{Command, ExitCode};
 
 const SERVER_TARGET: &str = "x86_64-unknown-linux-musl";
 
-/// The Release ID of the older `neno-server` that `ci hosts` builds for the
+/// The Release ID of the older `neno-server` that `ci compat` builds for the
 /// tests of Releases side by side (ticket 17): the same tree with another
 /// identity, older than the default `<version>-dev` and within the
 /// Client's floor (`0.1.0-0`).
 const OLDER_RELEASE_ID: &str = "0.1.0-0.older";
 
+/// The libghostty-vt snapshot format the older Release claims (ticket 18):
+/// it stands in for a Release built on another libghostty-vt, so it and
+/// this tree's Clients sync through plain terminal output, and this tree's
+/// `neno-server` can't read its saved snapshots without its own binary.
+const OLDER_SNAPSHOT_FORMAT: &str = "ghostty-vt-1.0.0-older/snapshot-v1";
+
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  build-server [--release-id ID]   build the static neno-server (release, musl);
+  build-server [--release-id ID] [--snapshot-format F]
+                                   build the static neno-server (release, musl);
                                    with an ID, in a target directory of its own
-                                   (target/release-ids/ID), so Releases coexist
-  golden [--update]                check the renderer's golden images; --update
-                                   rewrites them (review the PNG diff)
+                                   (target/release-ids/ID), so Releases coexist;
+                                   with a format, claiming that libghostty-vt
+                                   snapshot format (tests only)
+  golden [--update]                check the golden images (the renderer's and
+                                   the app's); --update rewrites them (review
+                                   the PNG diff)
   fuzz [--seconds N] [TARGET...]   run the fuzz targets (all, or those named) for
                                    N seconds each (default 60); installs cargo-fuzz
   licenses [--release-id ID]       print the LICENSES file a release would carry
@@ -42,13 +53,20 @@ commands:
   ci static-server [--release-id ID]
                                    build neno-server and audit it (fully static,
                                    x86-64 baseline)
-  ci hosts [--server-bin PATH] [--older-server-bin PATH] [--distro NAME]...
+  ci hosts [--server-bin PATH] [--distro NAME]...
                                    run the container Host tests: neno-server on
                                    every Host image, and the Client core over SSH
                                    (builds the images; needs podman). --distro
-                                   keeps only the tests named after that distro.
-                                   Also builds an older Release (ID 0.1.0-0.older)
-                                   for the tests of Releases side by side
+                                   keeps only the tests named after that distro
+  ci compat [--server-bin PATH] [--older-server-bin PATH]
+            [--release REVISION=ID]... [--distro NAME]...
+                                   the compatibility matrix: the tests of Releases
+                                   side by side against this tree built as an older
+                                   Release (ID 0.1.0-0.older, another snapshot
+                                   format) and against the oldest and newest
+                                   supported release tags (v<version>), each built
+                                   from its tag; --release names revisions to use
+                                   instead of the tags
   ci fuzz [--seconds N]            run every fuzz target for N seconds (default 60)
 ";
 
@@ -57,13 +75,16 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["build-server", rest @ ..] => {
-            build_server(release_id(rest)).map(|path| println!("{}", path.display()))
+            let format = option_value(rest, "--snapshot-format").first().copied();
+            build_server_claiming(release_id(rest), format)
+                .map(|path| println!("{}", path.display()))
         }
         ["golden"] => golden(false),
         ["golden", "--update"] => golden(true),
         ["ci", "test"] => ci_test(),
         ["ci", "static-server", rest @ ..] => ci_static_server(release_id(rest)),
         ["ci", "hosts", rest @ ..] => ci_hosts(rest),
+        ["ci", "compat", rest @ ..] => compat::ci_compat(rest),
         ["fuzz", rest @ ..] => fuzz::fuzz(rest),
         ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
         ["audit-elf", rest @ ..] => audit_elf(rest),
@@ -116,11 +137,12 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// Runs neno-render's golden-image tests (the terminal's and the
-/// widgets'), rewriting the images when `update` is set.
+/// Runs the golden-image tests: neno-render's (the terminal's and the
+/// widgets') and the app's (a window's Theme, against a local Session),
+/// rewriting the images when `update` is set.
 fn golden(update: bool) -> Result<(), String> {
-    let mut command = cargo();
-    command.args([
+    let mut render = cargo();
+    render.args([
         "test",
         "--package",
         "neno-render",
@@ -128,18 +150,52 @@ fn golden(update: bool) -> Result<(), String> {
         "golden",
         "--test",
         "ui_golden",
+        "--test",
+        "golden_selection",
     ]);
-    if update {
-        command.env("NENO_UPDATE_GOLDEN", "1");
+    // The app's draw a Session on a `neno-server` cargo builds.
+    let mut server = cargo();
+    server.args(["build", "--package", "neno-server"]);
+    let mut app = cargo();
+    app.args([
+        "test",
+        "--package",
+        "neno",
+        "--test",
+        "connection",
+        "--",
+        "golden",
+    ]);
+    for command in [&mut render, &mut app] {
+        if update {
+            command.env("NENO_UPDATE_GOLDEN", "1");
+        }
     }
-    run(&mut command)
+    run(&mut render)?;
+    run(&mut server)?;
+    run(&mut app)
 }
 
 /// Builds the static `neno-server` and returns its path. A build with a
 /// Release ID of its own goes to `target/release-ids/<ID>`, so builds of
 /// different Releases don't overwrite each other.
 fn build_server(release_id: Option<&str>) -> Result<PathBuf, String> {
+    build_server_claiming(release_id, None)
+}
+
+/// [`build_server`], claiming `snapshot_format` as its libghostty-vt
+/// snapshot format if given (`NENO_TEST_SNAPSHOT_FORMAT`, see
+/// `neno_vt::snapshot_format`).
+fn build_server_claiming(
+    release_id: Option<&str>,
+    snapshot_format: Option<&str>,
+) -> Result<PathBuf, String> {
     let mut command = cargo();
+    // Set or removed, so a build without it never keeps an earlier claim.
+    match snapshot_format {
+        Some(format) => command.env("NENO_TEST_SNAPSHOT_FORMAT", format),
+        None => command.env_remove("NENO_TEST_SNAPSHOT_FORMAT"),
+    };
     let mut target_dir = target_dir();
     if let Some(id) = release_id {
         target_dir = target_dir.join("release-ids").join(id);
@@ -260,6 +316,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// The test targets that run against container Hosts: (package, test).
+/// The tests of Releases side by side are in `compat::COMPAT_TESTS`.
 const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-test-hosts", "hosts"),
     ("neno-client-core", "ssh"),
@@ -268,7 +325,6 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-server", "hosts_session"),
     ("neno-client-core", "auth"),
     ("neno-client-core", "sessions"),
-    ("neno-client-core", "releases"),
     ("neno-client-core", "transfers"),
     ("neno-client-core", "reconnect"),
     ("neno-server", "doctor_hosts"),
@@ -277,35 +333,43 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     // Also needs a display (NENO_DISPLAY_TESTS=1); skipped without one.
     ("neno", "display"),
     ("neno-server", "hosts_zsh"),
+    ("neno-client-core", "recipe_commands"),
 ];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static
-/// `neno-server` (`NENO_SERVER_BIN`), with an older Release of it beside
-/// (`NENO_OLDER_SERVER_BIN`).
+/// `neno-server` (`NENO_SERVER_BIN`).
 fn ci_hosts(args: &[&str]) -> Result<(), String> {
     let server = match option_value(args, "--server-bin").first() {
         Some(path) => PathBuf::from(path),
         None => build_server(None)?,
     };
-    let older = match option_value(args, "--older-server-bin").first() {
-        Some(path) => PathBuf::from(path),
-        None => build_server(Some(OLDER_RELEASE_ID))?,
-    };
-    let canonical = |path: PathBuf| {
-        path.canonicalize()
-            .map_err(|e| format!("{}: {e}", path.display()))
-    };
-    let server = canonical(server)?;
-    let older = canonical(older)?;
-    for (package, test) in CONTAINER_TESTS {
+    let server = server
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", server.display()))?;
+    let distros = option_value(args, "--distro");
+    run_container_tests(CONTAINER_TESTS, &server, None, &distros)
+}
+
+/// Runs container test targets against `server` (and `older`, the older
+/// Release of the tests of Releases side by side), keeping only the tests
+/// named after `distros` if any are given.
+fn run_container_tests(
+    tests: &[(&str, &str)],
+    server: &Path,
+    older: Option<&Path>,
+    distros: &[&str],
+) -> Result<(), String> {
+    for (package, test) in tests {
         let mut command = cargo();
         command
             .args(["test", "--package", package, "--test", test, "--"])
             .env("NENO_CONTAINER_TESTS", "1")
-            .env("NENO_SERVER_BIN", &server)
-            .env("NENO_OLDER_SERVER_BIN", &older);
+            .env("NENO_SERVER_BIN", server);
+        if let Some(older) = older {
+            command.env("NENO_OLDER_SERVER_BIN", older);
+        }
         // Per-distro tests are named after the distro, with `_` for `-` and `.`.
-        for distro in option_value(args, "--distro") {
+        for distro in distros {
             command.arg(distro.replace(['-', '.'], "_"));
         }
         run(&mut command)?;

@@ -1742,6 +1742,7 @@ dependencies = [
  "neno-commands",
  "neno-proto",
  "neno-test-hosts",
+ "neno-theme",
  "neno-vt",
  "prost",
  "russh",
@@ -4319,6 +4320,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "iced-x86",
+ "neno-proto",
  "object",
  "rustc-demangle",
  "serde_json",

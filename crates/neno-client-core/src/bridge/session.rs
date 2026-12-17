@@ -24,6 +24,11 @@ use super::{BridgeError, BridgeOptions, ClientIdentity, body_name, client_hello}
 use crate::connection::{Found, Relink};
 use crate::replica::Replica;
 
+/// How often in a row a Session attaching again by itself may be refused
+/// because another Release runs it before it closes: one refusal routes it
+/// to that Release; more mean this Client can't attach it there.
+const OTHER_RELEASE_TRIES: u32 = 3;
+
 /// The most messages queued towards the worker. Input beyond that is
 /// refused ([`InputError::Congested`]) rather than delayed.
 const OUTGOING_LIMIT: usize = 1024;
@@ -93,6 +98,11 @@ pub enum SessionEvent {
     /// A program in the Session wrote to the clipboard (only the Client in
     /// Control hears of it).
     Clipboard(ClipboardWrite),
+    /// The Session asks for the user's attention: one of the commands it
+    /// was created with failed, say. Every attached Client hears of it;
+    /// one raised while nothing was attached comes after the next attach
+    /// catches up.
+    Alert(neno_proto::Alert),
     /// The worker's digest of its terminal, compared with the replica's
     /// ([`AttachedSession::request_digest`]).
     Digest {
@@ -681,7 +691,11 @@ impl AttachedSession {
         if !caught_up {
             relink.failed();
         }
-        relink.request(self.on_activity.clone(), self.release.clone());
+        relink.request(
+            self.on_activity.clone(),
+            self.session_id.clone(),
+            self.release.clone(),
+        );
         self.events.push_back(SessionEvent::Reconnecting { reason });
     }
 
@@ -690,6 +704,17 @@ impl AttachedSession {
         self.finish();
         if self.awaiting {
             self.failure = Some(BridgeError::Refused(error));
+            return;
+        }
+        let routes_again = self
+            .relink
+            .as_ref()
+            .is_some_and(|relink| relink.is_active() && relink.failures() < OTHER_RELEASE_TRIES);
+        if error.code() == ErrorCode::OtherRelease && routes_again {
+            // Moved or Recovered onto another Release since the channel
+            // dropped: attaching again by itself finds it there (unless
+            // that Release is one this Client can't attach).
+            self.channel_lost(error.message, false);
             return;
         }
         if let Some(relink) = &mut self.relink {
@@ -871,6 +896,7 @@ impl AttachedSession {
                 })
             }
             Body::ClipboardWrite(write) => Some(SessionEvent::Clipboard(write)),
+            Body::Alert(alert) => Some(SessionEvent::Alert(alert)),
             Body::Digest(digest) => Some(SessionEvent::Digest {
                 generation: digest.generation,
                 sequence: digest.sequence,

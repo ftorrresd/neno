@@ -27,6 +27,8 @@ pub struct LoginShell {
     pub env: Vec<(String, OsString)>,
     /// Where it starts: the home directory, or `/` if that is missing.
     pub cwd: PathBuf,
+    /// The user's home directory (`HOME`).
+    pub home: PathBuf,
 }
 
 impl LoginShell {
@@ -65,7 +67,7 @@ impl LoginShell {
             ("NENO_RELEASE_ID".to_owned(), release.release_id.into()),
         ];
         let cwd = if home.is_dir() {
-            home
+            home.clone()
         } else {
             PathBuf::from("/")
         };
@@ -74,6 +76,7 @@ impl LoginShell {
             args: Vec::new(),
             env,
             cwd,
+            home,
         })
     }
 }

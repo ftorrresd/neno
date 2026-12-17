@@ -44,7 +44,24 @@ fn the_schema_is_draft_2020_12_and_describes_hosts() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(properties, ["address", "identity-file", "port", "user"]);
+    assert_eq!(
+        properties,
+        [
+            "address",
+            "clipboard-write",
+            "identity-file",
+            "port",
+            "user"
+        ]
+    );
+    assert_eq!(
+        host["properties"]["clipboard-write"],
+        json!({
+            "description": host["properties"]["clipboard-write"]["description"],
+            "type": "boolean",
+            "default": true,
+        })
+    );
     assert_eq!(
         host["properties"]["port"],
         json!({
@@ -185,6 +202,40 @@ fn the_schema_describes_the_font() {
 }
 
 #[test]
+fn the_schema_describes_the_theme_settings() {
+    let schema = config::schema();
+    let theme = &schema["properties"]["theme"];
+
+    assert_eq!(theme["type"], "string");
+    assert_eq!(theme["default"], "Tokyo Night");
+    let examples: Vec<&str> = theme["examples"]
+        .as_array()
+        .expect("the bundled Themes as examples")
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert_eq!(examples.len(), neno_theme::bundled_themes().len());
+    for name in [
+        "Tokyo Night",
+        "Dracula",
+        "Catppuccin Latte",
+        "Rosé Pine",
+        "Nord",
+    ] {
+        assert!(examples.contains(&name), "{name}: {examples:?}");
+    }
+    let description = theme["description"].as_str().unwrap();
+    assert!(description.contains("Tokyo Night"), "{description}");
+    assert!(description.contains("scrollback"), "{description}");
+
+    let bold = &schema["properties"]["bold-is-bright"];
+    assert_eq!(bold["type"], "boolean");
+    assert_eq!(bold["default"], false);
+    let description = bold["description"].as_str().unwrap();
+    assert!(description.contains("8–15"), "{description}");
+}
+
+#[test]
 fn the_schema_and_the_parser_agree() {
     let samples = [
         "",
@@ -204,7 +255,21 @@ fn the_schema_and_the_parser_agree() {
         "[hosts.web]\naddress = \"\"\n",
         "[hosts.web]\nuser = \"\"\n",
         "[hosts.web]\nidentity-file = \"\"\n",
+        // The Theme settings (a Theme that doesn't exist is the parser's
+        // to find: a themes folder can add any name).
         "theme = \"Dracula\"\n",
+        "theme = \"catppuccin latte\"\n",
+        "theme = \"\"\n",
+        "theme = 7\n",
+        "theme = [\"Dracula\"]\n",
+        "bold-is-bright = true\n",
+        "bold-is-bright = false\n",
+        "bold-is-bright = 1\n",
+        "bold-is-bright = \"yes\"\n",
+        "theme = \"Nord\"\nbold-is-bright = true\n[hosts.dev]\n",
+        "[hosts.web]\nclipboard-write = false\n",
+        "[hosts.web]\nclipboard-write = true\n",
+        "[hosts.web]\nclipboard-write = \"no\"\n",
         // Recipes, on a Host the file defines (the schema can't know which
         // Hosts exist, so unknown Hosts are left to the parser's tests).
         "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\ndirectory = \"~/api\"\ncommands = [\"make run\"]\nfocus = true\n",

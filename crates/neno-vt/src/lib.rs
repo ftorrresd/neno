@@ -17,13 +17,21 @@ mod sync;
 // Drawing and input for the Client (renderer and keyboard), kept in their
 // own files.
 mod ffi_key;
+mod ffi_mouse;
 mod ffi_render;
 mod key;
+mod mouse;
 mod render_state;
 mod terminal_setup;
 
+// Selection and paste for the Client (ticket 24).
+mod ffi_selection;
+mod selection;
+
 pub use key::*;
+pub use mouse::*;
 pub use render_state::*;
+pub use selection::{ClickSettings, PointerAt, SelectionLayout, encode_paste};
 pub use terminal_setup::*;
 
 use std::ffi::c_void;
@@ -68,8 +76,17 @@ pub fn library_version() -> &'static str {
 /// Two builds can exchange snapshots only if their formats are equal.
 /// libghostty-vt may still change snapshot version 1 between releases, so the
 /// library version is part of the name.
+///
+/// A build made with `NENO_TEST_SNAPSHOT_FORMAT` set claims that format
+/// instead. Only tests do that: a Release built from this tree then stands in
+/// for one built on another libghostty-vt, so that it and this tree's other
+/// builds sync through plain terminal output and can't read each other's
+/// saved snapshots (ADR 0009).
 pub fn snapshot_format() -> &'static str {
     static FORMAT: OnceLock<String> = OnceLock::new();
+    if let Some(format) = option_env!("NENO_TEST_SNAPSHOT_FORMAT").filter(|f| !f.is_empty()) {
+        return format;
+    }
     FORMAT.get_or_init(|| {
         let envelope_version = Terminal::new(1, 1)
             .and_then(|terminal| terminal.snapshot())
@@ -209,6 +226,9 @@ pub struct Terminal {
     raw: NonNull<ffi::GhosttyTerminalImpl>,
     /// From `Box::into_raw`, freed on drop; also the callbacks' USERDATA.
     effects: NonNull<Effects>,
+    /// The pointer's selection gesture, made on the first press. Dropped
+    /// after the terminal is freed (fields drop after `Drop::drop`).
+    gesture: Option<selection::Gesture>,
 }
 
 // SAFETY: a terminal has no thread affinity; it only must not be used from two
@@ -252,7 +272,11 @@ impl Terminal {
     /// allocator and gives it its [`Effects`], with side effects off.
     fn adopt(raw: NonNull<ffi::GhosttyTerminalImpl>) -> Result<Terminal, Error> {
         let effects = NonNull::from(Box::leak(Box::<Effects>::default()));
-        let terminal = Terminal { raw, effects };
+        let terminal = Terminal {
+            raw,
+            effects,
+            gesture: None,
+        };
         // SAFETY: the handle is live, and USERDATA takes the pointer itself;
         // it stays valid until the terminal is freed.
         check(unsafe {

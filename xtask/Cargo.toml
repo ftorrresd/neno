@@ -13,6 +13,7 @@ workspace = true
 # The release binaries' audits: their ELF structure, symbol versions and
 # machine code (instructions beyond the x86-64 baseline).
 iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "intel"] }
+neno-proto = { path = "../crates/neno-proto" }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
 rustc-demangle = "0.1"
 # Release manifests, SBOMs and `cargo metadata`.

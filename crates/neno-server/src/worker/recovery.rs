@@ -12,6 +12,12 @@
 //!    reads and the valid part of the journals after it, replayed with side
 //!    effects off. If nothing reads, the screen starts empty and the banner
 //!    says so; the record and the Session's history still come back.
+//!    A screen another Release saved (a Session Recovered onto the newest
+//!    Release, or Moved) is exported by that Release's own binary as plain
+//!    terminal output, and the screen starts from that (ADR 0009). If that
+//!    binary is gone or fails, this Release reads what it can itself: all
+//!    of it when the formats are ones it knows, else the output saved after
+//!    the last snapshot; the banner says what is missing.
 //! 4. Reset what the programs that are gone left switched on
 //!    ([`RESET`]): the alternate screen, keyboard and mouse modes, colours
 //!    they set, their title.
@@ -33,10 +39,13 @@ use neno_vt::{Terminal, TerminalOptions};
 
 use super::presentation::Presentation;
 use super::{Size, log, sync};
+use crate::export::{EXPORT_FILE_PREFIX, export_with};
 use crate::identity;
-use crate::record::SessionRecord;
+use crate::record::{SessionId, SessionRecord};
+use crate::release::ReleaseIdentity;
+use crate::releases::installed_binary;
 use crate::saved::journal::JournalEnd;
-use crate::saved::{self, SavedFiles};
+use crate::saved::{self, SavedFiles, SavedScreen};
 
 /// Turns off what programs that are gone may have left on, written to the
 /// restored terminal after it left the alternate screen. A new shell finds
@@ -81,6 +90,9 @@ pub(super) struct Recovery {
     /// The machine restarted since the last worker started (rather than
     /// the worker being killed).
     pub rebooted: bool,
+    /// The Session is being Moved onto this Release: its programs were
+    /// ended on purpose.
+    pub moved: bool,
     /// The terminal as saved, if anything saved could be read.
     screen: Option<saved::SavedScreen>,
     /// Why the saved screen is missing or partly damaged, for the banner.
@@ -93,13 +105,25 @@ enum Damage {
     Unreadable,
     /// It is shown up to a damaged record.
     Partly,
+    /// Another Release saved it and couldn't export it, and this Release
+    /// can read only part of it, or none.
+    Lost {
+        /// The Release that saved it.
+        writer: String,
+        /// Its binary isn't installed (else it failed).
+        not_installed: bool,
+        /// Part of it is shown.
+        partly: bool,
+    },
 }
 
 impl Recovery {
     /// Reads what the Session's directory holds, and records the new
-    /// generation in it.
-    pub fn read(dir: &Path) -> io::Result<Recovery> {
+    /// generation in it. `moved`: the Session is being Moved onto this
+    /// Release.
+    pub fn read(dir: &Path, session: &SessionId, moved: bool) -> io::Result<Recovery> {
         let previous = SessionRecord::read(dir)?;
+        remove_leftover_exports(dir);
         let saved = SavedFiles::list(dir)?;
         let newest_saved = saved
             .snapshots
@@ -118,32 +142,22 @@ impl Recovery {
         }
         .write(dir)?;
         let rebooted = identity::boot_id().is_ok_and(|boot| boot != previous.worker.boot_id);
-        let (screen, damage) = match saved::load(dir, &TerminalOptions::default()) {
-            Ok(screen) => {
-                let damage = match &screen.journal_end {
-                    JournalEnd::Damaged(reason) => {
-                        log(format_args!(
-                            "part of the saved screen is damaged: {reason}"
-                        ));
-                        Some(Damage::Partly)
-                    }
-                    _ => None,
-                };
-                log(format_args!(
-                    "Recovering the saved screen up to event {} of generation {}",
-                    screen.sequence, screen.generation
-                ));
-                (Some(screen), damage)
-            }
-            Err(error) => {
-                log(format_args!("the saved screen can't be read: {error}"));
-                (None, Some(Damage::Unreadable))
-            }
+        let own = ReleaseIdentity::current().release_id;
+        let writer = saved::newest_writer(dir).unwrap_or_else(|error| {
+            log(format_args!(
+                "cannot read the saved files' headers: {error}"
+            ));
+            None
+        });
+        let (screen, damage) = match writer {
+            Some(writer) if writer != own => read_other_release(dir, session, writer),
+            _ => read_own(dir),
         };
         Ok(Recovery {
             previous,
             generation,
             rebooted,
+            moved,
             screen,
             damage,
         })
@@ -209,6 +223,126 @@ impl Recovery {
     }
 }
 
+/// The saved screen, read by this Release.
+fn read_own(dir: &Path) -> (Option<SavedScreen>, Option<Damage>) {
+    match saved::load(dir, &TerminalOptions::default()) {
+        Ok(screen) => {
+            let damage = damage_of(&screen);
+            recovering(&screen);
+            (Some(screen), damage)
+        }
+        Err(error) => {
+            log(format_args!("the saved screen can't be read: {error}"));
+            (None, Some(Damage::Unreadable))
+        }
+    }
+}
+
+/// The saved screen, written by the Release `writer`: exported by its own
+/// binary if it can, else what this Release can read of it.
+fn read_other_release(
+    dir: &Path,
+    session: &SessionId,
+    writer: String,
+) -> (Option<SavedScreen>, Option<Damage>) {
+    let not_installed = match installed_binary(&writer) {
+        Some(binary) => match export_with(&binary, session, dir) {
+            Ok(screen) => {
+                log(format_args!(
+                    "neno-server {writer} exported the saved screen as plain terminal output"
+                ));
+                let damage = damage_of(&screen);
+                recovering(&screen);
+                return (Some(screen), damage);
+            }
+            Err(why) => {
+                log(format_args!(
+                    "neno-server {writer} could not export the saved screen: {why}"
+                ));
+                false
+            }
+        },
+        None => {
+            log(format_args!(
+                "neno-server {writer}, which saved the screen, is not installed"
+            ));
+            true
+        }
+    };
+    let options = TerminalOptions::default();
+    let read = saved::load(dir, &options)
+        .or_else(|error| {
+            log(format_args!("the saved screen can't be read: {error}"));
+            saved::load_after_snapshot(dir, &options)
+        })
+        .inspect_err(|error| log(format_args!("nor its journal alone: {error}")));
+    match read {
+        // Everything is in formats this Release knows.
+        Ok(screen) if screen.passed_over.is_empty() => {
+            let damage = damage_of(&screen);
+            recovering(&screen);
+            (Some(screen), damage)
+        }
+        Ok(screen) => {
+            log(format_args!(
+                "part of the saved screen is lost: {}",
+                screen.passed_over.join("; ")
+            ));
+            recovering(&screen);
+            let damage = Damage::Lost {
+                writer,
+                not_installed,
+                partly: true,
+            };
+            (Some(screen), Some(damage))
+        }
+        Err(_) => {
+            let damage = Damage::Lost {
+                writer,
+                not_installed,
+                partly: false,
+            };
+            (None, Some(damage))
+        }
+    }
+}
+
+/// The damage a journal that ended badly leaves.
+fn damage_of(screen: &SavedScreen) -> Option<Damage> {
+    match &screen.journal_end {
+        JournalEnd::Damaged(reason) => {
+            log(format_args!(
+                "part of the saved screen is damaged: {reason}"
+            ));
+            Some(Damage::Partly)
+        }
+        _ => None,
+    }
+}
+
+fn recovering(screen: &SavedScreen) {
+    log(format_args!(
+        "Recovering the saved screen up to event {} of generation {}",
+        screen.sequence, screen.generation
+    ));
+}
+
+/// Deletes exports a Recovery that died left in the Session's directory.
+fn remove_leftover_exports(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(EXPORT_FILE_PREFIX))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// What the banner says besides why the Session was Recovered.
 pub(super) struct Banner {
     /// Where the new shell started.
@@ -222,13 +356,21 @@ pub(super) struct Banner {
 impl Banner {
     /// The banner's bytes, starting on a line of its own.
     fn render(&self, recovery: &Recovery) -> Vec<u8> {
-        let mut lines = vec![
-            if recovery.rebooted {
-                "This machine restarted, so the programs running in this Session stopped."
-            } else {
-                "neno-server stopped, so the programs running in this Session stopped."
-            }
-            .to_owned(),
+        let own = ReleaseIdentity::current().release_id;
+        let mut lines = vec![if recovery.moved {
+            format!("This Session was moved to neno-server {own}; its programs stopped.")
+        } else if recovery.rebooted {
+            "This machine restarted, so the programs running in this Session stopped.".to_owned()
+        } else {
+            "neno-server stopped, so the programs running in this Session stopped.".to_owned()
+        }];
+        if !recovery.moved && recovery.previous.release_id != own {
+            lines.push(format!(
+                "It now runs on neno-server {own}, not {}.",
+                recovery.previous.release_id
+            ));
+        }
+        lines.extend([
             format!("Recovered with a new shell in {}.", self.cwd.display()),
             if self.history {
                 "Its command history is back. Nothing was run again."
@@ -236,11 +378,11 @@ impl Banner {
                 "Nothing was run again."
             }
             .to_owned(),
-        ];
+        ]);
         if let Some(warning) = &self.cwd_warning {
             lines.push(format!("Warning: {warning}"));
         }
-        match recovery.damage {
+        match &recovery.damage {
             Some(Damage::Unreadable) => lines.push(
                 "Warning: the saved screen could not be read, so the old screen and \
                  scrollback are not shown."
@@ -250,6 +392,15 @@ impl Banner {
                 "Warning: part of the saved screen was damaged; it is shown up to there."
                     .to_owned(),
             ),
+            Some(Damage::Lost {
+                writer,
+                not_installed,
+                partly,
+            }) => lines.push(format!(
+                "Warning: neno-server {writer} {}; {} the screen is lost.",
+                if *not_installed { "is gone" } else { "failed" },
+                if *partly { "part of" } else { "all of" }
+            )),
             None => {}
         }
         let mut bytes = b"\r\n".to_vec();
@@ -264,7 +415,7 @@ impl Banner {
 
 /// Whether a shell can start in `dir`: an absolute path to a directory this
 /// user may enter.
-fn usable_directory(dir: &Path) -> bool {
+pub(super) fn usable_directory(dir: &Path) -> bool {
     dir.is_absolute()
         && fs::metadata(dir).is_ok_and(|meta| meta.is_dir())
         && rustix::fs::access(dir, rustix::fs::Access::EXEC_OK).is_ok()

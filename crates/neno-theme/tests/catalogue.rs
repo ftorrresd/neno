@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use neno_theme::{
-    Appearance, ChromeRole, DEFAULT_THEME, MINIMUM_CONTRAST, Rgb, Theme, bundled_themes,
-    default_theme,
+    Appearance, ChromeRole, DEFAULT_THEME, MINIMUM_CONTRAST, Rgb, Theme, bundled_theme,
+    bundled_themes, default_theme,
 };
 
 fn rgb(hex: &str) -> Rgb {
@@ -18,6 +18,18 @@ fn bundled(name: &str) -> &'static Theme {
         .find(|b| b.theme().name() == name)
         .unwrap_or_else(|| panic!("{name} is not bundled"))
         .theme()
+}
+
+#[test]
+fn a_bundled_theme_is_found_by_name_in_any_case() {
+    let latte = bundled_theme("catppuccin LATTE").expect("Catppuccin Latte");
+    assert_eq!(latte.name(), "Catppuccin Latte");
+    assert_eq!(
+        bundled_theme("ROSÉ PINE").map(Theme::name),
+        Some("Rosé Pine")
+    );
+    assert_eq!(bundled_theme("Rose Pine"), None);
+    assert_eq!(bundled_theme(""), None);
 }
 
 #[test]
