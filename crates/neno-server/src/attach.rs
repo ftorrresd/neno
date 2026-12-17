@@ -2,12 +2,19 @@
 //! Session in whatever terminal runs it, on the Host itself.
 //!
 //! It speaks the same framed protocol as the bridge: `Hello`, then `Attach`
-//! with this terminal's size, then `Input` for every keystroke and `Resize`
-//! on SIGWINCH, while `Output` goes to stdout. Ctrl+\ (or the end of stdin)
-//! detaches; the Session keeps running.
+//! with this terminal's size, asking to catch up with plain terminal output,
+//! then `Input` for every keystroke and `Resize` on SIGWINCH. The plain
+//! terminal output (the Session's screen and scrollback, written over a
+//! cleared screen) and then every `Output` go to stdout. Ctrl+\ (or the end
+//! of stdin) detaches; the Session keeps running.
 //!
 //! When stdin is a terminal it is put in raw mode, so every key, Ctrl+C
 //! included, goes to the Session. Otherwise the Session keeps its size.
+//!
+//! The worker answers programs' terminal queries (ADR 0006), so queries are
+//! taken out of the output ([`QueryFilter`]): the terminal running this
+//! command must not answer them a second time through stdin. It sends no
+//! presentation facts; the worker keeps the last ones it got.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -15,8 +22,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use neno_proto::{
-    Attach, Body, Detach, Envelope, ErrorCode, Hello, Input, PROTOCOL_REVISION, Resize,
-    SessionEnded, decode_payload, encode_frame, frame_len, read_frame, write_frame,
+    Attach, Body, Detach, Envelope, ErrorCode, Hello, Input, MAX_SNAPSHOT_LEN, PROTOCOL_REVISION,
+    Resize, SessionEnded, SnapshotReceiver, SyncMethod, decode_payload, encode_frame, frame_len,
+    read_frame, write_frame,
 };
 use rustix::termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetwinsize, tcsetattr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +34,7 @@ use tokio::sync::mpsc;
 
 use crate::connect::connect;
 use crate::layout::Layout;
+use crate::query_filter::QueryFilter;
 use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
 
@@ -83,6 +92,9 @@ fn attach(session: &SessionId) -> Result<(), String> {
                 session_id: session.as_str().to_owned(),
                 cols,
                 rows,
+                // A real terminal shows the screen; it can't load a snapshot.
+                plain_output: true,
+                ..Attach::default()
             }),
         ),
     )?;
@@ -169,13 +181,36 @@ async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Resu
     let mut window = signal(SignalKind::window_change())?;
     let mut detaching = false;
     let mut stdout = io::stdout();
+    let mut queries = QueryFilter::default();
+    let mut screen: Option<SnapshotReceiver> = None;
     loop {
         tokio::select! {
             frame = frames.recv() => match frame {
                 Some(Ok(envelope)) => match envelope.body {
                     Some(Body::Output(output)) => {
-                        stdout.write_all(&output.data)?;
+                        stdout.write_all(&queries.filter(&output.data))?;
                         stdout.flush()?;
+                    }
+                    Some(Body::SnapshotBegin(begin)) => {
+                        if begin.method() != SyncMethod::PlainOutput {
+                            return Ok(Ending::Lost("the worker sent a snapshot this command can't show".to_owned()));
+                        }
+                        screen = Some(SnapshotReceiver::new(begin, MAX_SNAPSHOT_LEN).map_err(io::Error::other)?);
+                    }
+                    Some(Body::SnapshotChunk(chunk)) => {
+                        if let Some(screen) = screen.as_mut() {
+                            screen.chunk(&chunk).map_err(io::Error::other)?;
+                        }
+                    }
+                    Some(Body::SnapshotEnd(_)) => {
+                        if let Some(screen) = screen.take() {
+                            let (_, data) = screen.finish().map_err(io::Error::other)?;
+                            // Reset the style, clear the screen, then draw the
+                            // Session's.
+                            stdout.write_all(b"\x1b[0m\x1b[H\x1b[2J")?;
+                            stdout.write_all(&data)?;
+                            stdout.flush()?;
+                        }
                     }
                     Some(Body::Detached(_)) => return Ok(Ending::Detached),
                     Some(Body::SessionEnded(ended)) => return Ok(Ending::Ended(ended)),

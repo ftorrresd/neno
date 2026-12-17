@@ -17,13 +17,14 @@ debug = "line-tables-only"
 
 # Key derivation and public-key crypto are 10-50x slower unoptimised, which
 # made tests with encrypted keys and SSH handshakes take seconds. Optimise
-# just these dependencies in dev builds.
+# just these dependencies in dev builds. Snapshot (de)compression likewise.
 [profile.dev.package]
 argon2.opt-level = 3
 bcrypt-pbkdf.opt-level = 3
 blake2.opt-level = 3
 blowfish.opt-level = 3
 crypto-bigint.opt-level = 3
+miniz_oxide.opt-level = 3
 pbkdf2.opt-level = 3
 rsa.opt-level = 3
 sha1.opt-level = 3

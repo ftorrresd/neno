@@ -182,6 +182,7 @@ fn attaching_another_session_or_a_zero_width_is_refused() {
             session_id: "0000000000000000".to_owned(),
             cols: 80,
             rows: 24,
+            ..Attach::default()
         }),
     ));
     connection.expect_error(ErrorCode::NoSuchSession, 2);
@@ -192,6 +193,7 @@ fn attaching_another_session_or_a_zero_width_is_refused() {
             session_id: session.clone(),
             cols: 0,
             rows: 24,
+            ..Attach::default()
         }),
     ));
     connection.expect_error(ErrorCode::InvalidArgument, 3);
@@ -208,6 +210,7 @@ fn messages_only_a_worker_sends_are_refused() {
         9,
         Body::Output(neno_proto::Output {
             data: b"spoofed".to_vec(),
+            ..neno_proto::Output::default()
         }),
     ));
 

@@ -88,11 +88,19 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// Runs neno-render's golden-image tests, rewriting the images when
-/// `update` is set.
+/// Runs neno-render's golden-image tests (the terminal's and the
+/// widgets'), rewriting the images when `update` is set.
 fn golden(update: bool) -> Result<(), String> {
     let mut command = cargo();
-    command.args(["test", "--package", "neno-render", "--test", "golden"]);
+    command.args([
+        "test",
+        "--package",
+        "neno-render",
+        "--test",
+        "golden",
+        "--test",
+        "ui_golden",
+    ]);
     if update {
         command.env("NENO_UPDATE_GOLDEN", "1");
     }
@@ -172,8 +180,10 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-test-hosts", "hosts"),
     ("neno-client-core", "ssh"),
+    ("neno-client-core", "install"),
     ("neno-client-core", "ssh_config"),
     ("neno-server", "hosts_session"),
+    ("neno-client-core", "auth"),
 ];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static

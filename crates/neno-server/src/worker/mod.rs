@@ -19,10 +19,14 @@
 
 mod clients;
 mod integration;
+mod outbox;
+mod presentation;
 mod programs;
 mod pty;
+mod replay;
 pub mod shell;
 mod socket;
+mod sync;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -35,7 +39,10 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use neno_proto::{Body, Envelope, Output, PromptState, SessionEnded, SessionInfo};
+use neno_proto::{
+    Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_FRAME_LEN, Output,
+    PromptState, Resized, SessionEnded, SessionInfo,
+};
 use neno_vt::Terminal;
 use rustix::process::Signal;
 use tokio::net::unix::pipe;
@@ -49,6 +56,9 @@ use crate::record::{SessionId, SessionRecord, ShellRecord, session_name};
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, ClientId, Clients};
 use integration::Integration;
+use presentation::Presentation;
+pub(crate) use replay::DEFAULT_REPLAY_BUFFER;
+use replay::ReplayBuffer;
 use shell::LoginShell;
 use socket::Listener;
 
@@ -72,6 +82,9 @@ pub struct WorkerArgs {
     pub cols: u16,
     /// Initial height in cells.
     pub rows: u16,
+    /// Bytes of recent events kept for attachers to catch up by replay;
+    /// also the most bytes queued for any one attacher.
+    pub replay_buffer: usize,
     /// The Session's name, if it starts with one.
     pub name: Option<String>,
 }
@@ -177,8 +190,17 @@ struct SessionState {
     pty_reader: pipe::Receiver,
     pty_writer: pipe::Sender,
     pty_master: OwnedFd,
+    /// Answers programs' queries (side effects on, ADR 0006).
     terminal: Terminal,
     size: Size,
+    /// What queries are answered from: the last facts the attacher in
+    /// Control sent, or the fallback.
+    presentation: Presentation,
+    /// The Session's generation: every event carries it.
+    generation: u64,
+    /// The sequence number of the last event.
+    sequence: u64,
+    replay: ReplayBuffer,
     pty_input: VecDeque<u8>,
     pty_open: bool,
     clients: Clients,
@@ -217,12 +239,17 @@ impl Worker {
                 login.env.extend(injection.env);
                 integration
             });
-        let pty = pty::open(size.cols, size.rows)?;
+        let presentation = Presentation::fallback();
+        let pty = pty::open(size.cols, size.rows, presentation.cell)?;
         let shell = spawn_shell(&login, pty.slave)?;
         let shell_pid = shell
             .id()
             .ok_or_else(|| io::Error::other("the shell exited at once"))?;
-        let terminal = Terminal::new(size.cols, size.rows).map_err(io::Error::other)?;
+        let mut terminal = Terminal::new(size.cols, size.rows).map_err(io::Error::other)?;
+        terminal.set_side_effects(true).map_err(io::Error::other)?;
+        presentation
+            .apply(&mut terminal)
+            .map_err(io::Error::other)?;
         let listener = Listener::bind(&layout, &session)?;
         let record = SessionRecord {
             format: SessionRecord::FORMAT,
@@ -240,6 +267,7 @@ impl Worker {
             },
             name,
             cwd: Some(login.cwd.clone()),
+            presentation: None,
         };
         record.write(&dir)?;
         log(format_args!(
@@ -260,9 +288,13 @@ impl Worker {
                 pty_master: pty.master,
                 terminal,
                 size,
+                presentation,
+                generation: sync::FIRST_GENERATION,
+                sequence: 0,
+                replay: ReplayBuffer::new(args.replay_buffer),
                 pty_input: VecDeque::new(),
                 pty_open: true,
-                clients: Clients::default(),
+                clients: Clients::new(args.replay_buffer),
                 terminate_requests: Vec::new(),
                 integration,
                 prompt: None,
@@ -507,12 +539,88 @@ impl SessionState {
         }
     }
 
-    /// Feeds the shell's output to the terminal and to every attacher.
+    /// Feeds the shell's output to the terminal and to every attacher, then
+    /// acts on what the output asked for.
     fn forward_output(&mut self, data: &[u8]) {
         self.terminal.write(data);
-        self.clients.broadcast(Envelope::event(Body::Output(Output {
-            data: data.to_vec(),
-        })));
+        self.publish(|generation, sequence| {
+            Body::Output(Output {
+                data: data.to_vec(),
+                generation,
+                sequence,
+            })
+        });
+        self.pass_on_effects();
+    }
+
+    /// Writes the terminal's replies to the PTY, each whole, and passes
+    /// clipboard writes to the attacher in Control. Nobody else answers
+    /// queries (ADR 0006), so they get answers even while nothing is
+    /// attached.
+    fn pass_on_effects(&mut self) {
+        let replies = self.terminal.take_replies();
+        if !replies.is_empty() {
+            self.queue_input(&replies);
+        }
+        for write in self.terminal.take_clipboard_writes() {
+            let size: usize = write.contents.iter().map(|c| c.data.len()).sum();
+            // Leave room for the envelope around the data.
+            if size > MAX_FRAME_LEN - 4096 {
+                log(format_args!(
+                    "dropped a clipboard write of {size} bytes: too large to send"
+                ));
+                continue;
+            }
+            let location = match write.location {
+                neno_vt::ClipboardLocation::Standard => ClipboardLocation::Standard,
+                neno_vt::ClipboardLocation::Selection => ClipboardLocation::Selection,
+                neno_vt::ClipboardLocation::Primary => ClipboardLocation::Primary,
+            };
+            let contents = write
+                .contents
+                .into_iter()
+                .map(|content| ClipboardContent {
+                    mime: content.mime,
+                    data: content.data,
+                })
+                .collect();
+            self.clients
+                .send_to_control(Envelope::event(Body::ClipboardWrite(ClipboardWrite {
+                    location: location as i32,
+                    contents,
+                })));
+        }
+    }
+
+    /// New presentation facts from the attacher in Control. Programs that
+    /// asked are told about new colours (mode 2031) and a new cell size
+    /// (mode 2048); the Session record is rewritten.
+    fn set_presentation(&mut self, presentation: Presentation) -> io::Result<()> {
+        if presentation == self.presentation {
+            return Ok(());
+        }
+        if presentation.colors_differ(&self.presentation) {
+            presentation
+                .apply_colors(&mut self.terminal)
+                .map_err(io::Error::other)?;
+            self.terminal.report_color_change();
+        }
+        if presentation.cell != self.presentation.cell {
+            pty::resize(
+                &self.pty_master,
+                self.size.cols,
+                self.size.rows,
+                presentation.cell,
+            )?;
+            self.terminal
+                .set_cell_size(Some(presentation.cell))
+                .map_err(io::Error::other)?;
+        }
+        self.record.presentation = Some(presentation.to_record());
+        self.presentation = presentation;
+        self.save_record();
+        self.pass_on_effects();
+        Ok(())
     }
 
     /// Queues input for the PTY, or drops it whole if the queue is full.
@@ -527,12 +635,32 @@ impl SessionState {
         self.pty_input.extend(data);
     }
 
+    /// Changes the Session's size: the PTY's, the terminal's, and every
+    /// attacher's, through a resize event.
     fn resize(&mut self, size: Size) -> io::Result<()> {
-        pty::resize(&self.pty_master, size.cols, size.rows)?;
+        if size == self.size {
+            return Ok(());
+        }
+        pty::resize(
+            &self.pty_master,
+            size.cols,
+            size.rows,
+            self.presentation.cell,
+        )?;
         self.terminal
             .resize(size.cols, size.rows)
             .map_err(io::Error::other)?;
         self.size = size;
+        self.publish(|generation, sequence| {
+            Body::Resized(Resized {
+                cols: size.cols.into(),
+                rows: size.rows.into(),
+                generation,
+                sequence,
+            })
+        });
+        // A program that asked for in-band size reports (mode 2048) gets one.
+        self.pass_on_effects();
         Ok(())
     }
 }
