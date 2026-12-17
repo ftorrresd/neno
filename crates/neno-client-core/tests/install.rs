@@ -912,3 +912,41 @@ fn the_embedded_release_is_the_server_named_at_build_time() {
             .unwrap_or("0.1.0-dev")
     );
 }
+
+#[test]
+fn installs_next_to_other_releases_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux9, HostOptions::default()) else {
+        return;
+    };
+    // An older Release, installed earlier.
+    let older = format!("{NENO}/releases/0.0.1-older");
+    fixture
+        .host
+        .copy_in(&neno_test_hosts::server_bin(), "/tmp/older", TEST_USER)
+        .unwrap();
+    fixture.sh(
+        TEST_USER,
+        &format!("mkdir -p {older} && mv /tmp/older {older}/neno-server"),
+    );
+    let before = fixture.sh(TEST_USER, &format!("stat -c '%i %Y' {older}/neno-server"));
+    runtime().block_on(async {
+        let connection = fixture.connect().await;
+        let installed = ensure_installed(&connection, &fixture.release, &InstallOptions::default())
+            .await
+            .expect("install");
+        assert_eq!(installed.outcome, InstallOutcome::Installed);
+        assert_eq!(
+            installed.releases,
+            ["0.0.1-older", fixture.release.release_id()]
+        );
+    });
+    assert_eq!(
+        fixture.sh(TEST_USER, &format!("ls -A {NENO}/releases")),
+        format!("0.0.1-older\n{}", fixture.release.release_id())
+    );
+    assert_eq!(
+        fixture.sh(TEST_USER, &format!("stat -c '%i %Y' {older}/neno-server")),
+        before,
+        "the older Release was left alone"
+    );
+}
