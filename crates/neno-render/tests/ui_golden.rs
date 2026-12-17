@@ -109,6 +109,58 @@ fn title_bar_maximized_and_unfocused() {
     check("ui_title_bar_unfocused_tokyo_night", &frame);
 }
 
+/// The title bar in the states a Host's window goes through (ticket 25),
+/// stacked: no Tabs yet (connecting, or the first Session failed); one
+/// Tab with the new-tab button hovered; two Tabs with the inactive one
+/// hovered and the new-tab menu button pressed; maximised with the close
+/// button pressed.
+#[test]
+fn title_bar_states() {
+    for name in [DARK, LIGHT] {
+        let theme = theme(name);
+        let mut bars = Vec::new();
+
+        bars.push(TitleBar::new("devbox"));
+
+        let mut bar = TitleBar::new("devbox");
+        bar.set_tabs(vec![TabItem::new(1, "~/src/neno")]);
+        bar.set_active(Some(1));
+        bar.set_hovered(Some(TitleBarHit::NewTab));
+        bars.push(bar);
+
+        let mut bar = TitleBar::new("devbox");
+        bar.set_tabs(vec![
+            TabItem::new(1, "~/src/neno"),
+            TabItem::new(2, "release notes"),
+        ]);
+        bar.set_active(Some(1));
+        bar.set_hovered(Some(TitleBarHit::Tab(2)));
+        bar.set_pressed(Some(TitleBarHit::NewTabMenu));
+        bars.push(bar);
+
+        let mut bar = TitleBar::new("devbox");
+        bar.set_tabs(vec![TabItem::new(1, "vim")]);
+        bar.set_active(Some(1));
+        bar.set_maximized(true);
+        bar.set_hovered(Some(TitleBarHit::Close));
+        bar.set_pressed(Some(TitleBarHit::Close));
+        bars.push(bar);
+
+        let frames: Vec<Frame> = bars
+            .iter()
+            .map(|bar| title_bar_frame(&theme, bar, 640, 1.0))
+            .collect();
+        let height = frames.iter().map(Frame::height).sum();
+        let mut frame = canvas(&theme, 640, height);
+        let mut y = 0;
+        for part in &frames {
+            frame.blit(part, 0, y);
+            y += part.height();
+        }
+        check(&format!("ui_title_bar_states_{}", file_name(name)), &frame);
+    }
+}
+
 #[test]
 fn title_bar_at_hidpi_scales() {
     let mut bar = tabs_bar();
@@ -419,7 +471,14 @@ fn a_whole_window_with_a_dialog_over_the_terminal() {
     );
     ui.pointer(PointerEvent::Moved { x: 690.0, y: 19.0 });
 
-    // The terminal, sized to the area the widgets leave it.
+    let frame = window_frame(&theme, &mut ui, (w, h));
+    check("ui_window_dialog_tokyo_night", &frame);
+}
+
+/// A whole `width × height` window: a terminal sized to the area the
+/// widgets leave it, its frame copied there, then the widgets drawn over
+/// it.
+fn window_frame(theme: &Theme, ui: &mut WindowUi, (width, height): (u32, u32)) -> Frame {
     let area = ui.terminal_area();
     let mut renderer =
         TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap();
@@ -442,10 +501,72 @@ fn a_whole_window_with_a_dialog_over_the_terminal() {
     state.update(&mut terminal).unwrap();
     renderer.render(&UiState::new(area.width, area.height), &mut state);
 
-    let mut frame = Frame::new(w, h);
+    let mut frame = Frame::new(width, height);
     frame.blit(renderer.frame(), area.x, area.y);
     ui.draw(&mut frame);
-    check("ui_window_dialog_tokyo_night", &frame);
+    frame
+}
+
+/// A Host's window with three Tabs and the new-tab menu open under its
+/// button: the Host's detached and Interrupted Sessions above "New
+/// session" (ticket 25).
+#[test]
+fn a_whole_window_with_the_new_tab_menu_open() {
+    for name in [DARK, LIGHT] {
+        let theme = theme(name);
+        let (w, h) = (720, 300);
+        let mut ui = WindowUi::new(Fonts::embedded(), 1.0, theme.chrome(), "devbox");
+        ui.set_size(w, h);
+        ui.title_bar_mut().set_tabs(vec![
+            TabItem::new(1, "~/src/neno"),
+            TabItem::new(2, "release notes"),
+            TabItem::new(3, "htop"),
+        ]);
+        ui.title_bar_mut().set_active(Some(1));
+        let below = ui.layout().title_bar.new_tab_menu();
+        let mut menu = ListPicker::menu();
+        menu.set_items(vec![
+            PickerItem::new("build").with_detail("detached"),
+            PickerItem::new("logs").with_detail("interrupted"),
+            PickerItem::new("New session").with_detail("Ctrl+Shift+T"),
+        ]);
+        menu.set_selected(2);
+        ui.open_picker(menu, PickerPlacement::Below(below));
+        let frame = window_frame(&theme, &mut ui, (w, h));
+        check(
+            &format!("ui_window_new_tab_menu_{}", file_name(name)),
+            &frame,
+        );
+    }
+}
+
+/// A Host's window renaming a Tab's Session: the dialog the app opens on a
+/// double-click (ticket 25).
+#[test]
+fn a_whole_window_renaming_a_session() {
+    let theme = theme(LIGHT);
+    let (w, h) = (720, 360);
+    let mut ui = WindowUi::new(Fonts::embedded(), 1.0, theme.chrome(), "devbox");
+    ui.set_size(w, h);
+    ui.title_bar_mut().set_tabs(vec![
+        TabItem::new(1, "~/src/neno"),
+        TabItem::new(2, "cargo build"),
+    ]);
+    ui.title_bar_mut().set_active(Some(1));
+    let mut field = TextField::new().with_placeholder("~/src/neno");
+    field.set_text("release notes");
+    ui.open_dialog(
+        Dialog::new("Rename session")
+            .with_body(
+                "The name is kept on devbox, so every computer shows it. Leave it empty to \
+                 show the terminal's title instead.",
+            )
+            .with_field(DialogField::new("Name:", field))
+            .with_button(DialogButton::new("cancel", "Cancel").as_cancel())
+            .with_button(DialogButton::new("rename", "Rename").as_default()),
+    );
+    let frame = window_frame(&theme, &mut ui, (w, h));
+    check("ui_window_rename_catppuccin_latte", &frame);
 }
 
 /// A Theme whose chrome would be unreadable as worked out: its text is
