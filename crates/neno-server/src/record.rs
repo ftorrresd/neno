@@ -152,6 +152,21 @@ pub struct SessionRecord {
     /// records of Releases before Recovery came; the defaults apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<LimitsRecord>,
+    /// Set by a worker that SIGTERM stopped, leaving the Session
+    /// Interrupted: a shutdown, or a policy that ends processes at logout
+    /// when the Host keeps running (see `neno-server doctor`). Absent while
+    /// a worker runs and after one dies without a word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<StopRecord>,
+}
+
+/// How a worker was stopped, in `session.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopRecord {
+    /// The signal that stopped it, such as `SIGTERM`.
+    pub signal: String,
+    /// When, in seconds since the Unix epoch.
+    pub at: u64,
 }
 
 /// A Session's limits in `session.json` (see `session create`).

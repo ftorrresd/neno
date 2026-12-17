@@ -4,10 +4,12 @@ mod attach;
 mod bridge;
 mod connect;
 mod create;
+mod doctor;
 mod export;
 mod identity;
 mod in_session;
 mod layout;
+mod moving;
 mod query_filter;
 mod record;
 mod recover;
@@ -52,6 +54,15 @@ enum Command {
         #[arg(long)]
         sha256: bool,
     },
+    /// Check this machine for what keeps neno from working: a noexec or
+    /// full home, a missing XDG_RUNTIME_DIR, host policies that end your
+    /// processes at logout, and Sessions that didn't survive one. Exits
+    /// with status 1 if anything is an error.
+    Doctor {
+        /// Print the findings as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create, list, name, attach and terminate Sessions.
     Session {
         #[command(subcommand)]
@@ -77,6 +88,9 @@ enum Command {
         /// Recover the Interrupted Session whose directory this is.
         #[arg(long)]
         recover: bool,
+        /// The Recovery Moves the Session onto this Release.
+        #[arg(long, requires = "recover")]
+        moved: bool,
     },
     /// Serve a Client on stdin and stdout: list, create and attach this
     /// machine's Sessions. Clients start it over SSH.
@@ -196,6 +210,7 @@ fn default_snapshot_interval_ms() -> u64 {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Version { sha256 } => version(sha256),
+        Command::Doctor { json } => doctor::run(json),
         Command::Session { command } => match command {
             SessionCommand::Create {
                 cols,
@@ -229,6 +244,7 @@ fn main() -> ExitCode {
             storage_quota,
             snapshot_interval_ms,
             recover,
+            moved,
         } => worker::run(WorkerArgs {
             session,
             cols,
@@ -240,6 +256,7 @@ fn main() -> ExitCode {
                 snapshot_interval: Duration::from_millis(snapshot_interval_ms),
             },
             recover,
+            moved,
         }),
         Command::Bridge {
             stdio: _,

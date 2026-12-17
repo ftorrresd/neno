@@ -30,7 +30,7 @@ mod control;
 mod integration;
 mod outbox;
 mod presentation;
-mod programs;
+pub(crate) mod programs;
 mod pty;
 mod recovery;
 mod replay;
@@ -63,7 +63,9 @@ use tokio::time::Instant;
 
 use crate::identity::ProcessIdentity;
 use crate::layout::Layout;
-use crate::record::{LimitsRecord, SessionId, SessionRecord, ShellRecord, session_name};
+use crate::record::{
+    LimitsRecord, SessionId, SessionRecord, ShellRecord, StopRecord, session_name,
+};
 use crate::release::ReleaseIdentity;
 use clients::{ClientEvent, ClientId, Clients};
 use integration::Integration;
@@ -111,6 +113,9 @@ pub struct WorkerArgs {
     /// Recover the Interrupted Session whose directory this is, instead of
     /// starting a new one (see [`crate::recover`]).
     pub recover: bool,
+    /// The Recovery Moves the Session onto this Release (see
+    /// [`crate::moving`]).
+    pub moved: bool,
 }
 
 /// Runs a Session until its shell exits.
@@ -252,7 +257,7 @@ impl Worker {
         }
         // Recovering: what the Session's last worker left.
         let mut recovery = if args.recover {
-            Some(Recovery::read(&dir)?)
+            Some(Recovery::read(&dir, &session, args.moved)?)
         } else {
             None
         };
@@ -350,6 +355,7 @@ impl Worker {
                 storage_quota: args.saving.storage_quota,
                 snapshot_interval_ms: args.saving.snapshot_interval.as_millis() as u64,
             }),
+            stopped: None,
         };
         let record = match recovery {
             None => current,
@@ -364,6 +370,7 @@ impl Worker {
                 cwd: current.cwd,
                 generation: current.generation,
                 limits: current.limits,
+                stopped: None,
                 ..recovery.previous
             },
         };
@@ -515,6 +522,17 @@ impl Worker {
             "stopped by SIGTERM: Session {} is Interrupted",
             self.session
         ));
+        // So that `neno-server doctor` can tell a Session stopped while
+        // the Host kept running (at a logout, say) from one a reboot
+        // Interrupted.
+        self.state.record.stopped = Some(StopRecord {
+            signal: "SIGTERM".to_owned(),
+            at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        });
+        self.state.save_record();
         self.listener.remove_file();
         self.state.saving.flush().await;
         self.state

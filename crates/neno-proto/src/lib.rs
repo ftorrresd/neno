@@ -46,13 +46,14 @@ pub use frame::{
 pub use messages::{
     Appearance, Attach, Attached, Body, CancelTransfer, ClipboardContent, ClipboardLocation,
     ClipboardWrite, Compression, ControlChanged, CreateSession, DescribeSession, Detach, Detached,
-    Digest, Envelope, Error, ErrorCode, FileAck, FileData, GetDigest, GetEnd, GetFile, GetReady,
-    GetStorage, Hello, IfExists, Input, ListSessions, MAX_CLIENT_NAME_LEN, MAX_FILE_DATA,
-    MAX_SESSION_NAME_LEN, Output, Ping, Pong, PresentationFacts, PromptState, PutDone, PutEnd,
-    PutFile, PutReady, ReleasesRemoved, RemoveUnusedReleases, RenameSession, Resize, Resized,
-    SessionChanged, SessionCreated, SessionEnded, SessionInfo, SessionList, SessionState,
-    SessionSummary, SnapshotBegin, SnapshotChunk, SnapshotEnd, Storage, SyncMethod, TakeControl,
-    Terminate, TransferCancelled,
+    Diagnose, Diagnosis, Digest, Envelope, Error, ErrorCode, FileAck, FileData, Finding,
+    FindingSeverity, GetDigest, GetEnd, GetFile, GetReady, GetStorage, Hello, IfExists, Input,
+    Interruption, ListSessions, MAX_CLIENT_NAME_LEN, MAX_FILE_DATA, MAX_SESSION_NAME_LEN,
+    MoveSession, Output, Ping, Pong, PresentationFacts, PromptState, PutDone, PutEnd, PutFile,
+    PutReady, ReleasesRemoved, RemoveUnusedReleases, RenameSession, Resize, Resized,
+    SessionChanged, SessionCreated, SessionEnded, SessionInfo, SessionList, SessionMoved,
+    SessionState, SessionSummary, SnapshotBegin, SnapshotChunk, SnapshotEnd, Storage, SyncMethod,
+    TakeControl, Terminate, TransferCancelled,
 };
 pub use snapshot::{
     MAX_SNAPSHOT_LEN, SNAPSHOT_CHUNK_LEN, SnapshotError, SnapshotReceiver, encode_snapshot,
