@@ -41,6 +41,13 @@ impl Client {
         }
     }
 
+    /// Draws windows with this Look (the config file's,
+    /// [`Look::from_config`]) instead of the default one.
+    pub fn with_look(mut self, look: Look) -> Client {
+        self.look = look;
+        self
+    }
+
     /// Uses these fonts instead of the embedded font plus the system's
     /// (tests use only the embedded font, which draws the same everywhere).
     pub fn with_fonts(mut self, fonts: fn() -> Fonts) -> Client {

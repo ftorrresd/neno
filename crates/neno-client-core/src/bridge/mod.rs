@@ -31,6 +31,7 @@
 //! channels run in tasks of their own. Nothing here reconnects; a dropped
 //! link closes the Bridge and every terminal channel, and attaching again
 //! over a new Bridge catches up ([`Bridge::reattach`]).
+//! [`crate::connection::Connection`] does that by itself.
 //!
 //! The protocol is described in `neno_proto` ("The bridge"); the server
 //! side is `neno-server`'s `bridge` module.
@@ -49,7 +50,7 @@ use std::time::Duration;
 
 use neno_proto::{
     Body, CreateSession, Diagnose, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION,
-    RemoveUnusedReleases, RenameSession, Terminate, capability,
+    Ping, RemoveUnusedReleases, RenameSession, Terminate, capability,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -57,6 +58,7 @@ pub use client::ClientIdentity;
 pub use error::{BridgeError, ConnectError};
 pub use link::{ActivityHandler, Launcher};
 pub use session::{AttachOptions, AttachedSession, InputError, SessionEvent};
+pub(crate) use session::{Channel, open_channel};
 
 use crate::config::Host;
 use crate::diagnostics::{self, Finding, LogoutReport};
@@ -394,6 +396,22 @@ impl Bridge {
     /// The options this bridge runs with.
     pub fn options(&self) -> &BridgeOptions {
         &self.options
+    }
+
+    /// The Client's heartbeat: sends `Ping` and waits up to `timeout` for
+    /// the `Pong`. Only for bridges that offer `capability::PING`.
+    pub async fn ping(&self, timeout: Duration) -> Result<(), BridgeError> {
+        let timed_out = BridgeError::Timeout {
+            what: "a heartbeat",
+            after: timeout,
+        };
+        match tokio::time::timeout(timeout, self.request("a heartbeat", Body::Ping(Ping {}))).await
+        {
+            Err(_) => Err(timed_out),
+            Ok(Ok(Body::Pong(_))) => Ok(()),
+            Ok(Ok(other)) => Err(unexpected("Pong", &other)),
+            Ok(Err(error)) => Err(error),
+        }
     }
 
     /// Whether the control channel has closed: the link dropped or the

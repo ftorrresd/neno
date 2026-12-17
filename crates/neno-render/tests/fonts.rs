@@ -70,6 +70,41 @@ fn bad_font_settings_are_refused() {
 }
 
 #[test]
+fn settings_the_fonts_cannot_draw_fall_back_to_the_embedded_font() {
+    let fonts = Fonts::embedded();
+    let missing = FontSettings {
+        family: Some("No Such Font".to_owned()),
+        size: 18.0,
+    };
+
+    // The embedded family, at the size asked for.
+    assert_eq!(
+        fonts.usable(&missing),
+        (
+            FontSettings {
+                family: None,
+                size: 18.0
+            },
+            Some(FontError::UnknownFamily("No Such Font".to_owned()))
+        )
+    );
+    for size in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let bad = FontSettings { family: None, size };
+        assert_eq!(
+            fonts.usable(&bad),
+            (FontSettings::default(), Some(FontError::InvalidSize))
+        );
+    }
+    // Settings that work are kept as they are.
+    let fine = FontSettings {
+        family: Some(EMBEDDED_FAMILY.to_uppercase()),
+        size: 9.5,
+    };
+    assert_eq!(fonts.usable(&fine), (fine.clone(), None));
+    assert!(TerminalRenderer::new(fonts, &fine, 1.0).is_ok());
+}
+
+#[test]
 fn fonts_in_a_user_directory_are_found_and_used() {
     // A user's font directory holding one font file.
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("user-fonts");
@@ -145,4 +180,48 @@ fn installed_fonts_are_found_without_the_fontconfig_library() {
     let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
     assert!(!maps.contains("libfontconfig"), "libfontconfig is loaded");
     assert!(!maps.contains("libfreetype"), "libfreetype is loaded");
+}
+
+/// A wide character (two cells, by the terminal's width rules) from an
+/// installed font with a narrow glyph is drawn centred across both of
+/// its cells, and the grid around it stays in place. DejaVu Sans has the
+/// hot beverage emoji, which the embedded font lacks.
+#[test]
+fn a_wide_character_from_an_installed_font_spans_its_two_cells() {
+    let fonts = Fonts::with_system_fonts();
+    if !fonts.has_family("DejaVu Sans") {
+        eprintln!("skipped: DejaVu Sans isn't installed");
+        return;
+    }
+    let mut renderer = TerminalRenderer::new(fonts, &FontSettings::default(), 1.0).unwrap();
+    let cell = renderer.cell_size();
+    let pad = renderer.padding();
+
+    let frame = render(&mut renderer, "a\u{2615}b");
+
+    // Columns holding ink, from the background colour of the top-left
+    // pixel.
+    let background = frame.pixel(0, 0);
+    let inked = |x0: u32, x1: u32| {
+        (x0..x1).any(|x| (pad..pad + cell.height).any(|y| frame.pixel(x, y) != background))
+    };
+    let column = |col: u32| pad + col * cell.width;
+    // The cup (columns 1 and 2) has ink in both of its cells...
+    assert!(inked(column(1), column(2)), "the left half is empty");
+    assert!(inked(column(2), column(3)), "the right half is empty");
+    // ...and leaves `a` and `b` in their own cells.
+    assert!(inked(column(0), column(1)));
+    assert!(inked(column(3), column(4)));
+    let embedded = render(
+        &mut TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap(),
+        "a\u{2615}b",
+    );
+    let strip = |frame: &Frame, col: u32| -> Vec<u32> {
+        (pad..pad + cell.height)
+            .flat_map(|y| (column(col)..column(col + 1)).map(move |x| (x, y)))
+            .map(|(x, y)| frame.pixel(x, y))
+            .collect()
+    };
+    assert!(strip(&frame, 0) == strip(&embedded, 0), "`a` moved");
+    assert!(strip(&frame, 3) == strip(&embedded, 3), "`b` moved");
 }

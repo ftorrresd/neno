@@ -39,11 +39,16 @@ impl Control {
         self.client_id
     }
 
-    /// The worker's reply to an attach: the attacher holds Control now.
+    /// The worker's reply to an attach: the attacher holds Control now,
+    /// unless a resumed attach left it with `attached.holder`.
     pub fn attached(&mut self, attached: &Attached) {
         self.generation = attached.generation;
         self.token = attached.control_token;
-        self.holder.clear();
+        if self.token == 0 {
+            self.holder.clone_from(&attached.holder);
+        } else {
+            self.holder.clear();
+        }
     }
 
     /// A [`ControlChanged`] event, or the reply to a take-back request.

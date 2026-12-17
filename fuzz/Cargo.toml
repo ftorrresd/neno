@@ -1,0 +1,79 @@
+# The cargo-fuzz project: one libFuzzer binary per target in
+# crates/neno-fuzz. Not part of the main workspace: only cargo-fuzz builds
+# it (`cargo xtask fuzz`).
+
+[package]
+name = "neno-fuzz-targets"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+neno-fuzz = { path = "../crates/neno-fuzz" }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = "line-tables-only"
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal"
+path = "fuzz_targets/journal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_file"
+path = "fuzz_targets/snapshot_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saved_dir"
+path = "fuzz_targets/saved_dir.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal"
+path = "fuzz_targets/terminal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workspace"
+path = "fuzz_targets/workspace.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "theme"
+path = "fuzz_targets/theme.rs"
+test = false
+doc = false
+bench = false

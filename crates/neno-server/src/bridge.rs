@@ -13,9 +13,10 @@
 //!
 //! - **Control channel:** `ListSessions`, `CreateSession`, `GetStorage`,
 //!   `RenameSession`/`Terminate` naming a Session, `RemoveUnusedReleases`
-//!   ([`crate::releases`]) and `Diagnose` ([`crate::doctor`]). Each request runs on a thread of its own and is
-//!   answered by its request ID, so a slow Terminate doesn't hold up a
-//!   listing.
+//!   ([`crate::releases`]) and `Diagnose` ([`crate::doctor`]). Each
+//!   request runs on a thread of its own and is answered by its request
+//!   ID, so a slow Terminate doesn't hold up a listing. `Ping` (the Client's heartbeat) is answered with `Pong` at
+//!   once, before any of them too.
 //! - **Terminal channel:** `Attach`. The bridge connects to the Session's
 //!   worker, Recovering the Session first if it is Interrupted
 //!   ([`crate::recover`]), passes the Client's own `Hello` and `Attach` on,
@@ -43,8 +44,8 @@ use std::time::Duration;
 
 use neno_proto::{
     Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
-    PROTOCOL_REVISION, ProtocolError, ReleasesRemoved, SessionCreated, SessionEnded, SessionList,
-    SessionState, Storage, decode_payload, frame_len,
+    PROTOCOL_REVISION, Pong, ProtocolError, ReleasesRemoved, SessionCreated, SessionEnded,
+    SessionList, SessionState, Storage, decode_payload, frame_len,
 };
 
 use crate::connect::{ConnectError, connect};
@@ -156,6 +157,14 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
                 None
             }
             (None, _) => Some(unexpected(request_id, "send hello first")),
+            // The Client's heartbeat: answered at once, on any channel that
+            // isn't a terminal channel yet.
+            (Some(_), Body::Ping(_)) => {
+                shared
+                    .output
+                    .send(&Envelope::request(request_id, Body::Pong(Pong {})));
+                None
+            }
             (Some(_), Body::Hello(_)) => {
                 Some(unexpected(request_id, "hello was already exchanged"))
             }

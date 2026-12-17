@@ -280,6 +280,12 @@ impl SshConnection {
         self.handle.is_closed()
     }
 
+    /// Closes the connection at once, without a word to the Host: for a
+    /// link that stopped answering. Every channel on it ends.
+    pub fn shut_down(&self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
+
     /// Closes the connection politely, waiting up to two seconds for the
     /// Host to see it.
     pub async fn disconnect(mut self) -> Result<(), SshError> {
@@ -312,6 +318,16 @@ impl fmt::Debug for SshConnection {
 pub async fn connect(
     target: &SshTarget,
     prompter: Arc<dyn Prompter>,
+) -> Result<SshConnection, SshError> {
+    connect_reporting(target, prompter, &|| {}).await
+}
+
+/// Like [`connect`], calling `authenticating` once the Host's key is
+/// accepted and the login starts.
+pub(crate) async fn connect_reporting(
+    target: &SshTarget,
+    prompter: Arc<dyn Prompter>,
+    authenticating: &(dyn Fn() + Send + Sync),
 ) -> Result<SshConnection, SshError> {
     let address = target.address();
     let timed_out = || SshError::Timeout {
@@ -362,6 +378,7 @@ pub async fn connect(
         handle = client::connect_stream(config, stream, handler) => handle?,
         () = network_deadline(asking_watch, target.connect_timeout) => return Err(timed_out()),
     };
+    authenticating();
     Login {
         handle: &mut handle,
         target,

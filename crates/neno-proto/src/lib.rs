@@ -49,10 +49,11 @@ pub use messages::{
     Diagnose, Diagnosis, Digest, Envelope, Error, ErrorCode, FileAck, FileData, Finding,
     FindingSeverity, GetDigest, GetEnd, GetFile, GetReady, GetStorage, Hello, IfExists, Input,
     Interruption, ListSessions, MAX_CLIENT_NAME_LEN, MAX_FILE_DATA, MAX_SESSION_NAME_LEN, Output,
-    PresentationFacts, PromptState, PutDone, PutEnd, PutFile, PutReady, ReleasesRemoved,
-    RemoveUnusedReleases, RenameSession, Resize, Resized, SessionChanged, SessionCreated,
-    SessionEnded, SessionInfo, SessionList, SessionState, SessionSummary, SnapshotBegin,
-    SnapshotChunk, SnapshotEnd, Storage, SyncMethod, TakeControl, Terminate, TransferCancelled,
+    Ping, Pong, PresentationFacts, PromptState, PutDone, PutEnd, PutFile, PutReady,
+    ReleasesRemoved, RemoveUnusedReleases, RenameSession, Resize, Resized, SessionChanged,
+    SessionCreated, SessionEnded, SessionInfo, SessionList, SessionState, SessionSummary,
+    SnapshotBegin, SnapshotChunk, SnapshotEnd, Storage, SyncMethod, TakeControl, Terminate,
+    TransferCancelled,
 };
 pub use snapshot::{
     MAX_SNAPSHOT_LEN, SNAPSHOT_CHUNK_LEN, SnapshotError, SnapshotReceiver, encode_snapshot,

@@ -62,6 +62,12 @@ pub enum BridgeError {
     /// The replica couldn't load the Session's screen.
     #[error("cannot show the Session: {0}")]
     Replica(#[from] ReplicaError),
+    /// The Connection to the Host isn't up now.
+    #[error("not connected to the Host: {state}")]
+    NotConnected {
+        /// The Connection's state, as text.
+        state: String,
+    },
 }
 
 impl BridgeError {
@@ -90,4 +96,8 @@ pub enum ConnectError {
     /// The bridge couldn't be started.
     #[error(transparent)]
     Bridge(#[from] BridgeError),
+    /// The Host's Releases couldn't be set up
+    /// ([`crate::releases::HostSessions::open`]).
+    #[error(transparent)]
+    Release(#[from] crate::releases::ReleaseError),
 }
