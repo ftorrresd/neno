@@ -225,31 +225,31 @@ fn check_session_over_ssh(distro: Distro) {
 }
 
 #[test]
-fn almalinux_8() {
+fn keeps_a_session_over_ssh_on_almalinux_8() {
     check_session_over_ssh(Distro::AlmaLinux8);
 }
 
 #[test]
-fn almalinux_9() {
+fn keeps_a_session_over_ssh_on_almalinux_9() {
     check_session_over_ssh(Distro::AlmaLinux9);
 }
 
 #[test]
-fn ubuntu_20_04() {
+fn keeps_a_session_over_ssh_on_ubuntu_20_04() {
     check_session_over_ssh(Distro::Ubuntu2004);
 }
 
 #[test]
-fn ubuntu_24_04() {
+fn keeps_a_session_over_ssh_on_ubuntu_24_04() {
     check_session_over_ssh(Distro::Ubuntu2404);
 }
 
 #[test]
-fn debian_11() {
+fn keeps_a_session_over_ssh_on_debian_11() {
     check_session_over_ssh(Distro::Debian11);
 }
 
 #[test]
-fn centos_7() {
+fn keeps_a_session_over_ssh_on_centos_7() {
     check_session_over_ssh(Distro::CentOS7);
 }

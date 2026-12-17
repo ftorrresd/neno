@@ -20,8 +20,10 @@ commands:
   ci static-server [--release-id ID]
                                    build neno-server and audit that it is fully static
   ci hosts [--server-bin PATH] [--distro NAME]...
-                                   run neno-server on every container Host image
-                                   (builds the images; needs podman)
+                                   run the container Host tests: neno-server on
+                                   every Host image, and the Client core over SSH
+                                   (builds the images; needs podman). --distro
+                                   keeps only the tests named after that distro
 ";
 
 fn main() -> ExitCode {
@@ -151,14 +153,15 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
-/// The container Host tests: `(package, test target)`. Each has one test
-/// per distribution, named after it.
-const HOST_TESTS: [(&str, &str); 2] = [
+/// The test targets that run against container Hosts: (package, test).
+const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-test-hosts", "hosts"),
+    ("neno-client-core", "ssh"),
     ("neno-server", "hosts_session"),
 ];
 
-/// Runs the container Host tests against a static `neno-server`.
+/// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static
+/// `neno-server`.
 fn ci_hosts(args: &[&str]) -> Result<(), String> {
     let server = match option_value(args, "--server-bin").first() {
         Some(path) => PathBuf::from(path),
@@ -167,13 +170,13 @@ fn ci_hosts(args: &[&str]) -> Result<(), String> {
     let server = server
         .canonicalize()
         .map_err(|e| format!("{}: {e}", server.display()))?;
-    for (package, test) in HOST_TESTS {
+    for (package, test) in CONTAINER_TESTS {
         let mut command = cargo();
         command
             .args(["test", "--package", package, "--test", test, "--"])
             .env("NENO_CONTAINER_TESTS", "1")
             .env("NENO_SERVER_BIN", &server);
-        // Test names are the distro names with `_` for `-` and `.`.
+        // Per-distro tests are named after the distro, with `_` for `-` and `.`.
         for distro in option_value(args, "--distro") {
             command.arg(distro.replace(['-', '.'], "_"));
         }
