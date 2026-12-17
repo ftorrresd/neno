@@ -5,6 +5,7 @@ mod connect;
 mod create;
 mod identity;
 mod layout;
+mod query_filter;
 mod record;
 mod release;
 mod worker;

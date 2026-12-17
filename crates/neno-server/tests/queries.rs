@@ -439,3 +439,43 @@ fn presentation_facts_are_checked() {
     client.type_text("echo still-here\n");
     client.wait_for_line("the shell", "still-here");
 }
+
+#[test]
+fn the_debug_attach_keeps_queries_from_the_terminal_it_runs_in() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    install_probe(&sandbox);
+    let mut attacher = sandbox.attach(&session);
+
+    attacher.type_bytes(probe_command("replies", None).as_bytes());
+    let replies = wait_for_replies(&sandbox, "replies");
+    attacher.type_bytes(b"echo probe-finished\n");
+    attacher.wait_for_line("the probe to finish", |line| line == "probe-finished");
+
+    assert_fixed_answers(&replies);
+    // The terminal showing the attach command never sees a query, so it
+    // can't send a second answer into the Session.
+    let shown = attacher.stdout.bytes();
+    let queries: [&[u8]; 11] = [
+        b"\x1b[c",
+        b"\x1b[>c",
+        b"\x1b[6n",
+        b"\x1b[?996n",
+        b"\x1b]11;?",
+        b"\x1b]4;1;?",
+        b"\x1b[16t",
+        b"\x1b[?u",
+        b"\x1b[?7$p",
+        b"\x1b[>q",
+        b"\x1b]52;c;?",
+    ];
+    for query in queries {
+        assert!(
+            !shown.windows(query.len()).any(|w| w == query),
+            "{:?} reached the attach command's terminal",
+            String::from_utf8_lossy(query)
+        );
+    }
+    // Everything else still does, such as the probe's cursor movement.
+    assert!(shown.windows(6).any(|w| w == b"\x1b[5;7H"));
+}
