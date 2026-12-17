@@ -23,16 +23,17 @@ pub fn read_toml_theme(name: &str, contents: &str) -> Result<LoadedTheme, ThemeF
         chrome_offsets: Vec::new(),
         errors: Vec::new(),
     };
-    reader.top_level(document.get_ref());
-    if reader.stated.background.is_none() {
-        reader.missing("background");
-    }
-    if reader.stated.foreground.is_none() {
-        reader.missing("foreground");
+    let document = document.get_ref();
+    reader.top_level(document);
+    for key in ["background", "foreground"] {
+        if !document.contains_key(key) {
+            reader.missing(key);
+        }
     }
     if !reader.errors.is_empty() {
         let mut errors = reader.errors;
-        errors.sort_by_key(|e| e.line);
+        // In file order, with problems that have no line last.
+        errors.sort_by_key(|e| e.line.unwrap_or(usize::MAX));
         return Err(ThemeFileError { errors });
     }
     let theme = Theme::resolve(name, &reader.stated, reader.appearance, &reader.chrome);

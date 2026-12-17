@@ -5,6 +5,7 @@ mod chrome;
 mod colours;
 mod diagnostic;
 mod files;
+mod folder;
 mod ghostty;
 mod rgb;
 mod theme;
@@ -17,6 +18,10 @@ pub use catalogue::{
 pub use chrome::{Chrome, ChromeRole, MINIMUM_CONTRAST};
 pub use diagnostic::{Diagnostic, LoadedTheme, ThemeFileError};
 pub use files::read_ghostty_theme;
+pub use folder::{
+    ThemeCatalogue, ThemeFile, ThemeFileFailure, ThemeFormat, ThemeOrigin, ThemesFolder,
+    read_theme_file, read_themes_folder, theme_file_name,
+};
 pub use rgb::Rgb;
 pub use theme::{Appearance, Theme};
 pub use toml_theme::read_toml_theme;
