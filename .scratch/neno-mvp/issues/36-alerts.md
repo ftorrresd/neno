@@ -8,8 +8,17 @@
 
 **Status:** ready-for-agent
 
-- [ ] The worker turns the bell, OSC 9 and OSC 777 into Alert events, and remembers an Alert raised while nothing is attached.
-- [ ] A background Tab shows an Alert marker, and the desktop shows a notification, sent over D-Bus spoken natively with no D-Bus library.
-- [ ] The Tab being looked at doesn't raise an extra Alert.
-- [ ] A detached Session with an Alert is marked in the new-tab menu.
-- [ ] Viewing the Session clears its marker.
+- [x] The worker turns the bell, OSC 9 and OSC 777 into Alert events, and remembers an Alert raised while nothing is attached.
+- [x] A background Tab shows an Alert marker, and the desktop shows a notification, sent over D-Bus spoken natively with no D-Bus library.
+- [x] The Tab being looked at doesn't raise an extra Alert.
+- [x] A detached Session with an Alert is marked in the new-tab menu.
+- [x] Viewing the Session clears its marker.
+
+## Comments
+
+- The desktop notification is verified against a real session bus (dbus-broker on WSLg, `NENO_DISPLAY_TESTS=1 cargo test -p neno --lib dbus`: the test owns `org.freedesktop.Notifications` and checks the call), not against a real notification service: WSLg has none. GNOME and KDE showing it is unverified (manual release checklist).
+- Clicking a notification doesn't focus the window yet (no actions are offered).
+- No container test (`..._on_<distro>`) for Alerts: the worker tests (`crates/neno-server/tests/alerts.rs`) run real workers locally; a Host's bash behaves the same.
+- libghostty-vt drops an OSC string of about 2 KiB or more, and leaves C0 controls out of one, so longer notification texts raise no Alert at all.
+- Bells within 1 s of the last one that raised an Alert raise none (a program ringing in a loop); notifications are not throttled, but a newer one for the same Session replaces the one shown.
+- A Tab counts as looked at when it is the active Tab and its window has the keyboard focus; the active Tab of an unfocused window gets the marker and the notification, and loses the marker when the window is focused.

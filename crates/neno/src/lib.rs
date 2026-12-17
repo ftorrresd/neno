@@ -2,3 +2,4 @@
 //! [`app`]. The `neno` binary is its command line.
 
 pub mod app;
+mod dbus;

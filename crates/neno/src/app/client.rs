@@ -12,6 +12,7 @@ use super::config::AppConfig;
 use super::connection::{Closing, Connection, Next};
 use super::core::{Connector, Core};
 use super::look::Look;
+use super::notify::{DesktopNotifications, Notifier};
 
 /// The desktop app: one window (Connection) per Host, the client core's
 /// runtime, the config file, and the windows still detaching after they
@@ -27,6 +28,7 @@ pub struct Client {
     core: Option<Core>,
     windows: HashMap<WindowId, Connection>,
     closing: Vec<Closing>,
+    notifier: Arc<dyn Notifier>,
 }
 
 impl Client {
@@ -42,7 +44,15 @@ impl Client {
             core: None,
             windows: HashMap::new(),
             closing: Vec::new(),
+            notifier: Arc::new(DesktopNotifications::new()),
         }
+    }
+
+    /// Sends Alerts' desktop notifications to `notifier` instead of the
+    /// desktop's notification service.
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Client {
+        self.notifier = notifier;
+        self
     }
 
     /// Uses the config file's configuration, reloading it whenever it is
@@ -152,7 +162,7 @@ impl App for Client {
         let waker = platform.waker();
         let connector = self.connector.take().expect("started once");
         match Core::new(connector, Arc::new(move || waker.wake())) {
-            Ok(core) => self.core = Some(core),
+            Ok(core) => self.core = Some(core.with_notifier(self.notifier.clone())),
             Err(error) => {
                 eprintln!("neno: cannot start the client core: {error}");
                 platform.exit();
