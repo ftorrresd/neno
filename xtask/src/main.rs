@@ -154,8 +154,11 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// The test targets that run against container Hosts: (package, test).
-const CONTAINER_TESTS: &[(&str, &str)] =
-    &[("neno-test-hosts", "hosts"), ("neno-client-core", "ssh")];
+const CONTAINER_TESTS: &[(&str, &str)] = &[
+    ("neno-test-hosts", "hosts"),
+    ("neno-client-core", "ssh"),
+    ("neno-client-core", "auth"),
+];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static
 /// `neno-server`.

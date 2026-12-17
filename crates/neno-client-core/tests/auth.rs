@@ -299,8 +299,33 @@ fn password_logs_in_and_is_remembered(distro: Distro) {
 }
 
 #[test]
+fn password_logs_in_on_almalinux_8() {
+    password_logs_in_and_is_remembered(Distro::AlmaLinux8);
+}
+
+#[test]
 fn password_logs_in_on_almalinux_9() {
     password_logs_in_and_is_remembered(Distro::AlmaLinux9);
+}
+
+#[test]
+fn password_logs_in_on_ubuntu_20_04() {
+    password_logs_in_and_is_remembered(Distro::Ubuntu2004);
+}
+
+#[test]
+fn password_logs_in_on_ubuntu_24_04() {
+    password_logs_in_and_is_remembered(Distro::Ubuntu2404);
+}
+
+#[test]
+fn password_logs_in_on_debian_11() {
+    password_logs_in_and_is_remembered(Distro::Debian11);
+}
+
+#[test]
+fn password_logs_in_on_centos_7() {
+    password_logs_in_and_is_remembered(Distro::CentOS7);
 }
 
 /// Every file under `dir`, recursively.
@@ -742,4 +767,140 @@ fn rsa_certificates_log_in_on_almalinux_9() {
 #[test]
 fn rsa_certificates_log_in_on_centos_7() {
     rsa_certificates_log_in(Distro::CentOS7, false);
+}
+
+/// Authorizes a fresh Ed25519 key on `host` and returns its file.
+fn authorized_key(scratch: &Scratch, host: &Host, name: &str) -> PathBuf {
+    let key = scratch.key(name, "ed25519");
+    let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    host.authorize_key(TEST_USER, public.trim())
+        .expect("authorize the key");
+    key
+}
+
+/// A Host that wants a key and then keyboard-interactive answers gets
+/// both, even though the target lists keyboard-interactive first: it isn't
+/// offered until the key has been accepted.
+#[test]
+fn a_login_that_needs_two_methods_gets_both_on_ubuntu_24_04() {
+    let mut options = vec!["-o", "AuthenticationMethods=publickey,keyboard-interactive"];
+    options.extend_from_slice(KEYBOARD_INTERACTIVE);
+    let Some(host) = start(Distro::Ubuntu2404, &options) else {
+        return;
+    };
+    let password = unique_password();
+    set_password(&host, &password);
+    let scratch = Scratch::new();
+    let key = authorized_key(&scratch, &host, "id_ed25519");
+
+    runtime().block_on(async {
+        let target = scratch.target(
+            &host,
+            vec![
+                AuthMethod::KeyboardInteractive,
+                AuthMethod::KeyFile(key.clone()),
+            ],
+        );
+        let answers = Answers::with_rounds(&[&[&password]]);
+        let connection = assert_logged_in(connect(&target, answers.clone()).await);
+        assert_eq!(run(&connection, "id -un").await, TEST_USER);
+        assert_eq!(answers.rounds_asked().len(), 1);
+
+        // The key alone isn't enough, and the error says so.
+        let target = scratch.target(&host, vec![AuthMethod::KeyFile(key.clone())]);
+        let error = connect(&target, Answers::with_passwords(&[]))
+            .await
+            .expect_err("half a login");
+        let message = error.to_string();
+        assert!(
+            message.contains("accepted, but the Host also wants another method"),
+            "{message}"
+        );
+    });
+}
+
+/// A Host that accepts only Kerberos/GSSAPI, on its own or after a key,
+/// fails with an error that says neno doesn't support it, without asking
+/// for a password it couldn't use.
+fn kerberos_is_not_supported(distro: Distro, authentication_methods: &str) {
+    let methods = format!("AuthenticationMethods={authentication_methods}");
+    let options = ["-o", "GSSAPIAuthentication=yes", "-o", &methods];
+    let Some(host) = start(distro, &options) else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let key = authorized_key(&scratch, &host, "id_ed25519");
+    let target = scratch.target(
+        &host,
+        vec![
+            AuthMethod::Password,
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::KeyFile(key),
+        ],
+    );
+
+    runtime().block_on(async {
+        let answers = Answers::with_passwords(&["unused"]);
+        let error = connect(&target, answers.clone())
+            .await
+            .expect_err("Kerberos only");
+        assert!(answers.passwords_asked().is_empty());
+        assert!(answers.rounds_asked().is_empty());
+        let message = error.to_string();
+        assert!(
+            message.contains(
+                "accepts only Kerberos/GSSAPI (gssapi-with-mic), which neno does not support"
+            ),
+            "{message}"
+        );
+    });
+}
+
+#[test]
+fn kerberos_alone_is_not_supported_on_almalinux_9() {
+    kerberos_is_not_supported(Distro::AlmaLinux9, "gssapi-with-mic");
+}
+
+#[test]
+fn kerberos_after_a_key_is_not_supported_on_debian_11() {
+    kerberos_is_not_supported(Distro::Debian11, "publickey,gssapi-with-mic");
+}
+
+/// A hardware security key file can't sign without an ssh-agent: the
+/// login says so, and goes on to the next method.
+#[test]
+fn a_security_key_file_is_not_supported_on_ubuntu_20_04() {
+    let Some(host) = start(Distro::Ubuntu2004, &["-o", "PasswordAuthentication=yes"]) else {
+        return;
+    };
+    let password = unique_password();
+    set_password(&host, &password);
+    let scratch = Scratch::new();
+    let security_key = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/keys/sk-ed25519");
+    host.authorize_key(
+        TEST_USER,
+        std::fs::read_to_string(security_key.with_extension("pub"))
+            .unwrap()
+            .trim(),
+    )
+    .expect("authorize the key");
+
+    runtime().block_on(async {
+        let target = scratch.target(&host, vec![AuthMethod::KeyFile(security_key.clone())]);
+        let error = connect(&target, Answers::with_passwords(&[]))
+            .await
+            .expect_err("no agent");
+        let message = error.to_string();
+        assert!(
+            message.contains("is a hardware security key (sk-ssh-ed25519@openssh.com), which is not supported without an ssh-agent"),
+            "{message}"
+        );
+
+        let target = scratch.target(
+            &host,
+            vec![AuthMethod::KeyFile(security_key), AuthMethod::Password],
+        );
+        let answers = Answers::with_passwords(&[&password]);
+        assert_logged_in(connect(&target, answers).await);
+    });
 }

@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use russh::keys::{self, Certificate, PrivateKey};
+use russh::keys::{self, Algorithm, Certificate, PrivateKey};
 use zeroize::Zeroizing;
 
 use super::prompter::{PassphraseRequest, Prompter};
@@ -45,6 +45,19 @@ pub enum KeyFileError {
         /// The key file.
         path: PathBuf,
     },
+    /// The file is a hardware security key (FIDO), which only an
+    /// ssh-agent can sign with.
+    #[error(
+        "{} is a hardware security key ({algorithm}), which is not supported without an \
+         ssh-agent: add it to your agent with ssh-add",
+        path.display()
+    )]
+    SecurityKey {
+        /// The key file.
+        path: PathBuf,
+        /// Its algorithm, such as `sk-ssh-ed25519@openssh.com`.
+        algorithm: String,
+    },
 }
 
 /// Loads a private key, asking `prompter` for its passphrase if it is
@@ -63,6 +76,12 @@ pub async fn load_private_key(
         reason: error.to_string(),
     };
 
+    if let Some(algorithm) = security_key_algorithm(&text) {
+        return Err(KeyFileError::SecurityKey {
+            path: path.to_owned(),
+            algorithm,
+        });
+    }
     if !looks_encrypted(&text) {
         match decode(text.clone(), None).await {
             Ok(key) => return Ok(key),
@@ -103,6 +122,21 @@ async fn decode(
         Ok(result) => result,
         Err(join) => Err(keys::Error::IO(io::Error::other(join))),
     }
+}
+
+/// The algorithm of a hardware security key file (`sk-…@openssh.com`),
+/// read from its public half, which isn't encrypted. Only OpenSSH's format
+/// holds such keys.
+fn security_key_algorithm(text: &str) -> Option<String> {
+    if !text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        return None;
+    }
+    let algorithm = PrivateKey::from_openssh(text).ok()?.algorithm();
+    matches!(
+        algorithm,
+        Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256
+    )
+    .then(|| algorithm.to_string())
 }
 
 /// Whether a key file is encrypted, judged from its text. Not every format
