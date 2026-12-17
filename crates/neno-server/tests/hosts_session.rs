@@ -13,6 +13,7 @@ mod common;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Collected, DETACH_KEY, screen_of};
@@ -29,11 +30,14 @@ struct Ssh {
 
 impl Ssh {
     fn connect(distro: Distro) -> Ssh {
+        // Tests on the same distro run at once: each gets its own key.
+        static LOGINS: AtomicUsize = AtomicUsize::new(0);
         let host = Host::start(distro).expect("start the Host");
         let dir = std::env::temp_dir().join(format!(
-            "neno-session-{}-{}",
+            "neno-session-{}-{}-{}",
             std::process::id(),
-            distro.name()
+            distro.name(),
+            LOGINS.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
