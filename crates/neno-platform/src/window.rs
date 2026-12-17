@@ -16,6 +16,7 @@ use winit::window::{
 use crate::PlatformError;
 use crate::keyboard::Keyboard;
 use crate::pacing::{FramePacer, Pace};
+use crate::pointer::Pointer;
 
 /// Identifies a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +53,9 @@ pub struct Window {
     pub(crate) surface: Surface<OwnedDisplayHandle, Box<dyn WinitWindow>>,
     pub(crate) pacer: FramePacer,
     pub(crate) keyboard: Keyboard,
+    pub(crate) pointer: Pointer,
+    /// When the window opened: pointer event times count from here.
+    pub(crate) opened: Instant,
     buffer_size: (u32, u32),
     pub(crate) focused: bool,
     pub(crate) occluded: bool,
@@ -68,6 +72,8 @@ impl Window {
             surface,
             pacer,
             keyboard: Keyboard::new(),
+            pointer: Pointer::new(),
+            opened: Instant::now(),
             buffer_size: (0, 0),
             focused: false,
             occluded: false,

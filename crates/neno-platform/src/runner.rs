@@ -48,6 +48,8 @@ pub enum Event {
     },
     /// An input method finished composing: send this text to the Session.
     ImeCommit(String),
+    /// The pointer moved, a button went down or up, or the wheel turned.
+    Pointer(crate::PointerEvent),
     /// The window gained (`true`) or lost keyboard focus.
     Focused(bool),
     /// The window was hidden (`true`) or shown again (X11 only).
@@ -267,12 +269,32 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::KeyboardInput { event, .. } => Event::Key(window.keyboard.key(&event)),
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => Event::ImePreedit { text, cursor },
             WindowEvent::Ime(Ime::Commit(text)) => Event::ImeCommit(text),
+            // Whatever was being composed is gone.
+            WindowEvent::Ime(Ime::Disabled) => Event::ImePreedit {
+                text: String::new(),
+                cursor: None,
+            },
             WindowEvent::Focused(focused) => {
                 window.focused = focused;
                 if !focused {
                     window.keyboard.focus_lost();
+                    // A dead key pressed before leaving doesn't compose
+                    // with the first key after coming back.
+                    window.surface.window().reset_dead_keys();
                 }
                 Event::Focused(focused)
+            }
+            WindowEvent::PointerMoved { .. }
+            | WindowEvent::PointerEntered { .. }
+            | WindowEvent::PointerLeft { .. }
+            | WindowEvent::PointerButton { .. }
+            | WindowEvent::MouseWheel { .. } => {
+                let mods = window.keyboard.mods();
+                let time = window.opened.elapsed();
+                match window.pointer.event(&event, mods, time) {
+                    Some(pointer) => Event::Pointer(pointer),
+                    None => return,
+                }
             }
             WindowEvent::Occluded(occluded) => {
                 window.occluded = occluded;

@@ -4,7 +4,7 @@
 //!
 //! - [`run`] drives an [`App`] with [`Event`]s: resize, scale, redraw,
 //!   keys (already translated for libghostty-vt's key encoder), IME text,
-//!   focus, visibility, close.
+//!   pointer (mouse, wheel, touchpad), focus, visibility, close.
 //! - [`Window::present`] puts a [`neno_render::Frame`] on screen with
 //!   damage, so only changed rows are copied and sent.
 //! - Frames are paced ([`FramePacer`]): at most one per display refresh,
@@ -14,11 +14,13 @@
 
 mod keyboard;
 mod pacing;
+mod pointer;
 mod runner;
 mod window;
 
 pub use keyboard::Keyboard;
 pub use pacing::{FramePacer, Pace};
+pub use pointer::{MouseButton, Pointer, PointerAction, PointerEvent, ScrollDelta};
 pub use runner::{App, Event, Platform, Waker, run};
 pub use window::{Window, WindowId, WindowOptions};
 
