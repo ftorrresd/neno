@@ -303,3 +303,115 @@ fn a_snapshot_replaces_the_journal_while_the_screen_changes_and_idle_sessions_wr
     assert!(text.contains("\none-1\n"), "{text}");
     assert!(text.contains("\ntwo-2\n"), "{text}");
 }
+
+/// Bytes of a Session's saved state: every file in its directory but the
+/// worker's log.
+fn dir_bytes(dir: &std::path::Path) -> u64 {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name() != "worker.log")
+                .filter_map(|entry| entry.metadata().ok())
+                .map(|meta| meta.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// Measures a directory every few milliseconds until stopped, and returns
+/// the most bytes it ever held.
+struct Watcher {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: thread::JoinHandle<u64>,
+}
+
+impl Watcher {
+    fn start(dir: PathBuf) -> Watcher {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = thread::spawn(move || {
+            let mut most = 0;
+            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                most = most.max(dir_bytes(&dir));
+                thread::sleep(Duration::from_millis(2));
+            }
+            most
+        });
+        Watcher { stop, thread }
+    }
+
+    fn most(self) -> u64 {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.thread.join().unwrap()
+    }
+}
+
+#[test]
+fn the_saved_state_stays_within_the_storage_quota() {
+    const QUOTA: u64 = 1024 * 1024;
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session_with(|command| {
+        command.args(["--storage-quota", &QUOTA.to_string()]);
+        command.args(["--snapshot-interval-ms", "600000"]);
+    });
+    let dir = session_dir(&sandbox, &session);
+    let watcher = Watcher::start(dir.clone());
+    let mut attacher = sandbox.attach(&session);
+
+    // About 4 MiB of output: the journal alone would need four quotas.
+    // Clearing the scrollback now and then keeps snapshots small.
+    attacher.type_bytes(
+        b"awk 'BEGIN { for (i = 1; i <= 150000; i++) { print \"line \" i \" of the flood\"; \
+          if (i % 1000 == 0) printf \"\\033[3J\" } }'; echo flood-$((2*3))\n",
+    );
+    attacher.wait_for_line("the end of the output", |line| line == "flood-6");
+    thread::sleep(Duration::from_millis(500));
+
+    let most = watcher.most();
+    assert!(most <= QUOTA, "the Session's saved state took {most} bytes");
+    attacher.detach();
+    kill_worker(&sandbox, &session);
+    let text = exported_text(&sandbox, &session);
+    assert!(
+        text.contains("\nline 150000 of the flood\nflood-6\n"),
+        "the export ends:\n{}\nthe worker's log:\n{}",
+        &text[text.len().saturating_sub(300)..],
+        fs::read_to_string(dir.join("worker.log")).unwrap()
+    );
+}
+
+#[test]
+fn a_quota_too_small_for_a_snapshot_stops_saving_but_not_the_session() {
+    // Room for a snapshot of a nearly empty screen, not of a full
+    // scrollback.
+    const QUOTA: u64 = 256 * 1024;
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session_with(|command| {
+        command.args(["--storage-quota", &QUOTA.to_string()]);
+        command.args(["--snapshot-interval-ms", "100"]);
+    });
+    let dir = session_dir(&sandbox, &session);
+    let watcher = Watcher::start(dir.clone());
+    let mut attacher = sandbox.attach(&session);
+
+    attacher.type_bytes(b"seq -f 'line %.0f of the flood' 1 20000; echo flood-$((2*3))\n");
+    attacher.wait_for_line("the end of the output", |line| line == "flood-6");
+    attacher.type_bytes(b"echo still-$((2*4))\n");
+    attacher.wait_for_line("more output", |line| line == "still-8");
+    thread::sleep(Duration::from_millis(500));
+
+    let most = watcher.most();
+    assert!(most <= QUOTA, "the Session's saved state took {most} bytes");
+    let log = fs::read_to_string(dir.join("worker.log")).unwrap();
+    assert!(
+        log.contains("quota"),
+        "the log doesn't say why saving stopped:\n{log}"
+    );
+    attacher.detach();
+    kill_worker(&sandbox, &session);
+    // What was saved before the quota ran out is still there.
+    let text = exported_text(&sandbox, &session);
+    assert!(text.contains("\nline 1 of the flood\n"), "{text}");
+    assert!(!text.contains("still-8"), "{text}");
+}

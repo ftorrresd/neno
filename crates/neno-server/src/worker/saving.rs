@@ -14,12 +14,18 @@
 //!   directory, and only then delete the older snapshot and the journals it
 //!   covered. A crash at any point leaves a readable chain: the old
 //!   snapshot, the old journal up to `S`, and the new journal after it.
-//! - Storage quota: the Session's directory may hold at most
-//!   [`SavingOptions::storage_quota`] bytes. Past half of it, a snapshot is
-//!   taken at once (it replaces the journal, and the other half leaves room
-//!   for it next to the old one until it is committed). A record that would
-//!   go past the quota is not written: saving stops, and resumes with the
-//!   next snapshot that fits.
+//! - Storage quota: the Session's saved state (every file in its directory
+//!   but the worker's log) never takes more than
+//!   [`SavingOptions::storage_quota`] bytes. A snapshot is only started if
+//!   it fits, uncompressed, next to what is saved, and that room stays
+//!   reserved until it is committed. The journal also leaves room for twice
+//!   the largest snapshot yet, and past half of the quota a snapshot is
+//!   taken at once, to replace it. A record that doesn't fit is not
+//!   written: saving stops, and starts again with the next snapshot that
+//!   fits (one is tried at once, then every interval). The events in
+//!   between are lost from the saved screen, which the snapshot makes up
+//!   for. A quota too small for a snapshot next to the saved state leaves
+//!   saving stopped.
 //!
 //! File I/O that waits for the disk (syncs, snapshots) runs on tokio's
 //! blocking threads, one job at a time, so the PTY and attachers never wait
@@ -35,7 +41,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{SessionState, Size, log, sleep_until_or_never};
-use crate::record::{SessionId, write_atomically};
+use crate::record::{LOG_FILE, SessionId, write_atomically};
 use crate::release::ReleaseIdentity;
 use crate::saved::journal::{
     JOURNAL_FORMAT, JournalEvent, JournalHeader, JournalWriter, encode_record,
@@ -52,10 +58,13 @@ pub(crate) const DEFAULT_STORAGE_QUOTA: u64 = 100 * 1024 * 1024;
 /// The default for [`SavingOptions::snapshot_interval`]: 30 s.
 pub(crate) const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Room kept for a new journal's header when a snapshot is started.
+const JOURNAL_HEADER_ROOM: u64 = 1024;
+
 /// How a worker saves its Session.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SavingOptions {
-    /// The most bytes the Session's directory may hold.
+    /// The most bytes the Session's saved state may take.
     pub storage_quota: u64,
     /// How often, at most, a changing screen is snapshotted.
     pub snapshot_interval: Duration,
@@ -75,19 +84,38 @@ pub(super) struct Saving {
     dir: PathBuf,
     session: SessionId,
     options: SavingOptions,
-    /// Where events go: `None` while saving is stopped.
-    journal: Option<JournalWriter>,
+    /// Where events go.
+    journal: JournalWriter,
     /// The name of the current journal: the last event before its records.
     journal_start: Position,
+    /// The current journal's file was deleted (it led nowhere): the next
+    /// snapshot starts a new one even at the same point.
+    journal_deleted: bool,
     /// Whether the directory entry of the current journal was synced.
     journal_entry_synced: bool,
-    /// The last event a snapshot was taken after, committed or not.
-    snapshot: Option<Position>,
-    /// Bytes in the Session's directory besides the current journal, as
-    /// last measured.
-    other_bytes: u64,
+    /// Whether events are written. See [`Saving::stop`].
+    accepting: bool,
+    /// Why saving stopped, if it did; logged once.
+    stopped: Option<String>,
+    /// The current journal was started after saving stopped, so it only
+    /// leads anywhere once the snapshot it follows is committed.
+    on_trial: bool,
+    /// The last event a committed snapshot was taken after.
+    committed: Option<Position>,
+    /// Bytes of saved state besides the current journal, as last measured.
+    other_bytes: Option<u64>,
+    /// Room kept for the snapshot being written.
+    reserved: u64,
+    /// The largest snapshot taken yet, uncompressed. Twice that is kept
+    /// free for the next one, so that a stopped journal never leaves too
+    /// little room for the snapshot that starts saving again.
+    largest_snapshot: u64,
     /// When the next snapshot is due, if the screen changed.
     snapshot_at: Option<Instant>,
+    /// No snapshot before this, after one failed.
+    not_before: Option<Instant>,
+    /// The last snapshot failure logged.
+    last_failure: Option<String>,
     /// When the journal must be synced, if a record was written.
     sync_at: Option<Instant>,
     /// The I/O running on a blocking thread.
@@ -99,7 +127,7 @@ pub(super) enum JobDone {
     /// The journal was synced.
     Synced(io::Result<()>),
     /// A snapshot was committed and what it covers retired; the bytes now
-    /// in the directory besides the current journal.
+    /// saved besides the journal that follows it.
     Snapshot(Position, io::Result<u64>),
 }
 
@@ -123,39 +151,28 @@ impl Saving {
             generation,
             sequence: 0,
         };
-        let mut saving = Saving {
+        let journal = new_journal(dir, session, start, size)?;
+        Ok(Saving {
             dir: dir.to_owned(),
             session: session.clone(),
             options,
-            journal: None,
+            journal,
             journal_start: start,
+            journal_deleted: false,
             journal_entry_synced: false,
-            snapshot: None,
-            other_bytes: 0,
+            accepting: true,
+            stopped: None,
+            on_trial: false,
+            committed: None,
+            other_bytes: None,
+            reserved: 0,
+            largest_snapshot: 0,
             snapshot_at: None,
+            not_before: None,
+            last_failure: None,
             sync_at: None,
             job: None,
-        };
-        saving.journal = Some(saving.new_journal(start, size)?);
-        Ok(saving)
-    }
-
-    fn new_journal(&self, start: Position, size: Size) -> io::Result<JournalWriter> {
-        let header = JournalHeader {
-            format: JOURNAL_FORMAT,
-            session_id: self.session.as_str().to_owned(),
-            release_id: ReleaseIdentity::current().release_id.to_owned(),
-            generation: start.generation,
-            sequence: start.sequence,
-            cols: size.cols,
-            rows: size.rows,
-            created_at: now(),
-        };
-        JournalWriter::create(
-            &self.dir,
-            &journal_name(start.generation, start.sequence),
-            &header,
-        )
+        })
     }
 
     /// Waits for the next thing to do: a finished job, or a snapshot or
@@ -184,16 +201,70 @@ impl Saving {
         if let Some(job) = self.job.take() {
             let _ = job.await;
         }
-        self.journal = None;
+    }
+
+    /// Arms a snapshot for `at`, or keeps an earlier one, but never before
+    /// [`Saving::not_before`].
+    fn arm_snapshot(&mut self, at: Instant) {
+        let at = self.not_before.map_or(at, |not_before| at.max(not_before));
+        self.snapshot_at = Some(self.snapshot_at.map_or(at, |armed| armed.min(at)));
+    }
+
+    /// Bytes of saved state besides the current journal, measured if they
+    /// aren't known.
+    fn other_bytes(&mut self) -> u64 {
+        let journal = journal_name(self.journal_start.generation, self.journal_start.sequence);
+        *self
+            .other_bytes
+            .get_or_insert_with(|| saved_bytes(&self.dir, Some(&journal)))
+    }
+
+    /// Stops writing events until a snapshot starts saving again, and tries
+    /// one at once.
+    fn stop(&mut self, reason: String) {
+        self.accepting = false;
+        if self.stopped.is_none() {
+            log(format_args!(
+                "saving the screen stopped: {reason}; it starts again with the next snapshot"
+            ));
+            self.stopped = Some(reason);
+        }
+        self.arm_snapshot(Instant::now());
+    }
+
+    /// Writes a record to the journal, and arms the sync and the snapshot.
+    fn append(&mut self, record: &[u8]) {
+        let now = Instant::now();
+        // The screen changed.
+        self.arm_snapshot(now + self.options.snapshot_interval);
+        if !self.accepting {
+            return;
+        }
+        let quota = self.options.storage_quota;
+        let usage = self.other_bytes()
+            + self.reserved
+            + 2 * self.largest_snapshot
+            + self.journal.len()
+            + record.len() as u64;
+        if usage > quota {
+            return self.stop(format!(
+                "the Session's saved state reached its storage quota of {quota} bytes"
+            ));
+        }
+        if usage > quota / 2 && self.reserved == 0 {
+            // A snapshot replaces the journal.
+            self.arm_snapshot(now);
+        }
+        if let Err(error) = self.journal.append(record) {
+            return self.stop(format!("cannot write the journal: {error}"));
+        }
+        self.sync_at.get_or_insert(now + SYNC_DELAY);
     }
 
     /// Syncs the journal on a blocking thread.
     fn sync(&mut self) {
         self.sync_at = None;
-        let Some(journal) = &self.journal else {
-            return;
-        };
-        let file = match journal.file().try_clone() {
+        let file = match self.journal.file().try_clone() {
             Ok(file) => file,
             Err(error) => return log(format_args!("cannot sync the journal: {error}")),
         };
@@ -206,23 +277,48 @@ impl Saving {
 
     /// Writes the snapshot `data` of the terminal after event `position`,
     /// of `size`, on a blocking thread, after starting the journal for the
-    /// events that follow.
+    /// events that follow (unless the current one starts there).
     fn save_snapshot(&mut self, position: Position, size: Size, data: Vec<u8>) {
-        let old_journal = if self.journal_start == position && self.journal.is_some() {
-            None
-        } else {
-            match self.new_journal(position, size) {
+        self.largest_snapshot = self.largest_snapshot.max(data.len() as u64);
+        let rotate = self.journal_start != position || self.journal_deleted;
+        // Measured afresh: other files (the record, history) change too.
+        let journal = journal_name(self.journal_start.generation, self.journal_start.sequence);
+        let other_bytes = saved_bytes(&self.dir, Some(&journal));
+        self.other_bytes = Some(other_bytes);
+        let needed = other_bytes
+            + self.journal.len()
+            + data.len() as u64
+            + if rotate { JOURNAL_HEADER_ROOM } else { 0 };
+        let quota = self.options.storage_quota;
+        if needed > quota {
+            return self.failed(format!(
+                "a snapshot of {} bytes does not fit in the storage quota of {quota} bytes \
+                 next to the {} bytes saved",
+                data.len(),
+                other_bytes + self.journal.len()
+            ));
+        }
+        let old_journal = if rotate {
+            match new_journal(&self.dir, &self.session, position, size) {
                 Ok(journal) => {
+                    self.other_bytes = Some(other_bytes + self.journal.len());
                     self.journal_start = position;
+                    self.journal_deleted = false;
                     self.journal_entry_synced = false;
-                    self.journal.replace(journal)
+                    Some(std::mem::replace(&mut self.journal, journal))
                 }
                 Err(error) => {
-                    return log(format_args!("cannot start a new journal: {error}"));
+                    return self.failed(format!("cannot start a new journal: {error}"));
                 }
             }
+        } else {
+            None
         };
-        self.snapshot = Some(position);
+        if !self.accepting {
+            self.accepting = true;
+            self.on_trial = true;
+        }
+        self.reserved = data.len() as u64;
         let header = SnapshotHeader {
             format: SNAPSHOT_FORMAT,
             session_id: self.session.as_str().to_owned(),
@@ -250,34 +346,85 @@ impl Saving {
         match done {
             JobDone::Synced(Ok(())) => {}
             JobDone::Synced(Err(error)) => log(format_args!("cannot sync the journal: {error}")),
-            JobDone::Snapshot(position, Ok(other_bytes)) => {
-                self.other_bytes = other_bytes;
-                if self.journal_start == position {
-                    self.journal_entry_synced = true;
+            JobDone::Snapshot(position, result) => {
+                self.reserved = 0;
+                match result {
+                    Ok(other_bytes) => self.committed(position, other_bytes),
+                    Err(error) => {
+                        if self.on_trial {
+                            // The journal after it leads nowhere.
+                            self.on_trial = false;
+                            self.accepting = false;
+                            self.journal_deleted = true;
+                            self.other_bytes = None;
+                            remove(
+                                &self
+                                    .dir
+                                    .join(journal_name(position.generation, position.sequence)),
+                            );
+                        }
+                        self.failed(format!(
+                            "cannot save a snapshot after event {}: {error}",
+                            position.sequence
+                        ));
+                    }
                 }
             }
-            JobDone::Snapshot(position, Err(error)) => log(format_args!(
-                "cannot save a snapshot after event {}: {error}",
-                position.sequence
-            )),
         }
     }
 
-    /// Writes a record to the journal, and arms the sync and the snapshot.
-    fn append(&mut self, record: &[u8]) {
-        let Some(journal) = self.journal.as_mut() else {
-            return;
-        };
-        if let Err(error) = journal.append(record) {
-            log(format_args!("cannot write the journal: {error}"));
-            self.journal = None;
-            return;
+    /// A snapshot was committed.
+    fn committed(&mut self, position: Position, other_bytes: u64) {
+        self.committed = Some(position);
+        self.not_before = None;
+        self.last_failure = None;
+        self.on_trial = false;
+        if self.journal_start == position {
+            self.other_bytes = Some(other_bytes);
+            self.journal_entry_synced = true;
         }
-        let now = Instant::now();
-        self.sync_at.get_or_insert(now + SYNC_DELAY);
-        self.snapshot_at
-            .get_or_insert(now + self.options.snapshot_interval);
+        if self.accepting && self.stopped.take().is_some() {
+            log(format_args!("saving the screen started again"));
+        }
     }
+
+    /// A snapshot could not be saved: try again after an interval if the
+    /// saved screen is behind.
+    fn failed(&mut self, reason: String) {
+        if self.last_failure.as_ref() != Some(&reason) {
+            log(format_args!("{reason}"));
+            self.last_failure = Some(reason);
+        }
+        let retry = Instant::now() + self.options.snapshot_interval;
+        self.not_before = Some(retry);
+        if !self.accepting {
+            self.arm_snapshot(retry);
+        }
+    }
+}
+
+/// Starts the journal of the events after `start`, in `dir`.
+fn new_journal(
+    dir: &Path,
+    session: &SessionId,
+    start: Position,
+    size: Size,
+) -> io::Result<JournalWriter> {
+    let header = JournalHeader {
+        format: JOURNAL_FORMAT,
+        session_id: session.as_str().to_owned(),
+        release_id: ReleaseIdentity::current().release_id.to_owned(),
+        generation: start.generation,
+        sequence: start.sequence,
+        cols: size.cols,
+        rows: size.rows,
+        created_at: now(),
+    };
+    JournalWriter::create(
+        dir,
+        &journal_name(start.generation, start.sequence),
+        &header,
+    )
 }
 
 impl SessionState {
@@ -311,7 +458,7 @@ impl SessionState {
             generation: self.generation,
             sequence: self.sequence,
         };
-        if self.saving.snapshot == Some(position) {
+        if self.saving.committed == Some(position) {
             return;
         }
         match self.terminal.snapshot() {
@@ -330,8 +477,8 @@ fn sync_journal(file: &File, dir: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
-/// Commits a snapshot and retires what it covers. Returns the bytes left in
-/// the directory besides the journal after the snapshot.
+/// Commits a snapshot and retires what it covers. Returns the bytes saved
+/// besides the journal after the snapshot.
 fn write_snapshot(
     dir: &Path,
     header: SnapshotHeader,
@@ -370,14 +517,24 @@ fn retire(dir: &Path, position: Position) -> io::Result<u64> {
         remove(&dir.join(leftover));
     }
     let journal = journal_name(position.generation, position.sequence);
-    let mut bytes = 0;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_name().to_str() != Some(&journal) {
-            bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-        }
-    }
-    Ok(bytes)
+    Ok(saved_bytes(dir, Some(&journal)))
+}
+
+/// Bytes of the Session's saved state: the files in its directory but the
+/// worker's log and `except`.
+fn saved_bytes(dir: &Path, except: Option<&str>) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            name != LOG_FILE && (except.is_none() || name.to_str() != except)
+        })
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|meta| meta.len())
+        .sum()
 }
 
 fn remove(path: &Path) {
