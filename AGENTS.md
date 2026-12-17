@@ -13,3 +13,22 @@ The five default triage roles (needs-triage, needs-info, ready-for-agent, ready-
 ### Domain docs
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Codebase
+
+Cargo workspace. Rust is pinned in `rust-toolchain.toml`, Zig in `.zig-version`.
+
+- `crates/neno-vt`: libghostty-vt behind a safe API. `build.rs` builds the pinned `vt-1.x` release with Zig and caches it in `~/.cache/neno/libghostty-vt/`. The only crate allowed `unsafe`; the workspace lints forbid it everywhere else.
+- `crates/neno-proto`: the bridge protocol (`PROTOCOL_REVISION` so far).
+- `crates/neno-server`: the `neno-server` binary. Shipped fully static for `x86_64-unknown-linux-musl` with mimalloc; `neno-server version` prints the Release identity.
+- `crates/neno-test-hosts`: container Hosts for tests (sshd, the unprivileged `neno-test` account, no outbound internet). Image definitions live in `tests/hosts/<distro>/`.
+- `xtask`: `cargo xtask build-server`, `cargo xtask ci test|static-server|hosts`. Each job in `.github/workflows/ci.yml` is one `cargo xtask ci <job>`, so run that command to check a CI job locally.
+- `licenses/`: licences of statically linked native code, for the release notices. Add an entry whenever you link a new native library.
+- Still to come, created by the ticket that first needs each: `neno-client-core`, `neno-render`, `neno-platform`, and the `neno` binary.
+
+Rules:
+
+- `export CARGO_BUILD_JOBS=6` before cargo; several agents share this machine.
+- `cargo test --workspace` runs without containers or a display. Container tests return early unless `NENO_CONTAINER_TESTS=1`, and need `NENO_SERVER_BIN` (a static `neno-server`); `cargo xtask ci hosts` sets both. Display tests are gated by `NENO_DISPLAY_TESTS=1`.
+- C code for the musl target is compiled with `zig cc` through `tools/zig-cc-x86_64-linux-musl` (wired up in `.cargo/config.toml`).
+- Name things with the glossary's terms. Link no SQLite, OpenSSL, fontconfig/FreeType, GTK or Qt (ADRs 0005, 0010, 0013, 0014).
