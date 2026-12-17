@@ -315,6 +315,37 @@ chmod 600 "$home/.ssh/authorized_keys""#;
         Ok(())
     }
 
+    /// Cuts the Host off the network, as a dropped link does: established
+    /// connections go silent, and new ones are accepted on `ssh_addr` and
+    /// closed at once. [`Host::restore_network`] undoes it.
+    pub fn cut_network(&self) -> io::Result<()> {
+        checked_stdout(
+            podman(&["network", "disconnect", NETWORK, &self.id])?,
+            "podman network disconnect",
+        )
+        .map(drop)
+    }
+
+    /// Puts the Host back on the network; `ssh_addr` stays the same.
+    pub fn restore_network(&self) -> io::Result<()> {
+        checked_stdout(
+            podman(&["network", "connect", NETWORK, &self.id])?,
+            "podman network connect",
+        )
+        .map(drop)
+    }
+
+    /// Freezes every process of the Host: connections go silent, and new
+    /// ones are accepted but never answered. [`Host::unpause`] undoes it.
+    pub fn pause(&self) -> io::Result<()> {
+        checked_stdout(podman(&["pause", &self.id])?, "podman pause").map(drop)
+    }
+
+    /// Lets a paused Host run again.
+    pub fn unpause(&self) -> io::Result<()> {
+        checked_stdout(podman(&["unpause", &self.id])?, "podman unpause").map(drop)
+    }
+
     fn wait_for_sshd(&self, timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
         loop {

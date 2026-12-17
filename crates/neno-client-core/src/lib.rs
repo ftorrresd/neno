@@ -4,6 +4,9 @@
 //! - [`bridge`]: Sessions on a Host through `neno-server bridge`: connect
 //!   to a Host, list, create, attach and detach Sessions, type into them.
 //!   The API the GUI drives.
+//! - [`connection`]: a Connection to a Host that reconnects by itself after
+//!   the network drops and brings attached Sessions back. What the GUI
+//!   holds for each Host's window.
 //! - [`ssh`]: neno's built-in SSH client, with neno's own host-key checking
 //!   (ADR 0008) and the user's ssh_config.
 //! - [`config`]: the config file with the Client's Hosts and settings
@@ -22,6 +25,7 @@
 mod atomic_file;
 pub mod bridge;
 pub mod config;
+pub mod connection;
 pub mod install;
 pub mod releases;
 pub mod replica;
