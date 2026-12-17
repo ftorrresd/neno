@@ -22,5 +22,9 @@ pub const STORAGE: &str = "storage";
 /// running Session of another Release (ADR 0009).
 pub const RELEASES: &str = "releases";
 
+/// `MoveSession`: a Session of an older Release is Moved onto the
+/// bridge's (ADR 0009).
+pub const MOVE: &str = "move";
+
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, RELEASES];
+pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, RELEASES, MOVE];
