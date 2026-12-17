@@ -688,6 +688,8 @@ impl ListPicker {
         }
         let (text, dim) = if selected {
             (c.selection_text, c.selection_dim)
+        } else if self.hovered == Some(index) {
+            (c.hover_text, c.hover_dim)
         } else {
             (c.dialog_text, c.dialog_dim)
         };

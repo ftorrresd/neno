@@ -39,13 +39,16 @@ fn connect_refuses_a_config_file_with_errors() {
 }
 
 #[test]
-fn neno_alone_says_how_to_open_a_window() {
+fn neno_alone_and_new_window_need_a_display_for_the_host_picker() {
     let sandbox = Sandbox::new();
-    let output = run(&mut sandbox.neno(&[]));
+    for args in [&[][..], &["--new-window"][..]] {
+        let output = run(sandbox.neno(args).env("NENO_SERVER_BIN", server_bin()));
 
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(
-        stderr(&output).contains("neno --connect <host>"),
-        "{output:?}"
-    );
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(
+            stderr(&output).contains("no display (is WAYLAND_DISPLAY or DISPLAY set?)"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
 }

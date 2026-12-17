@@ -57,6 +57,10 @@ pub trait Surface {
     /// Minimises the window.
     fn minimize(&mut self) {}
 
+    /// Raises the window and gives it focus (the user opened its Host
+    /// again), as far as the desktop allows.
+    fn focus(&mut self) {}
+
     /// Maximises the window, or restores it.
     fn set_maximized(&mut self, maximized: bool) {
         let _ = maximized;
@@ -131,6 +135,10 @@ impl Surface for neno_platform::Window {
 
     fn minimize(&mut self) {
         neno_platform::Window::minimize(self);
+    }
+
+    fn focus(&mut self) {
+        neno_platform::Window::focus(self);
     }
 
     fn set_maximized(&mut self, maximized: bool) {
