@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::Sandbox;
+use common::bash::{DUMP_STATE, STARSHIP_LIKE, assert_same_state, prompts_drawn, shell_state};
 
 /// The directories of this sandbox's Sessions.
 fn session_dir(sandbox: &Sandbox, session: &str) -> PathBuf {
@@ -76,69 +77,6 @@ fn bash_starts_in_posix_mode_with_neno_s_script_and_reads_the_login_files() {
     });
 }
 
-/// What `bash` holds after start-up: variables, functions, aliases,
-/// options, traps and umask, one entry per item, from the dump that
-/// [`DUMP_STATE`] wrote.
-fn shell_state(dump: &str) -> Vec<String> {
-    let mut entries: Vec<String> = Vec::new();
-    for line in dump.lines() {
-        let starts_entry = ["declare ", "alias ", "trap ", "flags=", "umask=", "shopt "]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
-            || entries.is_empty();
-        if starts_entry {
-            entries.push(line.to_owned());
-        } else {
-            // A value that spans lines.
-            let last = entries.last_mut().unwrap();
-            last.push('\n');
-            last.push_str(line);
-        }
-    }
-    entries
-}
-
-/// The variable or function an entry of [`shell_state`] is about.
-fn entry_name(entry: &str) -> Option<&str> {
-    let rest = entry.strip_prefix("declare ")?;
-    let rest = rest.split_once(' ')?.1;
-    Some(rest.split(['=', ' ', '\n']).next().unwrap_or(rest))
-}
-
-/// Dumps a shell's state to `~/state-$1`, renamed into place when done.
-const DUMP_STATE: &str = "{ declare -p; declare -F; alias; \
-    shopt | sed 's/^/shopt /'; set -o | sed 's/^/shopt -o /'; trap -p; \
-    echo \"flags=$-\"; echo \"umask=$(umask)\"; } >~/.state 2>&1; mv ~/.state ~/state-";
-
-/// Variables that differ between any two shells, or that only say which
-/// program runs.
-const DYNAMIC: &[&str] = &[
-    "_",
-    "BASH",
-    "BASHPID",
-    "BASH_ARGC",
-    "BASH_ARGV",
-    "BASH_ARGV0",
-    "BASH_COMMAND",
-    "BASH_LINENO",
-    "BASH_SOURCE",
-    "COLUMNS",
-    "EPOCHREALTIME",
-    "EPOCHSECONDS",
-    "FUNCNAME",
-    "HISTCMD",
-    "LINENO",
-    "LINES",
-    "NENO_SESSION_ID",
-    "OLDPWD",
-    "PIPESTATUS",
-    "PPID",
-    "RANDOM",
-    "SECONDS",
-    "SHELL",
-    "SRANDOM",
-];
-
 #[test]
 fn bash_starts_up_like_a_plain_login_shell() {
     let sandbox = Sandbox::new();
@@ -160,11 +98,7 @@ fn bash_starts_up_like_a_plain_login_shell() {
          greet() { echo hello; }\n\
          set -o noclobber\n",
     );
-    // The same bash under another name is a plain login shell to neno.
-    let plain_bash = sandbox.root.join("plain/bash-plain");
-    fs::create_dir_all(plain_bash.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink("/bin/bash", &plain_bash).unwrap();
-
+    let plain_bash = plain_bash(&sandbox);
     let neno = sandbox.create_session();
     let plain = sandbox.create_session_with(|command| {
         command.env("SHELL", &plain_bash);
@@ -183,36 +117,8 @@ fn bash_starts_up_like_a_plain_login_shell() {
     }
     let read = |name: &str| fs::read_to_string(sandbox.home.join(format!("state-{name}"))).unwrap();
     let (neno_dump, plain_dump) = (read("neno"), read("plain"));
+    assert_same_state(&neno_dump, &plain_dump);
     let neno_state = shell_state(&neno_dump);
-    let plain_state = shell_state(&plain_dump);
-    let comparable = |state: &[String]| -> Vec<String> {
-        state
-            .iter()
-            .filter(|entry| match entry_name(entry) {
-                Some(name) => {
-                    !DYNAMIC.contains(&name)
-                        && !name.starts_with("__neno")
-                        && name != "neno"
-                        && name != "PROMPT_COMMAND"
-                }
-                None => true,
-            })
-            .cloned()
-            .collect()
-    };
-    let neno_only: Vec<String> = comparable(&neno_state)
-        .into_iter()
-        .filter(|entry| !plain_state.contains(entry))
-        .collect();
-    let plain_only: Vec<String> = comparable(&plain_state)
-        .into_iter()
-        .filter(|entry| !neno_state.contains(entry))
-        .collect();
-    assert!(
-        neno_only.is_empty() && plain_only.is_empty(),
-        "neno's bash differs from a plain login bash:\nonly in neno's: {neno_only:#?}\n\
-         only in the plain one: {plain_only:#?}"
-    );
     // The files were read at all.
     assert!(neno_state.iter().any(|entry| entry == "alias ll='ls -l'"));
     assert!(
@@ -463,14 +369,6 @@ fn same_screen_as_plain_bash(profile: &str, lines: &[&str], pause: Duration) -> 
     }
 }
 
-/// How many prompts (ending in `$`) a screen shows.
-fn prompts_drawn(screen: &str) -> usize {
-    screen
-        .lines()
-        .filter(|line| line.contains("$ ") || line.ends_with('$'))
-        .count()
-}
-
 /// Whether neno wrote any of the in-band marks other terminals' shell
 /// integrations use (OSC 133 prompt marks, OSC 7 directories).
 fn has_in_band_marks(output: &[u8]) -> bool {
@@ -507,33 +405,6 @@ fn an_array_prompt_command_keeps_every_status_for_each_hook() {
     );
     assert!(screen.contains("[4 0 4/4 0 4] $ echo done"), "{screen}");
 }
-
-/// A prompt set up the way Starship's bash init does it, to check neno's
-/// hook gets along with one: PROMPT_COMMAND is wrapped between a function
-/// that saves `$?` and one that draws the prompt, and a DEBUG trap (what
-/// Starship uses on bash before 4.4) starts the timer for the next command
-/// once the prompt is drawn. A hook that ran after the prompt is drawn would
-/// start it, and the user's time at the prompt would count. (bash 5+)
-const STARSHIP_LIKE: &str = r#"PS1='$ '
-PROMPT_COMMAND='old_hook=ran'
-fx_ready= fx_started=
-fx_preexec() {
-    if [[ $fx_ready == true ]]; then fx_ready=false; fx_started=${EPOCHREALTIME/[.,]/}; fi
-}
-fx_set_status() { return "$1"; }
-fx_pre() { fx_status=$?; fx_set_status "$fx_status"; }
-fx_post() {
-    fx_took=quick
-    if [[ -n $fx_started ]] && ((${EPOCHREALTIME/[.,]/} - fx_started > 300000)); then
-        fx_took=slow
-    fi
-    fx_started=
-    PS1="[$fx_status $old_hook $fx_took] \$ "
-    fx_ready=true
-}
-PROMPT_COMMAND=$'fx_pre\n'"$PROMPT_COMMAND"$'\nfx_post'
-trap 'fx_preexec' DEBUG
-"#;
 
 #[test]
 fn a_starship_like_prompt_works_as_without_neno() {

@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod bash;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
