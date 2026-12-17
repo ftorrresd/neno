@@ -1034,6 +1034,7 @@ dependencies = [
  "mimalloc",
  "neno-proto",
  "neno-vt",
+ "sha2",
 ]
 
 [[package]]

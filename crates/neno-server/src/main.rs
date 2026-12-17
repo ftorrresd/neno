@@ -2,6 +2,8 @@
 
 mod release;
 
+use std::process::ExitCode;
+
 use clap::{Parser, Subcommand};
 
 use release::ReleaseIdentity;
@@ -21,11 +23,30 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Print this Release's identity.
-    Version,
+    Version {
+        /// Also print the SHA-256 of this binary, which installers compare
+        /// with the digest they expect before activating a Release.
+        #[arg(long)]
+        sha256: bool,
+    },
 }
 
-fn main() {
+fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::Version => print!("{}", ReleaseIdentity::current()),
+        Command::Version { sha256 } => version(sha256),
     }
+}
+
+fn version(sha256: bool) -> ExitCode {
+    print!("{}", ReleaseIdentity::current());
+    if sha256 {
+        match release::own_sha256() {
+            Ok(digest) => println!("sha256: {digest}"),
+            Err(error) => {
+                eprintln!("neno-server: cannot read its own binary: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
