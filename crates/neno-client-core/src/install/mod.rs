@@ -210,6 +210,17 @@ pub async fn ensure_installed(
     options: &InstallOptions,
 ) -> Result<InstalledRelease, InstallError> {
     let probe = probe(connection, release.release_id(), options).await?;
+    ensure_installed_after(connection, release, options, probe).await
+}
+
+/// [`ensure_installed`], given what [`probe`] just found when asked about
+/// `release`, which saves an exec when the Release is already installed.
+pub async fn ensure_installed_after(
+    connection: &SshConnection,
+    release: &ServerRelease,
+    options: &InstallOptions,
+    probe: HostProbe,
+) -> Result<InstalledRelease, InstallError> {
     if probe.os != SERVER_OS || probe.arch != SERVER_ARCH {
         return Err(InstallError::UnsupportedPlatform {
             os: probe.os,

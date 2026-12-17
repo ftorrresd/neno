@@ -10,7 +10,8 @@
 //!
 //! `<machine>` is `/etc/machine-id` (then `/var/lib/dbus/machine-id`), or
 //! `host-<hostname>` when neither holds an ID, so machines that share a home
-//! directory never see each other's Sessions. Every directory neno creates
+//! directory never see each other's Sessions. Tests simulate machines that
+//! share a home with [`MACHINE_ID_OVERRIDE`]. Every directory neno creates
 //! is 0700 and every file 0600.
 
 use std::env;
@@ -54,7 +55,13 @@ impl Layout {
 
     /// This machine's state directory.
     pub fn machine_state_dir(&self) -> PathBuf {
-        self.state_home.join("neno/machines").join(&self.machine)
+        self.machines_dir().join(&self.machine)
+    }
+
+    /// The directory holding every machine's state directory: machines that
+    /// share a home directory each have their own in it.
+    pub fn machines_dir(&self) -> PathBuf {
+        self.state_home.join("neno/machines")
     }
 
     /// This machine's cache directory.
@@ -95,8 +102,18 @@ fn xdg_dir(name: &str) -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
 }
 
-/// `/etc/machine-id`, then `/var/lib/dbus/machine-id`, then the hostname.
+/// Test-only: an environment variable whose value neno-server reads as
+/// this machine's ID instead of `/etc/machine-id`, so that tests can
+/// simulate machines sharing a home directory. Workers inherit it from
+/// whoever creates them; Sessions' shells never see it.
+pub const MACHINE_ID_OVERRIDE: &str = "NENO_TEST_MACHINE_ID";
+
+/// `/etc/machine-id`, then `/var/lib/dbus/machine-id`, then the hostname
+/// (or [`MACHINE_ID_OVERRIDE`]).
 fn machine_key() -> String {
+    if let Some(id) = env::var_os(MACHINE_ID_OVERRIDE).filter(|id| !id.is_empty()) {
+        return file_name_safe(id.as_bytes());
+    }
     for path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
         if let Ok(id) = fs::read_to_string(path) {
             let id = id.trim();
@@ -107,8 +124,13 @@ fn machine_key() -> String {
     }
     let uname = rustix::system::uname();
     let hostname = OsStr::from_bytes(uname.nodename().to_bytes());
-    let name: String = hostname
-        .as_bytes()
+    format!("host-{}", file_name_safe(hostname.as_bytes()))
+}
+
+/// `name` with every byte but `[A-Za-z0-9._-]` replaced by `_`, and no
+/// leading dots, so it can name a directory.
+fn file_name_safe(name: &[u8]) -> String {
+    let name: String = name
         .iter()
         .map(|&b| {
             if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
@@ -118,7 +140,7 @@ fn machine_key() -> String {
             }
         })
         .collect();
-    format!("host-{}", name.trim_start_matches('.'))
+    name.trim_start_matches('.').to_owned()
 }
 
 /// Creates `dir` and any missing parents with mode 0700, then checks that it

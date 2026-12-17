@@ -12,6 +12,7 @@ mod query_filter;
 mod record;
 mod recover;
 mod release;
+mod releases;
 mod sessions;
 mod storage;
 mod worker;

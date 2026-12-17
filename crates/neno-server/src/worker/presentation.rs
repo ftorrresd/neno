@@ -115,6 +115,38 @@ impl Presentation {
         self.colors != other.colors || self.appearance != other.appearance
     }
 
+    /// Facts as `session.json` stored them, if they read: a Recovered
+    /// Session answers from the last facts its Client sent.
+    pub fn from_record(record: &PresentationRecord) -> Option<Presentation> {
+        let mut palette = [Rgb::default(); 256];
+        if record.palette.len() != palette.len() {
+            return None;
+        }
+        for (entry, text) in palette.iter_mut().zip(&record.palette) {
+            *entry = parse_hex(text)?;
+        }
+        let cell = CellSize {
+            width: record.cell_width,
+            height: record.cell_height,
+        };
+        if !(1..=MAX_CELL_PX).contains(&cell.width) || !(1..=MAX_CELL_PX).contains(&cell.height) {
+            return None;
+        }
+        Some(Presentation {
+            colors: DefaultColors {
+                foreground: parse_hex(&record.foreground)?,
+                background: parse_hex(&record.background)?,
+                cursor: Some(parse_hex(&record.cursor)?),
+                palette: Some(palette),
+            },
+            cell,
+            appearance: match record.appearance {
+                AppearanceRecord::Light => Appearance::Light,
+                AppearanceRecord::Dark => Appearance::Dark,
+            },
+        })
+    }
+
     /// The form stored in `session.json`.
     pub fn to_record(&self) -> PresentationRecord {
         PresentationRecord {
@@ -144,6 +176,15 @@ fn rgb_of(value: u32) -> Rgb {
     Rgb::new(r, g, b)
 }
 
+/// Reads `#rrggbb`.
+fn parse_hex(text: &str) -> Option<Rgb> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().map(rgb_of)
+}
+
 fn hex(rgb: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)
 }
@@ -167,4 +208,33 @@ fn xterm_palette(system: [u32; 16]) -> [Rgb; 256] {
         };
     }
     palette
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_read_back_from_the_record_as_they_were_stored() {
+        let mut facts = Presentation::fallback();
+        facts.colors.background = Rgb::new(0x10, 0x20, 0x30);
+        facts.cell = CellSize {
+            width: 9,
+            height: 18,
+        };
+        facts.appearance = Appearance::Light;
+
+        assert_eq!(Presentation::from_record(&facts.to_record()), Some(facts));
+    }
+
+    #[test]
+    fn a_damaged_record_gives_no_facts() {
+        let mut record = Presentation::fallback().to_record();
+        record.background = "#12345".to_owned();
+        assert_eq!(Presentation::from_record(&record), None);
+
+        let mut record = Presentation::fallback().to_record();
+        record.palette.pop();
+        assert_eq!(Presentation::from_record(&record), None);
+    }
 }
