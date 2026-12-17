@@ -68,6 +68,26 @@ pub(crate) struct KeyRouter {
 }
 
 impl KeyRouter {
+    /// Keeps a key press for the window (a dialog or menu took it): its
+    /// release won't reach the terminal either.
+    pub fn keep(&mut self, event: &KeyEvent) {
+        if event.action != KeyAction::Release && !self.taken.contains(&event.key) {
+            self.taken.push(event.key);
+        }
+    }
+
+    /// Forgets a key's press when its release comes: `true` if the window
+    /// kept the press, so the release is the window's too.
+    pub fn released(&mut self, event: &KeyEvent) -> bool {
+        match self.taken.iter().position(|key| *key == event.key) {
+            Some(index) => {
+                self.taken.swap_remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn route(&mut self, event: &KeyEvent, commands: &Commands) -> KeyTarget {
         let taken = self.taken.iter().position(|key| *key == event.key);
         if event.action == KeyAction::Release {

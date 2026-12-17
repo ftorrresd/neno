@@ -369,7 +369,7 @@ impl Terminal {
     }
 
     /// Reads a borrowed string (TITLE, PWD) and copies it at once.
-    fn get_string(&self, data: ffi::GhosttyTerminalData) -> Option<Vec<u8>> {
+    pub(crate) fn get_string(&self, data: ffi::GhosttyTerminalData) -> Option<Vec<u8>> {
         let mut string = ffi::GhosttyString {
             ptr: std::ptr::null(),
             len: 0,

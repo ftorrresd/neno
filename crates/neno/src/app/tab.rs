@@ -7,6 +7,10 @@ use neno_proto::{ClipboardWrite, PresentationFacts};
 use neno_render::GridSize;
 use neno_vt::DefaultColors;
 
+/// What a Tab shows when its Session has no name and its programs set no
+/// terminal title.
+const UNTITLED: &str = "Session";
+
 /// What happened to a Tab's Session while its events were read.
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
@@ -14,6 +18,9 @@ pub(crate) struct Changes {
     pub screen: bool,
     /// The replica was replaced or caught up: draw everything.
     pub caught_up: bool,
+    /// The Tab's label changed: the Session was renamed, or a program set
+    /// the terminal title.
+    pub label: bool,
     /// The Session Ended.
     pub ended: bool,
     /// The terminal channel closed while the Session goes on.
@@ -24,15 +31,57 @@ pub(crate) struct Changes {
     pub clipboard: Vec<ClipboardWrite>,
 }
 
-/// One Tab. Its Session is `None` while it is being started and attached.
+/// One Tab. Its Session is `None` while it is being started or attached.
 pub(crate) struct Tab {
     pub id: u64,
     session: Option<Box<AttachedSession>>,
+    /// The Session's ID: known at once for a Session attached from the
+    /// new-tab menu, once it has started for a new one.
+    session_id: Option<String>,
+    /// The Session's name on the Host.
+    name: Option<String>,
+    /// The terminal title the Session's programs set.
+    title: Option<String>,
+    /// What the window shows while the Tab has no attached Session to show.
+    pub notice: String,
 }
 
 impl Tab {
-    pub fn new(id: u64) -> Tab {
-        Tab { id, session: None }
+    /// A Tab whose Session is starting or attaching (`notice` says which).
+    pub fn new(id: u64, session_id: Option<String>, name: Option<String>, notice: String) -> Tab {
+        Tab {
+            id,
+            session: None,
+            session_id,
+            name,
+            title: None,
+            notice,
+        }
+    }
+
+    /// What the Tab is labelled with: the Session's name, else the
+    /// terminal title, else a placeholder.
+    pub fn label(&self) -> String {
+        self.name
+            .as_deref()
+            .or(self.title.as_deref())
+            .unwrap_or(UNTITLED)
+            .to_owned()
+    }
+
+    /// The Session's ID, once known.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// The Session's name.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The terminal title.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// Takes the attached Session, at the window's grid, in the window's
@@ -50,6 +99,9 @@ impl Tab {
         if session.size() != Some((grid.cols, grid.rows)) {
             let _ = session.resize(grid.cols, grid.rows);
         }
+        self.session_id = Some(session.session_id().to_owned());
+        self.name = session.name().map(str::to_owned);
+        self.title = session.terminal().and_then(|terminal| terminal.title());
         self.session = Some(session);
     }
 
@@ -63,6 +115,11 @@ impl Tab {
         self.session
             .as_deref_mut()
             .filter(|session| session.is_attached())
+    }
+
+    /// Whether the Session is attached.
+    pub fn is_attached(&self) -> bool {
+        self.session().is_some_and(AttachedSession::is_attached)
     }
 
     /// The Session, attached or not.
@@ -120,13 +177,21 @@ impl Tab {
                     }
                     changes.caught_up = true;
                 }
+                SessionEvent::Renamed { name } => {
+                    changes.label |= name != self.name;
+                    self.name = name;
+                }
                 SessionEvent::Ended { .. } => changes.ended = true,
                 SessionEvent::Closed { reason } => changes.lost = Some(reason),
                 SessionEvent::Clipboard(write) => changes.clipboard.push(write),
-                // Control (ticket 29), names (25) and refusals have no view
-                // yet.
+                // Control (ticket 29) and refusals have no view yet.
                 _ => {}
             }
+        }
+        if changes.screen || changes.caught_up {
+            let title = session.terminal().and_then(|terminal| terminal.title());
+            changes.label |= title != self.title;
+            self.title = title;
         }
         changes
     }

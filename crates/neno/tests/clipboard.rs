@@ -9,7 +9,7 @@ mod common;
 use std::time::Duration;
 
 use common::keys::{ctrl_shift, release, typing};
-use common::window::{TIMEOUT, Window, metrics};
+use common::window::{TIMEOUT, TITLE_BAR, Window, metrics};
 use neno::app::Look;
 use neno_client_core::bridge::{
     AttachOptions, Bridge, BridgeOptions, ClientIdentity, SessionEvent,
@@ -36,7 +36,7 @@ fn cell(col: u32, row: u32, right: bool) -> (f64, f64) {
         } else {
             size.width / 4
         };
-    let y = pad + row * size.height + size.height / 2;
+    let y = TITLE_BAR + pad + row * size.height + size.height / 2;
     (f64::from(x), f64::from(y))
 }
 
@@ -128,9 +128,12 @@ fn dragging_selects_text_and_ctrl_shift_c_copies_it() {
     // Selected cells swap their colours.
     let (size, pad) = metrics();
     let selected = selected_background();
-    assert_eq!(window.pixel(pad + size.width + 1, pad + 1), selected);
+    assert_eq!(
+        window.pixel(pad + size.width + 1, TITLE_BAR + pad + 1),
+        selected
+    );
     assert_ne!(
-        window.pixel(pad + size.width * 7 + 1, pad + 1),
+        window.pixel(pad + size.width * 7 + 1, TITLE_BAR + pad + 1),
         selected,
         "beyond the selection"
     );

@@ -68,19 +68,21 @@ impl Connection {
         }
     }
 
-    /// The pointer over the window: the program's while it has the
-    /// pointer (mouse reports, ticket 23), else selection. The wheel goes
-    /// to the program or scrolls (`Input::scroll`).
-    pub(super) fn pointer(
+    /// The pointer over the terminal, in the terminal area's coordinates
+    /// (the title bar's widgets had it first): the program's while it has
+    /// the pointer (mouse reports, ticket 23), else selection. The wheel
+    /// goes to the program or scrolls (`Input::scroll`).
+    pub(super) fn terminal_pointer(
         &mut self,
         event: PointerEvent,
         mods: Mods,
         scroll: Option<ScrollDelta>,
         surface: &mut dyn Surface,
     ) {
-        let (pad, _, cell_width, cell_height) = self.view.first_cell();
-        let (grid, height) = (self.grid, surface.size().1);
-        let geometry = self.view.mouse_geometry(surface.size(), grid);
+        let (_, _, cell_width, cell_height) = self.view.first_cell();
+        let pad = self.view.padding();
+        let (grid, height) = (self.grid, self.view.ui().terminal_area().height);
+        let geometry = self.view.mouse_geometry(grid);
         let at = |x: f64, y: f64| PointerAt {
             col: cell_index(x, pad, cell_width, grid.cols),
             row: cell_index(y, pad, cell_height, grid.rows),

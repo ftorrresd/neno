@@ -137,3 +137,27 @@ fn losing_focus_redraws_the_cursor_row_as_an_outline() {
     let damage = s.feed(b"");
     assert_eq!(damage.rects(), [s.row_rect(2)]);
 }
+
+/// A window's frame is put together from the terminal's frame and the
+/// widgets above it, so its damage is too.
+#[test]
+fn damage_can_be_put_together_from_the_parts_of_a_window() {
+    let damage = neno_render::Damage::of([
+        Rect::new(0, 40, 100, 10),
+        Rect::new(0, 0, 100, 38),
+        Rect::new(0, 50, 100, 10),
+        Rect::new(0, 90, 0, 5),
+        Rect::new(0, 55, 100, 10),
+    ]);
+    assert_eq!(
+        damage.rects(),
+        &[Rect::new(0, 0, 100, 38), Rect::new(0, 40, 100, 25)]
+    );
+    assert!(!damage.is_full());
+    assert!(neno_render::Damage::of([]).is_empty());
+
+    let full = neno_render::Damage::full(100, 60);
+    assert!(full.is_full());
+    assert_eq!(full.rects(), &[Rect::new(0, 0, 100, 60)]);
+    assert!(neno_render::Damage::full(0, 60).is_empty());
+}

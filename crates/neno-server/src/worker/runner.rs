@@ -22,20 +22,30 @@
 //! doesn't read the terminal, within [`PROMPT_TIMEOUT`]. Shells without an
 //! integration never get a runner: the worker lists the commands at once.
 //!
+//! The attacher in Control can ask for a run again in a Session a Recipe
+//! created ([`neno_proto::RunCommands`], "Run Recipe commands again"), but
+//! not while one is in progress. Such a run starts at step 2 if the shell is
+//! at a prompt and runs nothing, else at step 1, with the timeout counted
+//! from the request.
+//!
 //! The runner lives only in the worker's memory: it runs whether or not
 //! anything is attached, ends with the Session, and a Recovered Session has
-//! none. Input from attachers is not held back while it runs: both reach
+//! none until it is asked for one. Input from attachers is not held back while it runs: both reach
 //! the shell, and the runner still types only at a fresh prompt.
 
 use std::collections::VecDeque;
 use std::os::fd::AsFd;
 use std::time::Duration;
 
-use neno_proto::{Alert, CommandFailed};
-use rustix::termios::{LocalModes, tcgetattr};
+use neno_proto::{
+    Alert, Body, CommandFailed, CommandsRunning, Envelope, ErrorCode, ProtocolError, RunCommands,
+};
+use rustix::termios::{LocalModes, tcgetattr, tcgetpgrp};
 use tokio::time::Instant;
 
-use super::{SessionState, log};
+use super::clients::ClientId;
+use super::{SessionState, log, programs};
+use crate::recipe;
 
 /// How long the runner waits for a prompt that is ready for input: the
 /// shell's first one, counted from its start, or the line editor after any
@@ -130,6 +140,23 @@ impl Runner {
             },
             timeout,
         })
+    }
+
+    /// A runner for `commands`, asked for while the shell is at a prompt
+    /// that ran nothing since: it types the first once the line editor
+    /// reads the terminal. `None` if there are none.
+    pub(super) fn at_prompt(
+        commands: Vec<String>,
+        now: Instant,
+        timeout: Duration,
+    ) -> Option<Runner> {
+        let mut runner = Runner::new(commands, now, timeout)?;
+        runner.stage = Stage::Editor {
+            check_at: now,
+            give_up_at: now + timeout,
+            reads_since: None,
+        };
+        Some(runner)
     }
 
     /// When [`Runner::tick`] has something to do.
@@ -264,6 +291,95 @@ fn editor_reads(pty: impl AsFd) -> bool {
 const BRACKETED_PASTE: u16 = 2004;
 
 impl SessionState {
+    /// A request to run commands again: from the attacher in Control, in a
+    /// Session a Recipe created, while no run is in progress. Then the same
+    /// rules as for the commands a Session is created with apply.
+    pub(super) fn run_commands(
+        &mut self,
+        id: ClientId,
+        request_id: u64,
+        run: RunCommands,
+    ) -> Result<(), ProtocolError> {
+        self.clients
+            .control
+            .check(id, run.control_token, request_id)?;
+        if self.record.recipe.is_none() {
+            return Err(ProtocolError::new(
+                ErrorCode::NoRecipe,
+                request_id,
+                "no Recipe created this Session, so it has no commands to run again",
+            ));
+        }
+        if self.runner.is_some() {
+            return Err(ProtocolError::new(
+                ErrorCode::RunInProgress,
+                request_id,
+                "the Session's commands are still being run",
+            ));
+        }
+        if run.commands.is_empty() {
+            return Err(ProtocolError::new(
+                ErrorCode::InvalidArgument,
+                request_id,
+                "there are no commands to run",
+            ));
+        }
+        recipe::check_commands(&run.commands).map_err(|error| {
+            ProtocolError::new(ErrorCode::InvalidArgument, request_id, error.to_string())
+        })?;
+        self.clients.send(
+            id,
+            Envelope::request(request_id, Body::CommandsRunning(CommandsRunning {})),
+        );
+        let count = run.commands.len();
+        if self.integration.is_none() {
+            log(format_args!(
+                "asked to run {count} commands again; listed: the shell has no integration"
+            ));
+            let shell = self
+                .record
+                .shell
+                .path
+                .file_name()
+                .map_or_else(|| "this shell".into(), |name| name.to_string_lossy());
+            let lines = not_typed(
+                &format!(
+                    "neno can only type commands into bash or zsh, not {shell}, \
+                     so it didn't type these:"
+                ),
+                &run.commands,
+            );
+            self.forward_output(&banner(&lines, true));
+            return Ok(());
+        }
+        let now = Instant::now();
+        let at_prompt = self.prompt.is_some() && self.shell_in_foreground();
+        self.runner = if at_prompt {
+            Runner::at_prompt(run.commands, now, prompt_timeout())
+        } else {
+            Runner::new(run.commands, now, prompt_timeout())
+        };
+        log(format_args!(
+            "asked to run {count} commands again; typing them {}",
+            if at_prompt {
+                "at the prompt"
+            } else {
+                "at the next prompt"
+            }
+        ));
+        Ok(())
+    }
+
+    /// Whether the shell runs nothing in the terminal's foreground: no job
+    /// of it, and no subshell, reads the terminal now.
+    fn shell_in_foreground(&self) -> bool {
+        let shell = self.record.shell.pid;
+        tcgetpgrp(&self.pty_master).is_ok_and(|group| {
+            let group = group.as_raw_nonzero().get() as u32;
+            group == shell && !programs::runs_in_foreground(shell, group)
+        })
+    }
+
     /// The runner's deadline passed.
     pub(super) fn tick_runner(&mut self) {
         let Some(runner) = &mut self.runner else {
@@ -431,6 +547,33 @@ mod tests {
                 commands: vec!["one".into(), "two".into()],
             }
         );
+    }
+
+    #[test]
+    fn a_run_asked_for_at_a_prompt_starts_at_the_editor() {
+        let now = Instant::now();
+        let mut runner = Runner::at_prompt(
+            vec!["one".into(), "two".into()],
+            now,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(runner.deadline(), Some(now));
+        assert_eq!(runner.tick(now, || true), Step::Wait);
+        assert_eq!(
+            runner.tick(now + EDITOR_SETTLE, || true),
+            Step::Type("one".into())
+        );
+        assert_eq!(runner.prompt(0, now), Step::Wait);
+        // The editor never reads again: give up on the rest.
+        assert_eq!(
+            runner.tick(now + Duration::from_secs(30), || false),
+            Step::GaveUp {
+                prompted: true,
+                commands: vec!["two".into()],
+            }
+        );
+        assert!(Runner::at_prompt(Vec::new(), now, Duration::from_secs(30)).is_none());
     }
 
     #[test]

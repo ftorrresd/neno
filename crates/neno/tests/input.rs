@@ -8,7 +8,7 @@ mod common;
 use std::time::Duration;
 
 use common::keys::{ctrl_shift, press, typing};
-use common::window::{Window, metrics};
+use common::window::{TITLE_BAR, Window, metrics};
 use neno_platform::ScrollDelta;
 use neno_render::ui::{PointerButton, PointerEvent};
 use neno_vt::{Key, KeyAction, KeyEvent, Mods};
@@ -167,12 +167,13 @@ fn composed_text_reaches_the_terminal_and_composing_text_does_not() {
     expect(&mut window, "M-CM-1");
 }
 
-/// Where the middle of cell `(col, row)` is, in physical pixels.
+/// Where the middle of cell `(col, row)` is, in physical pixels in the
+/// window (the terminal is below the title bar).
 fn cell(col: u32, row: u32) -> (f64, f64) {
     let (size, pad) = metrics();
     (
         f64::from(pad + col * size.width + size.width / 2),
-        f64::from(pad + row * size.height + size.height / 2),
+        f64::from(TITLE_BAR + pad + row * size.height + size.height / 2),
     )
 }
 

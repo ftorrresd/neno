@@ -206,7 +206,7 @@ fn create(bridge: &mut RawBridge, sandbox: &Sandbox, name: &str) -> SessionSumma
             session: Some(session),
         }) => {
             sandbox.track(&session.session_id);
-            session
+            *session
         }
         other => panic!("expected SessionCreated, got {other:?}"),
     }

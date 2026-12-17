@@ -1,5 +1,6 @@
 //! Terminal settings a Client's replica needs for drawing: the grid size
-//! (with the cell size in pixels) and the default colours.
+//! (with the cell size in pixels) and the default colours; and the title
+//! its Tab shows.
 
 use crate::ffi_render as ffi;
 use crate::{Error, Rgb, Terminal, check};
@@ -40,6 +41,13 @@ impl Terminal {
                 cell_height_px,
             )
         })
+    }
+
+    /// The title a program set (OSC 0 or 2), if any: what an unnamed
+    /// Session's Tab shows. Invalid UTF-8 is replaced.
+    pub fn title(&self) -> Option<String> {
+        let title = self.get_string(crate::ffi::GHOSTTY_TERMINAL_DATA_TITLE)?;
+        (!title.is_empty()).then(|| String::from_utf8_lossy(&title).into_owned())
     }
 
     /// Sets the default colours.

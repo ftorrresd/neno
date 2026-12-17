@@ -132,6 +132,7 @@ impl Platform<'_> {
         let attributes = WindowAttributes::default()
             .with_title(&options.title)
             .with_surface_size(LogicalSize::new(options.width, options.height))
+            .with_decorations(options.decorations)
             .with_platform_attributes(platform);
         let window = self
             .event_loop
