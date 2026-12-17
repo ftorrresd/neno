@@ -7,9 +7,9 @@
 //! catch-up limit; an attacher that goes past it is re-synced, or dropped
 //! with [`ErrorCode::FellBehind`], so the PTY never waits for it.
 //!
-//! The latest connection to attach holds Control: only its presentation
-//! facts are taken, and only it gets clipboard writes. When it leaves,
-//! nobody holds Control until the next attach.
+//! One attached connection holds Control (see [`super::control`]): only its
+//! input, resizes and presentation facts are taken, and only it gets
+//! clipboard writes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,6 +26,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::control::{Control, client_name};
 use super::outbox::{Frame, Full, Kind, Outbox};
 use super::presentation::Presentation;
 use super::{SessionState, Size, log};
@@ -79,8 +80,8 @@ pub(super) struct Clients {
     clients: HashMap<ClientId, Client>,
     /// The most bytes of events and replies queued for one connection.
     limit: usize,
-    /// The attached connection in Control, if any.
-    control: Option<ClientId>,
+    /// Who holds Control, and the fences on input.
+    pub(super) control: Control,
 }
 
 /// Encodes an envelope once, for every connection it goes to.
@@ -100,7 +101,7 @@ impl Clients {
             next_id: 0,
             clients: HashMap::new(),
             limit,
-            control: None,
+            control: Control::new(),
         }
     }
 
@@ -169,8 +170,23 @@ impl Clients {
 
     /// Sends to the attached connection in Control, if there is one.
     pub(super) fn send_to_control(&mut self, envelope: Envelope) {
-        if let Some(id) = self.control {
+        if let Some(id) = self.control.holder() {
             self.send(id, envelope);
+        }
+    }
+
+    /// Tells every attached connection but `except` who holds Control now,
+    /// each from its own point of view. A re-sync keeps it.
+    pub(super) fn tell_control(&mut self, except: Option<ClientId>) {
+        for (&id, client) in &self.clients {
+            if client.stage != Stage::Attached || Some(id) == except {
+                continue;
+            }
+            let changed = self.control.changed_for(id);
+            if let Some(frame) = encode(&Envelope::event(Body::ControlChanged(changed))) {
+                // Rare and small, so it never counts as falling behind.
+                let _ = client.outbox.push(Kind::Reply, frame, usize::MAX);
+            }
         }
     }
 
@@ -229,13 +245,13 @@ impl Clients {
         let Some(frame) = encode(&error) else {
             return self.close(id);
         };
-        if self.control == Some(id) {
-            self.control = None;
-        }
         if let Some(client) = self.clients.remove(&id) {
             client.reader.abort();
             client.outbox.fail(frame);
             watch_closing(client.writer);
+        }
+        if self.control.leave(id) {
+            self.tell_control(None);
         }
     }
 
@@ -259,13 +275,13 @@ impl Clients {
 
     /// Closes a connection once its queued messages are written.
     pub(super) fn close(&mut self, id: ClientId) {
-        if self.control == Some(id) {
-            self.control = None;
-        }
         if let Some(client) = self.clients.remove(&id) {
             client.reader.abort();
             client.outbox.close();
             watch_closing(client.writer);
+        }
+        if self.control.leave(id) {
+            self.tell_control(None);
         }
     }
 
@@ -382,16 +398,9 @@ impl SessionState {
                 request_id,
                 "this connection is already attached",
             )),
-            (Stage::Attached, Body::Input(input)) => {
-                self.queue_input(&input.data);
-                Ok(())
-            }
-            (Stage::Attached, Body::Resize(resize)) => {
-                checked_size(request_id, resize.cols, resize.rows).and_then(|size| {
-                    self.resize(size)
-                        .map_err(|error| internal(request_id, &error))
-                })
-            }
+            (Stage::Attached, Body::Input(input)) => self.input(id, request_id, &input),
+            (Stage::Attached, Body::Resize(resize)) => self.resize_request(id, request_id, &resize),
+            (Stage::Attached, Body::TakeControl(take)) => self.take_control(id, request_id, &take),
             (Stage::Attached, Body::Detach(_)) => {
                 self.clients.send(
                     id,
@@ -405,7 +414,11 @@ impl SessionState {
             }
             (
                 _,
-                Body::Input(_) | Body::Resize(_) | Body::Detach(_) | Body::PresentationFacts(_),
+                Body::Input(_)
+                | Body::Resize(_)
+                | Body::Detach(_)
+                | Body::PresentationFacts(_)
+                | Body::TakeControl(_),
             ) => Err(unexpected(request_id, "attach first")),
             (_, Body::GetDigest(_)) => self
                 .terminal
@@ -456,7 +469,8 @@ impl SessionState {
                 | Body::SnapshotEnd(_)
                 | Body::Digest(_)
                 | Body::SessionInfo(_)
-                | Body::SessionChanged(_),
+                | Body::SessionChanged(_)
+                | Body::ControlChanged(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
         };
         if let Err(error) = result {
@@ -480,12 +494,8 @@ impl SessionState {
                 ),
             ));
         }
-        let size = if attach.cols != 0 || attach.rows != 0 {
-            Some(checked_size(request_id, attach.cols, attach.rows)?)
-        } else {
-            None
-        };
-        if let Some(size) = size {
+        let name = client_name(&attach.client_name, request_id)?;
+        if let Some(size) = requested_size(request_id, attach.cols, attach.rows)? {
             self.resize(size)
                 .map_err(|error| internal(request_id, &error))?;
         }
@@ -497,6 +507,8 @@ impl SessionState {
         let catch_up = self
             .catch_up(id, Some((attach.generation, attach.sequence)))
             .map_err(|error| internal(request_id, &error))?;
+        // The latest attach takes Control.
+        let control_token = self.clients.control.attach(id, name);
         let attached = Attached {
             session_id: self.session.as_str().to_owned(),
             cols: self.size.cols.into(),
@@ -505,13 +517,21 @@ impl SessionState {
             sequence: catch_up.sequence,
             sync: catch_up.method as i32,
             name: self.record.name.clone().unwrap_or_default(),
+            control_token,
         };
-        let reply = encode(&Envelope::request(request_id, Body::Attached(attached)))
-            .ok_or_else(|| ProtocolError::new(ErrorCode::Internal, request_id, "encoding"))?;
+        let Some(reply) = encode(&Envelope::request(request_id, Body::Attached(attached))) else {
+            self.clients.control.leave(id);
+            self.clients.tell_control(None);
+            return Err(ProtocolError::new(
+                ErrorCode::Internal,
+                request_id,
+                "encoding",
+            ));
+        };
         self.clients.set_stage(id, Stage::Attached);
-        self.clients.control = Some(id);
         self.clients
             .sync(id, std::iter::once(reply).chain(catch_up.frames).collect());
+        self.clients.tell_control(Some(id));
         Ok(())
     }
 
@@ -522,9 +542,9 @@ impl SessionState {
         request_id: u64,
         facts: &PresentationFacts,
     ) -> Result<(), ProtocolError> {
-        if self.clients.control != Some(id) {
+        if self.clients.control.holder() != Some(id) {
             return Err(ProtocolError::new(
-                ErrorCode::PermissionDenied,
+                ErrorCode::NotInControl,
                 request_id,
                 "only the attacher in Control sets presentation facts",
             ));
@@ -563,7 +583,7 @@ impl SessionState {
     }
 }
 
-fn checked_size(request_id: u64, cols: u32, rows: u32) -> Result<Size, ProtocolError> {
+pub(super) fn checked_size(request_id: u64, cols: u32, rows: u32) -> Result<Size, ProtocolError> {
     if !(1..=MAX_CELLS).contains(&cols) || !(1..=MAX_CELLS).contains(&rows) {
         return Err(ProtocolError::new(
             ErrorCode::InvalidArgument,
@@ -577,7 +597,20 @@ fn checked_size(request_id: u64, cols: u32, rows: u32) -> Result<Size, ProtocolE
     })
 }
 
-fn internal(request_id: u64, error: &dyn std::fmt::Display) -> ProtocolError {
+/// The size an attach or a take-back request asks for: 0 × 0 keeps the
+/// Session's.
+pub(super) fn requested_size(
+    request_id: u64,
+    cols: u32,
+    rows: u32,
+) -> Result<Option<Size>, ProtocolError> {
+    if cols == 0 && rows == 0 {
+        return Ok(None);
+    }
+    checked_size(request_id, cols, rows).map(Some)
+}
+
+pub(super) fn internal(request_id: u64, error: &dyn std::fmt::Display) -> ProtocolError {
     ProtocolError::new(ErrorCode::Internal, request_id, error.to_string())
 }
 

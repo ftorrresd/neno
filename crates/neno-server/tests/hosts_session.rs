@@ -3,7 +3,7 @@
 //! the same shell still running from a third login. Then name it, list it,
 //! and terminate it while it is attached and running a background job. And
 //! a program started in a detached Session gets answers to its terminal
-//! queries.
+//! queries. And Control moves between two logins attached at once.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
 //! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
@@ -399,4 +399,81 @@ fn answers_queries_while_detached_on_debian_11() {
 #[test]
 fn answers_queries_while_detached_on_centos_7() {
     check_queries_answered_while_detached(Distro::CentOS7);
+}
+
+/// Ctrl+]: takes Control back in a read-only debug attach.
+const TAKE_CONTROL_KEY: u8 = 0x1d;
+
+fn check_control_handover(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let ssh = Ssh::connect(distro);
+    let session = ssh.run(&format!("{SERVER} session create"));
+    let session = session.trim();
+    let mut first = ssh.attach(session);
+    first.shell_pid();
+
+    // A second login attaches: it takes Control, the first is read-only.
+    let mut second = ssh.attach(session);
+    first.wait_for("the first login to become read-only", |text| {
+        text.contains("is read-only here")
+    });
+    first.type_bytes(b"echo typed-read-only\r");
+    first.wait_for("the read-only keys to be refused", |text| {
+        text.contains("[refused:")
+    });
+    second.type_bytes(b"echo typed-in-control\r");
+    first.wait_for_line("the output of the login in Control", |line| {
+        line == "typed-in-control"
+    });
+
+    // The first login takes Control back.
+    first.type_bytes(&[TAKE_CONTROL_KEY]);
+    first.wait_for("Control to come back", |text| text.contains("is here now"));
+    second.wait_for("the second login to become read-only", |text| {
+        text.contains("is read-only here")
+    });
+    first.type_bytes(b"echo typed-after-taking-back\r");
+    second.wait_for_line("the output after taking Control back", |line| {
+        line == "typed-after-taking-back"
+    });
+    assert!(
+        !second.output.text().contains("typed-read-only"),
+        "{}",
+        second.output.text()
+    );
+    second.detach();
+    first.detach();
+}
+
+#[test]
+fn hands_control_over_between_two_logins_on_almalinux_8() {
+    check_control_handover(Distro::AlmaLinux8);
+}
+
+#[test]
+fn hands_control_over_between_two_logins_on_almalinux_9() {
+    check_control_handover(Distro::AlmaLinux9);
+}
+
+#[test]
+fn hands_control_over_between_two_logins_on_ubuntu_20_04() {
+    check_control_handover(Distro::Ubuntu2004);
+}
+
+#[test]
+fn hands_control_over_between_two_logins_on_ubuntu_24_04() {
+    check_control_handover(Distro::Ubuntu2404);
+}
+
+#[test]
+fn hands_control_over_between_two_logins_on_debian_11() {
+    check_control_handover(Distro::Debian11);
+}
+
+#[test]
+fn hands_control_over_between_two_logins_on_centos_7() {
+    check_control_handover(Distro::CentOS7);
 }

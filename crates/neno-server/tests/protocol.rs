@@ -157,6 +157,7 @@ fn messages_out_of_order_are_refused() {
             7,
             Body::Input(Input {
                 data: b"echo nope\n".to_vec(),
+                ..Input::default()
             }),
         )
     };

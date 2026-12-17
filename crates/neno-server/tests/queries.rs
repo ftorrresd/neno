@@ -13,15 +13,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Sandbox, wait_for};
+use neno_proto::control::Control;
 use neno_proto::{
     Appearance, Attach, Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Detach,
-    Envelope, ErrorCode, Hello, Input, PROTOCOL_REVISION, PresentationFacts, read_frame,
-    write_frame,
+    Envelope, ErrorCode, Hello, PROTOCOL_REVISION, PresentationFacts, read_frame, write_frame,
 };
 
 const PROBE: &str = include_str!("programs/query-probe.sh");
@@ -89,6 +90,12 @@ fn light_facts() -> PresentationFacts {
     }
 }
 
+/// A client ID no other Client in this test process uses.
+fn new_client_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A Client speaking the protocol over the worker's socket. It reads
 /// everything the worker sends in the background and never answers a
 /// query.
@@ -96,6 +103,7 @@ struct Client {
     stream: UnixStream,
     received: Arc<Mutex<Vec<Envelope>>>,
     next_request: u64,
+    control: Control,
 }
 
 impl Client {
@@ -109,9 +117,12 @@ impl Client {
             rows,
             ..Attach::default()
         }));
-        client.wait_for("the attach reply", |envelope| {
+        let reply = client.wait_for("the attach reply", |envelope| {
             envelope.request_id == id && matches!(envelope.body, Some(Body::Attached(_)))
         });
+        if let Some(Body::Attached(attached)) = reply.body {
+            client.control.attached(&attached);
+        }
         client
     }
 
@@ -129,6 +140,7 @@ impl Client {
             stream,
             received,
             next_request: 1,
+            control: Control::new(new_client_id()),
         }
     }
 
@@ -154,9 +166,7 @@ impl Client {
     }
 
     fn type_text(&mut self, text: &str) {
-        let input = Envelope::event(Body::Input(Input {
-            data: text.as_bytes().to_vec(),
-        }));
+        let input = Envelope::event(Body::Input(self.control.input(text.as_bytes().to_vec())));
         write_frame(&mut self.stream, &input).unwrap();
     }
 
@@ -342,7 +352,7 @@ fn the_latest_attacher_takes_control_of_the_facts() {
     second.send_facts(dark);
     // The first attacher no longer holds Control.
     let refused = first.send_facts(light_facts());
-    first.expect_error(refused, ErrorCode::PermissionDenied);
+    first.expect_error(refused, ErrorCode::NotInControl);
     second.type_text(&probe_command("replies", None));
     let replies = wait_for_replies(&sandbox, "replies");
 
