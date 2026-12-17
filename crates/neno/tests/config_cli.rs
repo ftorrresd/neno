@@ -1,42 +1,11 @@
 //! `neno config path|check|schema` (Seam 3): the real binary, run with no
 //! display and its own home and XDG directories.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+mod common;
 
-/// A private home directory; XDG variables are set only where a test says.
-struct Sandbox {
-    _dir: tempfile::TempDir,
-    home: PathBuf,
-}
+use std::path::Path;
 
-impl Sandbox {
-    fn new() -> Sandbox {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        Sandbox { _dir: dir, home }
-    }
-
-    /// `neno ARGS` with this home, no XDG variables and no display.
-    fn neno(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_neno"));
-        command
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.home)
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default());
-        command
-    }
-}
-
-fn run(command: &mut Command) -> Output {
-    command.output().expect("neno runs")
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).unwrap()
-}
+use common::{Sandbox, run, stdout};
 
 #[test]
 fn config_path_is_in_the_xdg_config_home() {
@@ -65,16 +34,6 @@ fn config_path_defaults_to_dot_config_in_the_home_directory() {
         Path::new(stdout(&output).trim_end()),
         sandbox.home.join(".config/neno/config.toml")
     );
-}
-
-impl Sandbox {
-    /// Writes the config file at its default place and returns its path.
-    fn write_config(&self, text: &str) -> PathBuf {
-        let path = self.home.join(".config/neno/config.toml");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
-        path
-    }
 }
 
 #[test]

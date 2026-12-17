@@ -30,6 +30,10 @@
 //!    pass alike.
 //! 4. Add valid and invalid samples to the schema-agreement test
 //!    (`tests/config_schema.rs`).
+//! 5. Teach it to coding agents: a section in the configuration skill
+//!    (`skills/neno-config/` at the repository root) with examples, which
+//!    CI runs through `neno config check`. The module docs of
+//!    `crates/neno/tests/skill_examples.rs` say how to mark them.
 
 mod diagnostic;
 mod edit;

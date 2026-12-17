@@ -1,7 +1,11 @@
 //! `neno`: the neno Client.
 //!
 //! `neno config path|check|schema` work without a display, so that users
-//! and coding agents can find and check the config file (ADR 0013).
+//! and coding agents can find and check the config file, and `neno skill
+//! install` installs the skill that teaches coding agents to edit it
+//! (ADR 0013).
+
+mod skill;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +28,11 @@ enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Install the skill that teaches coding agents to edit the config file.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -40,6 +49,19 @@ enum ConfigCommand {
     Schema,
 }
 
+#[derive(Subcommand)]
+enum SkillCommand {
+    /// Copy the neno-config skill into Claude Code's skills folder
+    /// (~/.claude/skills), so that coding agents on this computer can edit
+    /// neno's config file for you.
+    Install {
+        /// Install into this skills folder instead; the skill goes in
+        /// DIR/neno-config. Codex, for one, reads ~/.agents/skills.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Command::Config { command }) => match command {
@@ -51,6 +73,9 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         },
+        Some(Command::Skill {
+            command: SkillCommand::Install { dir },
+        }) => skill_install(dir),
         None => {
             eprintln!("neno: the window isn't built yet; see `neno --help`");
             ExitCode::FAILURE
@@ -73,6 +98,31 @@ fn default_config_path() -> Result<PathBuf, ExitCode> {
         eprintln!("neno: neither XDG_CONFIG_HOME nor HOME is set");
         ExitCode::FAILURE
     })
+}
+
+fn skill_install(dir: Option<PathBuf>) -> ExitCode {
+    let Some(skills_dir) = dir.or_else(skill::claude_code_skills_dir) else {
+        eprintln!("neno: HOME isn't set, so name a skills folder with --dir");
+        return ExitCode::FAILURE;
+    };
+    match skill::install(&skills_dir) {
+        Ok(skill_dir) => {
+            println!(
+                "installed the {} skill in {}",
+                skill::NAME,
+                skill_dir.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!(
+                "neno: cannot install the {} skill in {}: {error}",
+                skill::NAME,
+                skills_dir.display()
+            );
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `neno config check [FILE]`: problems as `FILE:LINE:COLUMN: error: …`.
