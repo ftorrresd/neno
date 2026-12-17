@@ -111,16 +111,16 @@ impl Script {
 
     /// Sends `bytes` in chunks while watching the script's output, so that a
     /// script that stops reading can't stall the upload. Calls `progress`
-    /// with the bytes sent so far after each chunk. Returns `Ok(true)` when
-    /// everything was sent, `Ok(false)` when the script printed a line or
-    /// ended first. Fails when no chunk goes out within `timeout`.
+    /// with the bytes sent so far after each chunk. Stops early, without an
+    /// error, when the script prints a line or ends first (its lines say
+    /// why). Fails when no chunk goes out within `timeout`.
     pub(crate) async fn upload(
         &mut self,
         bytes: &[u8],
         chunk: usize,
         timeout: Duration,
         mut progress: impl FnMut(u64),
-    ) -> Result<bool, InstallError> {
+    ) -> Result<(), InstallError> {
         let mut sent = 0;
         for piece in bytes.chunks(chunk.max(1)) {
             let send = self.tx.data(piece);
@@ -136,7 +136,7 @@ impl Script {
                     message = self.rx.wait() => {
                         self.output.receive(message);
                         if self.output.closed || self.output.stdout.contains(&b'\n') {
-                            return Ok(false);
+                            return Ok(());
                         }
                     }
                     () = &mut stalled => {
@@ -147,7 +147,12 @@ impl Script {
             sent += piece.len() as u64;
             progress(sent);
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// The script's exit status, once it has ended.
+    pub(crate) fn exit_status(&self) -> Option<u32> {
+        self.output.exit_status
     }
 
     /// The stderr the script wrote so far, for error messages.

@@ -41,6 +41,9 @@ const INSTALL: &str = include_str!("install.sh");
 /// Bytes sent per chunk of the upload.
 const CHUNK: usize = 256 * 1024;
 
+/// Called with each [`InstallEvent`].
+pub type InstallEventHandler = Arc<dyn Fn(&InstallEvent) + Send + Sync>;
+
 /// How to install.
 #[derive(Clone)]
 pub struct InstallOptions {
@@ -51,7 +54,7 @@ pub struct InstallOptions {
     /// wait aside). Default: 1 minute.
     pub step_timeout: Duration,
     /// Called as the install makes progress.
-    pub on_event: Option<Arc<dyn Fn(&InstallEvent) + Send + Sync>>,
+    pub on_event: Option<InstallEventHandler>,
 }
 
 impl Default for InstallOptions {
@@ -241,15 +244,9 @@ pub async fn ensure_installed(
         run_installer(connection, release, mode, &probe.root, options, &mut stale).await?;
     if outcome == Installer::FoundBad {
         // Another Client installed a copy we don't trust; replace it.
-        outcome = run_installer(
-            connection,
-            release,
-            Mode::Replace,
-            &probe.root,
-            options,
-            &mut stale,
-        )
-        .await?;
+        mode = Mode::Replace;
+        outcome =
+            run_installer(connection, release, mode, &probe.root, options, &mut stale).await?;
     }
     let outcome = match outcome {
         Installer::Activated => {
@@ -306,7 +303,7 @@ pub async fn probe(
     if report.get("end").is_none() {
         return Err(InstallError::ScriptFailed {
             step: Step::Probe,
-            exit_status: None,
+            exit_status: script.exit_status(),
             output: script.stderr(),
         });
     }
@@ -483,7 +480,7 @@ async fn run_installer(
     }
     ended.ok_or_else(|| InstallError::ScriptFailed {
         step: Step::Install,
-        exit_status: None,
+        exit_status: script.exit_status(),
         output: script.stderr(),
     })
 }

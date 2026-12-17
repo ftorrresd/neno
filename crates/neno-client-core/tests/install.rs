@@ -891,3 +891,24 @@ fn a_lock_from_another_machine_is_explained_on_ubuntu_24_04() {
         assert_installed(&fixture, &installed);
     });
 }
+
+/// Needs no container: with `NENO_EMBED_SERVER` set at build time, the
+/// Client carries that binary, the digest `sha256sum` gives it, and the
+/// Client's own Release ID. Without it, there is no embedded Release.
+#[test]
+fn the_embedded_release_is_the_server_named_at_build_time() {
+    let embedded = ServerRelease::embedded();
+    let Some(path) = option_env!("NENO_EMBED_SERVER").filter(|path| !path.is_empty()) else {
+        assert!(embedded.is_none());
+        return;
+    };
+    let embedded = embedded.expect("an embedded Release");
+    assert_eq!(embedded.binary(), std::fs::read(path).unwrap());
+    assert_eq!(embedded.sha256(), local_sha256(Path::new(path)));
+    assert_eq!(
+        embedded.release_id(),
+        option_env!("NENO_RELEASE_ID")
+            .filter(|id| !id.is_empty())
+            .unwrap_or("0.1.0-dev")
+    );
+}
