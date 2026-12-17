@@ -29,7 +29,9 @@
 //! record kinds; anything an older reader would misread gets a new format
 //! number. A snapshot's libghostty-vt bytes are only readable by a build
 //! with the same `snapshot_format` ([`neno_vt::snapshot_format`]); other
-//! Releases ask the writing Release's own binary to export the screen.
+//! Releases ask the writing Release's own binary to export the screen
+//! ([`newest_writer`] names it). If that binary is gone, they read what they
+//! can themselves: [`load`], then [`load_after_snapshot`].
 
 pub mod journal;
 pub mod snapshot;
@@ -195,6 +197,9 @@ pub struct SavedScreen {
     pub release_id: String,
     /// How the last journal read ended.
     pub journal_end: JournalEnd,
+    /// Newer files that couldn't be read and were passed over, each with
+    /// why: what they held is missing from the screen.
+    pub passed_over: Vec<String>,
 }
 
 /// Why a saved screen can't be read.
@@ -235,9 +240,88 @@ const LOAD_ATTEMPTS: usize = 5;
 /// Reads the saved screen in a Session directory: the newest snapshot that
 /// reads, then the chain of journals after it. See the module docs.
 pub fn load(dir: &Path, options: &TerminalOptions) -> Result<SavedScreen, LoadError> {
+    retrying(|| load_once(dir, options, Start::Readable))
+}
+
+/// What the journals alone tell of the saved screen, for a Release that
+/// can't read the newest snapshot and has nothing else to read it with
+/// (another Release wrote it in a snapshot format this one doesn't know,
+/// and that Release's binary is gone): the journal that follows that
+/// snapshot, and the chain after it, applied to an empty terminal of the
+/// size the journal starts at. Whatever the snapshot held is lost, so the
+/// snapshot is listed in [`SavedScreen::passed_over`]. Fails if no journal
+/// follows the newest snapshot.
+pub fn load_after_snapshot(
+    dir: &Path,
+    options: &TerminalOptions,
+) -> Result<SavedScreen, LoadError> {
+    retrying(|| load_once(dir, options, Start::AfterNewestSnapshot))
+}
+
+/// The Release that wrote the newest saved file, as its header says: the
+/// one whose own reader understands everything saved. `None` if there is
+/// no saved file whose header reads. Headers in formats this Release
+/// doesn't read still name their Release.
+pub fn newest_writer(dir: &Path) -> io::Result<Option<String>> {
+    /// The one field read from a header of any format.
+    #[derive(serde::Deserialize)]
+    struct Writer {
+        release_id: String,
+    }
+    let files = SavedFiles::list(dir)?;
+    let mut newest: Vec<(Position, bool)> = files
+        .snapshots
+        .iter()
+        .map(|&position| (position, true))
+        .chain(files.journals.iter().map(|&position| (position, false)))
+        .collect();
+    // Newest first; a snapshot before a journal at the same point.
+    newest.sort_by(|a, b| b.cmp(a));
+    for (position, is_snapshot) in newest {
+        let (name, magic) = if is_snapshot {
+            (
+                snapshot_name(position.generation, position.sequence),
+                snapshot::SNAPSHOT_MAGIC,
+            )
+        } else {
+            (
+                journal_name(position.generation, position.sequence),
+                journal::JOURNAL_MAGIC,
+            )
+        };
+        let head = match read_head(&dir.join(name)) {
+            Ok(head) => head,
+            // Retired meanwhile by a running worker.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let writer = FileHeader::decode(magic, &head)
+            .ok()
+            .and_then(|(json, _)| serde_json::from_slice::<Writer>(json).ok());
+        if let Some(writer) = writer {
+            return Ok(Some(writer.release_id));
+        }
+    }
+    Ok(None)
+}
+
+/// The start of a file: as much as its header may take.
+fn read_head(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    fs::File::open(path)?
+        .take(16 + MAX_HEADER_LEN as u64)
+        .read_to_end(&mut head)?;
+    Ok(head)
+}
+
+/// Runs `load` again while a file it listed is deleted under it.
+fn retrying(
+    mut load: impl FnMut() -> Result<SavedScreen, LoadError>,
+) -> Result<SavedScreen, LoadError> {
     let mut attempt = 1;
     loop {
-        match load_once(dir, options) {
+        match load() {
             Err(LoadError::Io(error))
                 if error.kind() == io::ErrorKind::NotFound && attempt < LOAD_ATTEMPTS =>
             {
@@ -255,8 +339,26 @@ struct Base {
     release_id: String,
 }
 
-fn load_once(dir: &Path, options: &TerminalOptions) -> Result<SavedScreen, LoadError> {
+/// Where [`load_once`] starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// From the newest snapshot that reads, or journal that starts a
+    /// generation.
+    Readable,
+    /// From an empty terminal, with the journal that follows the newest
+    /// snapshot.
+    AfterNewestSnapshot,
+}
+
+fn load_once(
+    dir: &Path,
+    options: &TerminalOptions,
+    start: Start,
+) -> Result<SavedScreen, LoadError> {
     let files = SavedFiles::list(dir)?;
+    if start == Start::AfterNewestSnapshot {
+        return load_after_newest_snapshot(dir, &files, options);
+    }
     let mut reasons = Vec::new();
     let mut base = None;
     // Snapshots, and journals that start a generation, newest first; a
@@ -296,14 +398,57 @@ fn load_once(dir: &Path, options: &TerminalOptions) -> Result<SavedScreen, LoadE
             Err(reason) => reasons.push(format!("{name}: {reason}")),
         }
     }
-    let Some(Base {
+    let Some(base) = base else {
+        return Err(LoadError::NothingSaved(reasons));
+    };
+    apply_journals(dir, &files, base, reasons)
+}
+
+/// [`Start::AfterNewestSnapshot`].
+fn load_after_newest_snapshot(
+    dir: &Path,
+    files: &SavedFiles,
+    options: &TerminalOptions,
+) -> Result<SavedScreen, LoadError> {
+    let nothing = |reason: &str| Err(LoadError::NothingSaved(vec![reason.to_owned()]));
+    let Some(&position) = files.snapshots.last() else {
+        return nothing("there is no snapshot");
+    };
+    if !files.journals.contains(&position) {
+        return nothing("no journal follows the newest snapshot");
+    }
+    let name = journal_name(position.generation, position.sequence);
+    let (terminal, release_id) = start_of_journal(&fs::read(dir.join(&name))?, options)
+        .map_err(|reason| LoadError::NothingSaved(vec![format!("{name}: {reason}")]))?;
+    let snapshot = snapshot_name(position.generation, position.sequence);
+    let base = Base {
+        terminal,
+        position,
+        release_id,
+    };
+    apply_journals(
+        dir,
+        files,
+        base,
+        vec![format!(
+            "{snapshot}: not read; only the journal after it is"
+        )],
+    )
+}
+
+/// Applies the chain of journals that starts at `base`'s position.
+/// `passed_over` lists the newer files that weren't read.
+fn apply_journals(
+    dir: &Path,
+    files: &SavedFiles,
+    base: Base,
+    passed_over: Vec<String>,
+) -> Result<SavedScreen, LoadError> {
+    let Base {
         mut terminal,
         position: mut at,
         mut release_id,
-    }) = base
-    else {
-        return Err(LoadError::NothingSaved(reasons));
-    };
+    } = base;
     let mut journal_end = JournalEnd::Complete;
     while files.journals.contains(&at) {
         let name = journal_name(at.generation, at.sequence);
@@ -340,6 +485,7 @@ fn load_once(dir: &Path, options: &TerminalOptions) -> Result<SavedScreen, LoadE
         sequence: at.sequence,
         release_id,
         journal_end,
+        passed_over,
     })
 }
 

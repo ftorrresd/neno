@@ -68,8 +68,17 @@ pub fn library_version() -> &'static str {
 /// Two builds can exchange snapshots only if their formats are equal.
 /// libghostty-vt may still change snapshot version 1 between releases, so the
 /// library version is part of the name.
+///
+/// A build made with `NENO_TEST_SNAPSHOT_FORMAT` set claims that format
+/// instead. Only tests do that: a Release built from this tree then stands in
+/// for one built on another libghostty-vt, so that it and this tree's other
+/// builds sync through plain terminal output and can't read each other's
+/// saved snapshots (ADR 0009).
 pub fn snapshot_format() -> &'static str {
     static FORMAT: OnceLock<String> = OnceLock::new();
+    if let Some(format) = option_env!("NENO_TEST_SNAPSHOT_FORMAT").filter(|f| !f.is_empty()) {
+        return format;
+    }
     FORMAT.get_or_init(|| {
         let envelope_version = Terminal::new(1, 1)
             .and_then(|terminal| terminal.snapshot())

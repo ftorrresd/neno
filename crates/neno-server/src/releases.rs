@@ -99,6 +99,38 @@ impl Install {
     }
 }
 
+/// The binary of `release` in the install directory this Release runs
+/// from, or, when it doesn't run from an install (a development build),
+/// in the one the environment names (`$XDG_DATA_HOME/neno`, as Clients
+/// install there). `None` unless it is there and executable: a newer
+/// Release runs it to export a Session that `release` saved (ADR 0009).
+pub fn installed_binary(release: &str) -> Option<PathBuf> {
+    if !is_release_id(release) {
+        return None;
+    }
+    let root = match Install::current() {
+        Ok(install) => install.root,
+        Err(_) => install_root_from_env()?,
+    };
+    let binary = root.join("releases").join(release).join(BINARY);
+    rustix::fs::access(&binary, rustix::fs::Access::EXEC_OK)
+        .is_ok()
+        .then_some(binary)
+}
+
+/// `${XDG_DATA_HOME:-$HOME/.local/share}/neno`, where Clients install
+/// Releases (an XDG_DATA_HOME that isn't absolute doesn't count).
+fn install_root_from_env() -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let data_home =
+        absolute("XDG_DATA_HOME").or_else(|| Some(absolute("HOME")?.join(".local/share")))?;
+    Some(data_home.join("neno"))
+}
+
 /// Deletes every installed Release older than this one that no Session
 /// uses and no program runs from (see the module docs), and returns their
 /// IDs, oldest first.
