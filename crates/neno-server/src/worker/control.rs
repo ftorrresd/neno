@@ -1,7 +1,8 @@
 //! Control: the right to type into the Session and set its size.
 //!
 //! While anything is attached, exactly one attached connection holds it.
-//! Every attach takes it; a read-only attacher takes it back with
+//! Every attach takes it, except one resuming after a dropped link while
+//! another Client holds it; a read-only attacher takes it back with
 //! `TakeControl`; when the holder leaves, it passes to the attacher that
 //! held it most recently before. Each grant gets a fresh random token, which
 //! the holder's input and resizes must carry, so nothing sent under an
@@ -41,6 +42,8 @@ pub(super) struct Control {
 struct Attacher {
     /// The name of its computer, as it gave it.
     name: String,
+    /// Its Client's ID, if it gave one (0 if not).
+    client_id: u64,
     /// When it last took Control, as a grant count.
     granted: u64,
 }
@@ -61,11 +64,36 @@ impl Control {
         self.holder
     }
 
-    /// A connection attached, naming its computer `name`: it takes Control.
-    /// Returns its token.
-    pub(super) fn attach(&mut self, id: ClientId, name: String) -> u64 {
-        self.attachers.insert(id, Attacher { name, granted: 0 });
-        self.grant(id)
+    /// Whether an attach by the Client `client_id` takes Control. Every
+    /// attach does, except one resuming after a dropped link while another
+    /// Client holds Control: a connection of the same Client (its dead
+    /// one) doesn't count.
+    pub(super) fn attach_takes_control(&self, client_id: u64, resume: bool) -> bool {
+        let Some(holder) = self.holder.and_then(|holder| self.attachers.get(&holder)) else {
+            return true;
+        };
+        !resume || (client_id != 0 && holder.client_id == client_id)
+    }
+
+    /// A connection attached, naming its computer `name`; it takes Control
+    /// if `takes_control` (see [`Control::attach_takes_control`]). Returns
+    /// its token, or 0 if it is read-only.
+    pub(super) fn attach(
+        &mut self,
+        id: ClientId,
+        name: String,
+        client_id: u64,
+        takes_control: bool,
+    ) -> u64 {
+        self.attachers.insert(
+            id,
+            Attacher {
+                name,
+                client_id,
+                granted: 0,
+            },
+        );
+        if takes_control { self.grant(id) } else { 0 }
     }
 
     /// Gives Control to an attached connection and returns its token. The

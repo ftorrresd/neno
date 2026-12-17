@@ -29,6 +29,7 @@ mod passwords;
 mod prompter;
 
 pub use auth::{AgentSocket, AuthAttempt, AuthMethod, AuthOutcome, PASSWORD_ATTEMPTS};
+pub(crate) use client::connect_reporting;
 pub use client::{ExecOutput, SshConnection, SshError, SshTarget, connect};
 pub use config::{
     ConfigWarning, Destination, LocalAccount, ResolvedHost, SshConfig, SshConfigError,

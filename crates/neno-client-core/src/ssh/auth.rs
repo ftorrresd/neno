@@ -246,7 +246,7 @@ pub(super) struct Login<'a> {
     pub(super) handle: &'a mut Handle<ClientHandler>,
     pub(super) target: &'a SshTarget,
     pub(super) prompter: &'a dyn Prompter,
-    pub(super) timed_out: &'a dyn Fn() -> SshError,
+    pub(super) timed_out: &'a (dyn Fn() -> SshError + Sync),
     /// The Host's identification string, for working around old servers.
     pub(super) server_id: &'a str,
     /// What has been offered so far: like `ssh`, neno never offers a key
@@ -813,7 +813,7 @@ fn takes_rsa_sha2_certificates(server_id: &str) -> bool {
 /// Runs one network step within the target's connect timeout.
 async fn within<T>(
     target: &SshTarget,
-    timed_out: &dyn Fn() -> SshError,
+    timed_out: &(dyn Fn() -> SshError + Sync),
     step: impl Future<Output = T>,
 ) -> Result<T, SshError> {
     tokio::time::timeout(target.connect_timeout, step)

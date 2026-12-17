@@ -29,6 +29,7 @@ impl Terminal {
         cell_width_px: u32,
         cell_height_px: u32,
     ) -> Result<(), Error> {
+        crate::check_size(cols, rows)?;
         // SAFETY: the handle is live.
         check(unsafe {
             crate::ffi::ghostty_terminal_resize(

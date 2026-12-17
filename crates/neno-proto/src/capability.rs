@@ -18,6 +18,10 @@ pub const RECOVER: &str = "recover";
 /// is used up.
 pub const STORAGE: &str = "storage";
 
+/// `Ping` is answered with `Pong` on a channel that isn't a terminal
+/// channel: the Client's heartbeat.
+pub const PING: &str = "ping";
+
 /// `RemoveUnusedReleases`, and attaching refused with `OtherRelease` for a
 /// running Session of another Release (ADR 0009).
 pub const RELEASES: &str = "releases";
@@ -29,7 +33,7 @@ pub const RELEASES: &str = "releases";
 pub const TRANSFER: &str = "transfer";
 
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, RELEASES, TRANSFER];
+pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, PING, RELEASES, TRANSFER];
 
 /// Everything a transfer channel of this Release offers.
 pub const TRANSFER_CHANNEL: &[&str] = &[TRANSFER];

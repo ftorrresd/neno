@@ -37,8 +37,20 @@ static VTABLE: Static<GhosttyAllocatorVtable> = Static(GhosttyAllocatorVtable {
     reserved: [ptr::null_mut(); 4],
 });
 
+/// The largest block handed to libghostty-vt; larger requests fail as out
+/// of memory. libghostty-vt reads sizes out of a snapshot record and
+/// allocates them before it checks the record's checksum, so a damaged
+/// snapshot asked for gigabytes (found by fuzzing). What it needs itself
+/// stays in single megabytes even for a 4096-column terminal; its pages
+/// come from the system directly, not from here.
+pub(crate) const MAX_BLOCK: usize = 256 << 20;
+
 /// `alignment` is log2 of the alignment, as in Zig's allocator interface.
+/// `None` for blocks larger than [`MAX_BLOCK`].
 fn layout(len: usize, alignment: u8) -> Option<Layout> {
+    if len > MAX_BLOCK {
+        return None;
+    }
     let align = 1usize.checked_shl(u32::from(alignment))?;
     Layout::from_size_align(len, align).ok()
 }

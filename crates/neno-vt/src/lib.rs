@@ -99,6 +99,20 @@ fn snapshot_envelope_version(snapshot: &[u8]) -> Option<u16> {
     }
 }
 
+/// The largest width or height, in cells, of a [`Terminal`]: the largest a
+/// Session takes. libghostty-vt fails to resize a terminal to a size memory
+/// can't hold and then leaves it unusable (the next write crashes), so
+/// larger sizes are refused before they reach it.
+pub const MAX_CELLS: u16 = 4096;
+
+/// Refuses sizes over [`MAX_CELLS`] with [`Error::InvalidValue`].
+fn check_size(cols: u16, rows: u16) -> Result<(), Error> {
+    if cols > MAX_CELLS || rows > MAX_CELLS {
+        return Err(Error::InvalidValue);
+    }
+    Ok(())
+}
+
 /// An error code returned by libghostty-vt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -216,12 +230,14 @@ impl Terminal {
         Terminal::with_options(cols, rows, &TerminalOptions::default())
     }
 
-    /// Creates a terminal of `cols` × `rows` cells (both at least 1).
+    /// Creates a terminal of `cols` × `rows` cells (both at least 1, at
+    /// most [`MAX_CELLS`]).
     pub fn with_options(
         cols: u16,
         rows: u16,
         options: &TerminalOptions,
     ) -> Result<Terminal, Error> {
+        check_size(cols, rows)?;
         let mut raw: ffi::GhosttyTerminal = std::ptr::null_mut();
         // SAFETY: the allocator is static, so it outlives the terminal, and
         // `raw` is a valid place for the handle.
@@ -281,9 +297,9 @@ impl Terminal {
         unsafe { ffi::ghostty_terminal_vt_write(self.raw.as_ptr(), bytes.as_ptr(), bytes.len()) }
     }
 
-    /// Changes the size to `cols` × `rows` cells (both at least 1). The
-    /// primary screen reflows. With side effects on, a program that asked
-    /// for in-band size reports (mode 2048) gets one.
+    /// Changes the size to `cols` × `rows` cells (both at least 1, at most
+    /// [`MAX_CELLS`]). The primary screen reflows. With side effects on, a
+    /// program that asked for in-band size reports (mode 2048) gets one.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
         let cell = self.cell_size().unwrap_or(CellSize {
             width: 0,
