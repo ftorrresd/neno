@@ -1588,6 +1588,7 @@ dependencies = [
  "mimalloc",
  "neno-proto",
  "neno-test-hosts",
+ "neno-theme",
  "neno-vt",
  "nix 0.32.0",
  "rustix",

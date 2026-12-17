@@ -4,13 +4,18 @@
 //! A connection starts by exchanging `Hello`, then `Attach`es. Only attached
 //! connections get `Output`. Each has a bounded outgoing queue; one that
 //! falls behind is disconnected, so the PTY never waits for it.
+//!
+//! The latest connection to attach holds Control: only its presentation
+//! facts are taken, and only it gets clipboard writes. When it leaves,
+//! nobody holds Control until the next attach.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use neno_proto::{
-    Attach, Attached, Body, Detached, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, ProtocolError,
-    SessionChanged, SessionInfo, decode_payload, encode_frame, frame_len,
+    Attach, Attached, Body, Detached, Envelope, ErrorCode, Hello, PROTOCOL_REVISION,
+    PresentationFacts, ProtocolError, SessionChanged, SessionInfo, decode_payload, encode_frame,
+    frame_len,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -18,6 +23,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::presentation::Presentation;
 use super::{SessionState, Size, log};
 use crate::record::session_name;
 use crate::release::ReleaseIdentity;
@@ -63,6 +69,8 @@ struct Client {
 pub(super) struct Clients {
     next_id: ClientId,
     clients: HashMap<ClientId, Client>,
+    /// The attached connection in Control, if any.
+    control: Option<ClientId>,
 }
 
 impl Clients {
@@ -113,6 +121,13 @@ impl Clients {
         }
     }
 
+    /// Sends to the attached connection in Control, if there is one.
+    pub(super) fn send_to_control(&mut self, envelope: Envelope) {
+        if let Some(id) = self.control {
+            self.send(id, envelope);
+        }
+    }
+
     /// Queues a message for one connection; disconnects it if its queue is
     /// full.
     pub(super) fn send(&mut self, id: ClientId, envelope: Envelope) {
@@ -147,6 +162,9 @@ impl Clients {
 
     /// Closes a connection once its queued messages are written.
     fn close(&mut self, id: ClientId) {
+        if self.control == Some(id) {
+            self.control = None;
+        }
         if let Some(client) = self.clients.remove(&id) {
             client.reader.abort();
         }
@@ -269,9 +287,13 @@ impl SessionState {
                 self.clients.close(id);
                 Ok(())
             }
-            (_, Body::Input(_) | Body::Resize(_) | Body::Detach(_)) => {
-                Err(unexpected(request_id, "attach first"))
+            (Stage::Attached, Body::PresentationFacts(facts)) => {
+                self.present(id, request_id, &facts)
             }
+            (
+                _,
+                Body::Input(_) | Body::Resize(_) | Body::Detach(_) | Body::PresentationFacts(_),
+            ) => Err(unexpected(request_id, "attach first")),
             (_, Body::DescribeSession(_)) => {
                 let info = self.describe();
                 self.clients
@@ -301,6 +323,7 @@ impl SessionState {
                 | Body::Attached(_)
                 | Body::Detached(_)
                 | Body::SessionEnded(_)
+                | Body::ClipboardWrite(_)
                 | Body::SessionInfo(_)
                 | Body::SessionChanged(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
@@ -332,6 +355,7 @@ impl SessionState {
                 .map_err(|error| internal(request_id, &error))?;
         }
         self.clients.set_stage(id, Stage::Attached);
+        self.clients.control = Some(id);
         self.clients.send(
             id,
             Envelope::request(
@@ -345,6 +369,27 @@ impl SessionState {
             ),
         );
         Ok(())
+    }
+
+    /// Presentation facts: taken only from the attacher in Control.
+    fn present(
+        &mut self,
+        id: ClientId,
+        request_id: u64,
+        facts: &PresentationFacts,
+    ) -> Result<(), ProtocolError> {
+        if self.clients.control != Some(id) {
+            return Err(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                request_id,
+                "only the attacher in Control sets presentation facts",
+            ));
+        }
+        let presentation = Presentation::from_facts(facts).map_err(|message| {
+            ProtocolError::new(ErrorCode::InvalidArgument, request_id, message)
+        })?;
+        self.set_presentation(presentation)
+            .map_err(|error| internal(request_id, &error))
     }
 }
 

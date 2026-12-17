@@ -3,6 +3,7 @@
 use std::io;
 use std::os::fd::OwnedFd;
 
+use neno_vt::CellSize;
 use rustix::fs::{Mode, OFlags};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{InputModes, OptionalActions, Winsize, tcgetattr, tcsetattr, tcsetwinsize};
@@ -15,9 +16,9 @@ pub struct Pty {
     pub slave: OwnedFd,
 }
 
-/// Opens a PTY of `cols` × `rows` cells, set up the way sshd and terminal
-/// emulators set theirs up.
-pub fn open(cols: u16, rows: u16) -> io::Result<Pty> {
+/// Opens a PTY of `cols` × `rows` cells of `cell` pixels, set up the way
+/// sshd and terminal emulators set theirs up.
+pub fn open(cols: u16, rows: u16, cell: CellSize) -> io::Result<Pty> {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
     grantpt(&master)?;
     unlockpt(&master)?;
@@ -33,21 +34,23 @@ pub fn open(cols: u16, rows: u16) -> io::Result<Pty> {
     let mut termios = tcgetattr(&slave)?;
     termios.input_modes |= InputModes::IUTF8;
     tcsetattr(&slave, OptionalActions::Now, &termios)?;
-    resize(&master, cols, rows)?;
+    resize(&master, cols, rows, cell)?;
     rustix::io::ioctl_fionbio(&master, true)?;
     Ok(Pty { master, slave })
 }
 
-/// Sets the PTY's size. The kernel signals the foreground programs with
-/// SIGWINCH if it changed.
-pub fn resize(master: &OwnedFd, cols: u16, rows: u16) -> io::Result<()> {
+/// Sets the PTY's size, in cells and in pixels (for programs that read
+/// pixels from `TIOCGWINSZ`). The kernel signals the foreground programs
+/// with SIGWINCH if it changed.
+pub fn resize(master: &OwnedFd, cols: u16, rows: u16, cell: CellSize) -> io::Result<()> {
+    let pixels = |cells: u16, px: u32| u16::try_from(u32::from(cells) * px).unwrap_or(u16::MAX);
     tcsetwinsize(
         master,
         Winsize {
             ws_row: rows,
             ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
+            ws_xpixel: pixels(cols, cell.width),
+            ws_ypixel: pixels(rows, cell.height),
         },
     )?;
     Ok(())

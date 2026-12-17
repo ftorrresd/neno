@@ -17,6 +17,8 @@
 //!     Detached detached = 10;
 //!     Resize resize = 11;
 //!     SessionEnded session_ended = 12;
+//!     PresentationFacts presentation_facts = 13;
+//!     ClipboardWrite clipboard_write = 14;
 //!     DescribeSession describe_session = 30;
 //!     SessionInfo session_info = 31;
 //!     RenameSession rename_session = 32;
@@ -49,6 +51,20 @@
 //! message RenameSession { string name = 1; }
 //! message SessionChanged { string name = 1; }
 //! message Terminate {}
+//! // Colours are 0xRRGGBB.
+//! message PresentationFacts {
+//!   uint32 background = 1; uint32 foreground = 2; uint32 cursor = 3;
+//!   repeated uint32 palette = 4;  // exactly 256
+//!   uint32 cell_width = 5; uint32 cell_height = 6;  // pixels, at least 1
+//!   Appearance appearance = 7;
+//! }
+//! enum Appearance { APPEARANCE_UNSPECIFIED = 0; LIGHT = 1; DARK = 2; }
+//! message ClipboardWrite {
+//!   ClipboardLocation location = 1;
+//!   repeated ClipboardContent contents = 2;  // none: clear the clipboard
+//! }
+//! enum ClipboardLocation { STANDARD = 0; SELECTION = 1; PRIMARY = 2; }
+//! message ClipboardContent { string mime = 1; bytes data = 2; }
 //! ```
 //!
 //! Field numbers are never reused. New messages and fields only add numbers
@@ -69,7 +85,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 30, 31, 32, 33, 34"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 30, 31, 32, 33, 34"
     )]
     pub body: Option<Body>,
 }
@@ -109,6 +125,14 @@ pub enum Body {
     /// Session is Ended. Also the reply to [`Terminate`].
     #[prost(message, tag = "12")]
     SessionEnded(SessionEnded),
+    /// Attacher in Control to worker: what programs in the Session should
+    /// hear when they ask about colours, light or dark, or cell size.
+    #[prost(message, tag = "13")]
+    PresentationFacts(PresentationFacts),
+    /// Worker to the attacher in Control: a program wrote to the clipboard.
+    #[prost(message, tag = "14")]
+    ClipboardWrite(ClipboardWrite),
+
     /// To the worker, after `Hello`: what is this Session like now?
     #[prost(message, tag = "30")]
     DescribeSession(DescribeSession),
@@ -267,6 +291,84 @@ pub struct SessionEnded {
     /// it, rather than because its shell exited by itself.
     #[prost(bool, tag = "30")]
     pub terminated: bool,
+}
+
+/// What the worker can't see for itself (ADR 0006): the Theme and font of
+/// the Client in Control. Sent right after attaching and whenever a value
+/// changes; the worker answers programs' queries from the last facts it got,
+/// also while nothing is attached. Colours are `0xRRGGBB`.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PresentationFacts {
+    /// The default background colour.
+    #[prost(uint32, tag = "1")]
+    pub background: u32,
+    /// The default text colour.
+    #[prost(uint32, tag = "2")]
+    pub foreground: u32,
+    /// The cursor colour.
+    #[prost(uint32, tag = "3")]
+    pub cursor: u32,
+    /// All 256 terminal colours, in index order. Exactly 256 entries.
+    #[prost(uint32, repeated, tag = "4")]
+    pub palette: Vec<u32>,
+    /// The width of a cell in pixels (at least 1).
+    #[prost(uint32, tag = "5")]
+    pub cell_width: u32,
+    /// The height of a cell in pixels (at least 1).
+    #[prost(uint32, tag = "6")]
+    pub cell_height: u32,
+    /// The Theme's light/dark value, an [`Appearance`].
+    #[prost(enumeration = "Appearance", tag = "7")]
+    pub appearance: i32,
+}
+
+/// Whether a Theme is light or dark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Appearance {
+    /// Not given: not valid in [`PresentationFacts`].
+    Unspecified = 0,
+    /// Dark text on a light background.
+    Light = 1,
+    /// Light text on a dark background.
+    Dark = 2,
+}
+
+/// A program in the Session wrote to a clipboard (OSC 52). Only the attacher
+/// in Control gets it, and it applies it unless clipboard writes are turned
+/// off for the Host. Programs can never read the clipboard.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ClipboardWrite {
+    /// Which clipboard, a [`ClipboardLocation`].
+    #[prost(enumeration = "ClipboardLocation", tag = "1")]
+    pub location: i32,
+    /// The value, in one or more representations of the same thing. Empty
+    /// means "clear this clipboard".
+    #[prost(message, repeated, tag = "2")]
+    pub contents: Vec<ClipboardContent>,
+}
+
+/// The clipboards a program can write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ClipboardLocation {
+    /// The ordinary clipboard.
+    Standard = 0,
+    /// The selection clipboard.
+    Selection = 1,
+    /// The primary selection.
+    Primary = 2,
+}
+
+/// One representation of a clipboard value.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ClipboardContent {
+    /// Its MIME type, such as `text/plain`.
+    #[prost(string, tag = "1")]
+    pub mime: String,
+    /// The bytes.
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: Vec<u8>,
 }
 
 /// Asks the worker to describe its Session. It may be sent by a connection
