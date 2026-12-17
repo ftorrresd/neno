@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use russh::keys::{self, Algorithm, Certificate, PrivateKey};
+use russh::keys::{self, Algorithm, Certificate, PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
 use super::prompter::{PassphraseRequest, Prompter};
@@ -207,4 +207,36 @@ pub(super) fn certificate_next_to(key: &Path) -> PathBuf {
     let mut name = key.as_os_str().to_owned();
     name.push("-cert.pub");
     PathBuf::from(name)
+}
+
+/// The public key of a key file, found without its passphrase, as `ssh`
+/// does: the file itself if it is a public key, `<file>.pub`, or the
+/// public half of an OpenSSH private key (readable even when encrypted) or
+/// of an unencrypted one. `None` when none of them gives one.
+pub(super) fn public_key_of(path: &Path) -> Option<PublicKey> {
+    let public = |text: &str| PublicKey::from_openssh(text.trim()).ok();
+    let text = std::fs::read_to_string(path).ok().map(Zeroizing::new);
+    if let Some(key) = text.as_deref().and_then(|text| public(text)) {
+        return Some(key);
+    }
+    let mut pub_path = path.as_os_str().to_owned();
+    pub_path.push(".pub");
+    if let Some(key) = std::fs::read_to_string(&pub_path)
+        .ok()
+        .and_then(|text| public(&text))
+    {
+        return Some(key);
+    }
+    let text = text?;
+    if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        return PrivateKey::from_openssh(text.as_str())
+            .ok()
+            .map(|key| key.public_key().clone());
+    }
+    if looks_encrypted(&text) {
+        return None;
+    }
+    keys::decode_secret_key(&text, None)
+        .ok()
+        .map(|key| key.public_key().clone())
 }

@@ -14,7 +14,7 @@ use russh::{Channel, ChannelMsg, Disconnect, SshId};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-use super::auth::{AgentSocket, AuthAttempt, AuthMethod, Login};
+use super::auth::{AgentSocket, AuthAttempt, AuthMethod, Login, Offered};
 use super::known_hosts::{
     ChangedHostKey, HostKeyCheck, KnownHosts, KnownHostsFiles, NewHostKey, RevokedHostKey,
 };
@@ -48,14 +48,15 @@ pub struct SshTarget {
     pub keepalive_interval: Option<Duration>,
     /// Close the connection after this many unanswered keepalives.
     pub keepalive_max: usize,
-    /// The passwords the Client remembers. Clones share one store, so the
-    /// Client gives every target the same one.
+    /// The passwords the Client remembers: by default the Client's own
+    /// store ([`Passwords::client`]), shared by every target.
     pub passwords: Passwords,
 }
 
 impl SshTarget {
     /// A target that authenticates with the ssh-agent from `SSH_AUTH_SOCK`,
-    /// with a 15 s connect timeout and a keepalive every 15 s.
+    /// with a 15 s connect timeout, a keepalive every 15 s, and the
+    /// Client's password store.
     pub fn new(
         host: impl Into<String>,
         port: u16,
@@ -72,7 +73,7 @@ impl SshTarget {
             connect_timeout: Duration::from_secs(15),
             keepalive_interval: Some(Duration::from_secs(15)),
             keepalive_max: 3,
-            passwords: Passwords::new(),
+            passwords: Passwords::client(),
         }
     }
 
@@ -362,6 +363,7 @@ pub async fn connect(
         prompter: &*prompter,
         timed_out: &timed_out,
         server_id: server_id.get().map_or("", String::as_str),
+        offered: Offered::default(),
     }
     .authenticate()
     .await?;

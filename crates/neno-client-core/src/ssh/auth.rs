@@ -4,18 +4,19 @@
 
 use std::fmt;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse, Prompt};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
-use russh::keys::{Certificate, PrivateKey, PrivateKeyWithHashAlg};
+use russh::keys::{Certificate, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
 use russh::{MethodKind, MethodSet};
 
 use super::client::{ClientHandler, SshError, SshTarget};
 use super::key_file::{
     CertificateError, KeyFileError, certificate_next_to, load_certificate, load_private_key,
+    public_key_of,
 };
 use super::prompter::{
     KeyboardInteractivePrompt, KeyboardInteractiveRequest, PasswordRequest, Prompter,
@@ -32,12 +33,25 @@ const MAX_ROUNDS: usize = 64;
 /// One way to authenticate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthMethod {
-    /// Every key and certificate an ssh-agent holds, in the agent's order.
-    /// The agent is never forwarded.
+    /// Every key and certificate an ssh-agent holds, in the agent's order,
+    /// except those an earlier method offered already. The agent is never
+    /// forwarded.
     Agent(AgentSocket),
+    /// The keys an ssh-agent holds for these key files, matched by public
+    /// key: from the file itself if it is a public key, `<file>.pub`, or
+    /// the private key file. This is how `IdentityFile` uses the agent: no
+    /// passphrase is asked, and only the public key needs to be on disk.
+    AgentKeys {
+        /// The agent.
+        socket: AgentSocket,
+        /// The key files whose keys to use.
+        key_files: Vec<PathBuf>,
+    },
     /// A private key file. Its passphrase, if any, comes from the
     /// [`Prompter`]. If `<file>-cert.pub` holds an OpenSSH certificate for
-    /// the key, the certificate is offered first, as `ssh` does.
+    /// the key, the certificate is offered first, as `ssh` does. Skipped,
+    /// without asking for the passphrase, when an earlier method offered
+    /// the same key (and certificate) already.
     KeyFile(PathBuf),
     /// An OpenSSH user certificate and the private key file it certifies
     /// (`CertificateFile` with an `IdentityFile`).
@@ -73,9 +87,10 @@ impl AuthMethod {
     /// The SSH method it uses.
     fn kind(&self) -> MethodKind {
         match self {
-            AuthMethod::Agent(_) | AuthMethod::KeyFile(_) | AuthMethod::Certificate { .. } => {
-                MethodKind::PublicKey
-            }
+            AuthMethod::Agent(_)
+            | AuthMethod::AgentKeys { .. }
+            | AuthMethod::KeyFile(_)
+            | AuthMethod::Certificate { .. } => MethodKind::PublicKey,
             AuthMethod::Password => MethodKind::Password,
             AuthMethod::KeyboardInteractive => MethodKind::KeyboardInteractive,
         }
@@ -88,6 +103,18 @@ impl fmt::Display for AuthMethod {
             AuthMethod::Agent(AgentSocket::Env) => f.write_str("ssh-agent (SSH_AUTH_SOCK)"),
             AuthMethod::Agent(AgentSocket::Path(path)) => {
                 write!(f, "ssh-agent at {}", path.display())
+            }
+            AuthMethod::AgentKeys { socket, key_files } => {
+                let files: Vec<String> = key_files
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                write!(
+                    f,
+                    "{} for {}",
+                    AuthMethod::Agent(socket.clone()),
+                    files.join(", ")
+                )
             }
             AuthMethod::KeyFile(path) => write!(f, "key {}", path.display()),
             AuthMethod::Certificate { certificate, key } => write!(
@@ -130,7 +157,8 @@ pub enum AuthOutcome {
     Certificate(CertificateError),
     /// No ssh-agent could be reached.
     AgentUnavailable(String),
-    /// The ssh-agent holds no keys.
+    /// The ssh-agent holds no keys (for [`AuthMethod::AgentKeys`]: none of
+    /// those key files' keys).
     AgentEmpty,
 }
 
@@ -152,7 +180,10 @@ impl fmt::Display for AuthAttempt {
             AuthOutcome::KeyFile(error) => write!(f, "{method}: {error}"),
             AuthOutcome::Certificate(error) => write!(f, "{method}: {error}"),
             AuthOutcome::AgentUnavailable(why) => write!(f, "{method}: {why}"),
-            AuthOutcome::AgentEmpty => write!(f, "{method}: holds no keys"),
+            AuthOutcome::AgentEmpty => match method {
+                AuthMethod::AgentKeys { .. } => write!(f, "{method}: holds none of their keys"),
+                _ => write!(f, "{method}: holds no keys"),
+            },
         }
     }
 }
@@ -190,6 +221,8 @@ enum Step {
     Partial(MethodSet),
     /// Didn't log in. The Host's latest list of methods, if it sent one.
     Failed(AuthOutcome, Option<MethodSet>),
+    /// Offered nothing new: an earlier method offered the same keys.
+    Skipped,
 }
 
 impl Step {
@@ -215,6 +248,49 @@ pub(super) struct Login<'a> {
     pub(super) timed_out: &'a dyn Fn() -> SshError,
     /// The Host's identification string, for working around old servers.
     pub(super) server_id: &'a str,
+    /// What has been offered so far: like `ssh`, neno never offers a key
+    /// or certificate twice.
+    pub(super) offered: Offered,
+}
+
+/// The keys and certificates offered so far in one login.
+#[derive(Default)]
+pub(super) struct Offered {
+    keys: Vec<PublicKey>,
+    certificates: Vec<Certificate>,
+}
+
+impl Offered {
+    fn has_key(&self, key: &PublicKey) -> bool {
+        holds(&self.keys, key)
+    }
+
+    fn has_certificate(&self, certificate: &Certificate) -> bool {
+        self.certificates.contains(certificate)
+    }
+
+    /// Records `key`; false if it was offered before.
+    fn key(&mut self, key: &PublicKey) -> bool {
+        let new = !self.has_key(key);
+        if new {
+            self.keys.push(key.clone());
+        }
+        new
+    }
+
+    /// Records `certificate`; false if it was offered before.
+    fn certificate(&mut self, certificate: &Certificate) -> bool {
+        let new = !self.has_certificate(certificate);
+        if new {
+            self.certificates.push(certificate.clone());
+        }
+        new
+    }
+}
+
+/// Whether `keys` holds `key`.
+fn holds(keys: &[PublicKey], key: &PublicKey) -> bool {
+    keys.iter().any(|held| held.key_data() == key.key_data())
 }
 
 impl Login<'_> {
@@ -254,6 +330,7 @@ impl Login<'_> {
                         accepted = remaining;
                         continue 'methods;
                     }
+                    Step::Skipped => {}
                     Step::Failed(outcome, remaining) => {
                         attempts.push(AuthAttempt {
                             method: method.clone(),
@@ -296,34 +373,15 @@ impl Login<'_> {
 
     async fn try_method(&mut self, method: &AuthMethod) -> Result<Step, SshError> {
         match method {
-            AuthMethod::Agent(socket) => self.agent(socket).await,
-            AuthMethod::KeyFile(path) => {
-                let key = match load_private_key(path, self.prompter).await {
-                    Ok(key) => Arc::new(key),
-                    Err(error) => return Ok(Step::Failed(AuthOutcome::KeyFile(error), None)),
-                };
-                // Like `ssh`, skip a certificate next to the key that can't
-                // be read or is for another key.
-                let certificate = load_certificate(&certificate_next_to(path))
-                    .ok()
-                    .filter(|certificate| certifies(certificate, &key));
-                if let Some(certificate) = certificate {
-                    match self.certificate(key.clone(), certificate).await? {
-                        Step::Failed(..) => {}
-                        step => return Ok(step),
-                    }
-                }
-                let hash = self.rsa_hash().await?;
-                let key = PrivateKeyWithHashAlg::new(key, hash);
-                let user = &self.target.user;
-                let result = within(
-                    self.target,
-                    self.timed_out,
-                    self.handle.authenticate_publickey(user, key),
-                )
-                .await??;
-                Ok(Step::from_result(result))
+            AuthMethod::Agent(socket) => self.agent(socket, None).await,
+            AuthMethod::AgentKeys { socket, key_files } => {
+                let wanted: Vec<PublicKey> = key_files
+                    .iter()
+                    .filter_map(|path| public_key_of(path))
+                    .collect();
+                self.agent(socket, Some(&wanted)).await
             }
+            AuthMethod::KeyFile(path) => self.key_file(path).await,
             AuthMethod::Certificate {
                 certificate: certificate_path,
                 key: key_path,
@@ -343,11 +401,57 @@ impl Login<'_> {
                     };
                     return Ok(Step::Failed(AuthOutcome::Certificate(error), None));
                 }
+                if !self.offered.certificate(&certificate) {
+                    return Ok(Step::Skipped);
+                }
                 self.certificate(key, certificate).await
             }
             AuthMethod::Password => self.password().await,
             AuthMethod::KeyboardInteractive => self.keyboard_interactive().await,
         }
+    }
+
+    /// Offers a key file's certificate (`<file>-cert.pub`), if any, then
+    /// the key itself, leaving out what was offered before.
+    async fn key_file(&mut self, path: &Path) -> Result<Step, SshError> {
+        // Like `ssh`, ignore a certificate next to the key that can't be
+        // read or is for another key.
+        let certificate = load_certificate(&certificate_next_to(path)).ok();
+        let key_offered = public_key_of(path).is_some_and(|key| self.offered.has_key(&key));
+        let certificate_offered = certificate
+            .as_ref()
+            .is_none_or(|certificate| self.offered.has_certificate(certificate));
+        if key_offered && certificate_offered {
+            // Not even the passphrase is asked.
+            return Ok(Step::Skipped);
+        }
+        let key = match load_private_key(path, self.prompter).await {
+            Ok(key) => Arc::new(key),
+            Err(error) => return Ok(Step::Failed(AuthOutcome::KeyFile(error), None)),
+        };
+        let certificate = certificate.filter(|certificate| certifies(certificate, &key));
+        let mut step = Step::Skipped;
+        if let Some(certificate) = certificate
+            && self.offered.certificate(&certificate)
+        {
+            step = self.certificate(key.clone(), certificate).await?;
+            if !matches!(step, Step::Failed(..)) {
+                return Ok(step);
+            }
+        }
+        if !self.offered.key(key.public_key()) {
+            return Ok(step);
+        }
+        let hash = self.rsa_hash().await?;
+        let key = PrivateKeyWithHashAlg::new(key, hash);
+        let user = &self.target.user;
+        let result = within(
+            self.target,
+            self.timed_out,
+            self.handle.authenticate_publickey(user, key),
+        )
+        .await??;
+        Ok(Step::from_result(result))
     }
 
     /// Offers an OpenSSH certificate, signing with its private key.
@@ -550,8 +654,13 @@ impl Login<'_> {
         Err(russh::Error::Inconsistent.into())
     }
 
-    /// Tries every key the agent holds.
-    async fn agent(&mut self, socket: &AgentSocket) -> Result<Step, SshError> {
+    /// Tries the keys and certificates the agent holds, or only those for
+    /// the `wanted` keys, leaving out what was offered before.
+    async fn agent(
+        &mut self,
+        socket: &AgentSocket,
+        wanted: Option<&[PublicKey]>,
+    ) -> Result<Step, SshError> {
         let path = match socket {
             AgentSocket::Path(path) => path.clone(),
             AgentSocket::Env => match std::env::var_os("SSH_AUTH_SOCK") {
@@ -579,12 +688,33 @@ impl Login<'_> {
             Ok(identities) => identities,
             Err(error) => return Ok(unavailable(format!("cannot list its keys: {error}"))),
         };
+        let identities: Vec<AgentIdentity> = identities
+            .into_iter()
+            .filter(|identity| {
+                let key = match identity {
+                    AgentIdentity::PublicKey { key, .. } => key.key_data(),
+                    AgentIdentity::Certificate { certificate, .. } => certificate.public_key(),
+                };
+                wanted.is_none_or(|wanted| wanted.iter().any(|w| w.key_data() == key))
+            })
+            .collect();
         if identities.is_empty() {
             return Ok(Step::Failed(AuthOutcome::AgentEmpty, None));
         }
         let user = &self.target.user;
         let mut last = None;
+        let mut step = Step::Skipped;
         for identity in identities {
+            let new = match &identity {
+                AgentIdentity::PublicKey { key, .. } => self.offered.key(key),
+                AgentIdentity::Certificate { certificate, .. } => {
+                    self.offered.certificate(certificate)
+                }
+            };
+            if !new {
+                continue;
+            }
+            step = Step::Failed(AuthOutcome::Refused, None);
             let result = match identity {
                 AgentIdentity::PublicKey { key, .. } => {
                     let hash = self.rsa_hash().await?;
@@ -622,7 +752,10 @@ impl Login<'_> {
                 return Err(russh::Error::Disconnect.into());
             }
         }
-        Ok(Step::Failed(AuthOutcome::Refused, last))
+        Ok(match step {
+            Step::Failed(outcome, _) => Step::Failed(outcome, last),
+            step => step,
+        })
     }
 
     /// The hash for RSA signatures: rsa-sha2-512 or -256, or SHA-1

@@ -1,0 +1,221 @@
+//! A window: a winit window with a softbuffer surface, frame pacing and
+//! keyboard state.
+
+use std::num::NonZeroU32;
+use std::time::Instant;
+
+use neno_render::{Damage, Frame};
+use softbuffer::Surface;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event_loop::OwnedDisplayHandle;
+use winit::window::{
+    ImeCapabilities, ImeEnableRequest, ImeHint, ImePurpose, ImeRequest, ImeRequestData,
+    Window as WinitWindow,
+};
+
+use crate::PlatformError;
+use crate::keyboard::Keyboard;
+use crate::pacing::{FramePacer, Pace};
+
+/// Identifies a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowId(pub(crate) winit::window::WindowId);
+
+/// What a new window looks like.
+#[derive(Clone, Debug)]
+pub struct WindowOptions {
+    /// The title.
+    pub title: String,
+    /// The surface width in logical pixels.
+    pub width: f64,
+    /// The surface height in logical pixels.
+    pub height: f64,
+    /// The Wayland app id and X11 `WM_CLASS` (`"neno"`).
+    pub app_id: String,
+}
+
+impl Default for WindowOptions {
+    fn default() -> WindowOptions {
+        WindowOptions {
+            title: "neno".to_owned(),
+            width: 800.0,
+            height: 500.0,
+            app_id: "neno".to_owned(),
+        }
+    }
+}
+
+/// An open window. Draw into it with [`Window::present`] when
+/// [`crate::Event::Redraw`] arrives; ask for that with
+/// [`Window::request_redraw`].
+pub struct Window {
+    pub(crate) surface: Surface<OwnedDisplayHandle, Box<dyn WinitWindow>>,
+    pub(crate) pacer: FramePacer,
+    pub(crate) keyboard: Keyboard,
+    buffer_size: (u32, u32),
+    pub(crate) focused: bool,
+    pub(crate) occluded: bool,
+}
+
+impl Window {
+    pub(crate) fn new(
+        surface: Surface<OwnedDisplayHandle, Box<dyn WinitWindow>>,
+        pacer: FramePacer,
+    ) -> Window {
+        Window {
+            surface,
+            pacer,
+            keyboard: Keyboard::new(),
+            buffer_size: (0, 0),
+            focused: false,
+            occluded: false,
+        }
+    }
+
+    fn winit(&self) -> &dyn WinitWindow {
+        self.surface.window().as_ref()
+    }
+
+    /// This window's id.
+    pub fn id(&self) -> WindowId {
+        WindowId(self.winit().id())
+    }
+
+    /// The surface size in physical pixels: the size frames must have.
+    pub fn size(&self) -> (u32, u32) {
+        let size = self.winit().surface_size();
+        (size.width, size.height)
+    }
+
+    /// The display scale factor (1.0, 1.25, 2.0, ...).
+    pub fn scale_factor(&self) -> f64 {
+        self.winit().scale_factor()
+    }
+
+    /// Whether the window has keyboard focus.
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Whether the window is hidden (minimised or covered), as far as the
+    /// display server says (X11 only; on Wayland the compositor simply
+    /// stops asking for frames).
+    pub fn occluded(&self) -> bool {
+        self.occluded
+    }
+
+    /// The keyboard state (modifiers held).
+    pub fn keyboard(&self) -> &Keyboard {
+        &self.keyboard
+    }
+
+    /// Sets the title.
+    pub fn set_title(&self, title: &str) {
+        self.winit().set_title(title);
+    }
+
+    /// Asks for a [`crate::Event::Redraw`]: now, at the next display
+    /// refresh if a frame was just presented, or once the window is shown
+    /// again if it's hidden. Many requests before then give one redraw.
+    pub fn request_redraw(&mut self) {
+        match self.pacer.request(Instant::now()) {
+            Pace::Now => self.winit().request_redraw(),
+            // The event loop wakes at the deadline (see `Runner`).
+            Pace::At(_) | Pace::Hidden => {}
+        }
+    }
+
+    /// Presents `frame`, which must be [`Window::size`] big, copying only
+    /// the `damage` rectangles when the surface still holds the previous
+    /// frame. Presenting nothing (empty damage) does nothing.
+    pub fn present(&mut self, frame: &Frame, damage: &Damage) -> Result<(), PlatformError> {
+        if damage.is_empty() {
+            return Ok(());
+        }
+        let (Some(w), Some(h)) = (
+            NonZeroU32::new(frame.width()),
+            NonZeroU32::new(frame.height()),
+        ) else {
+            return Ok(());
+        };
+        let mut full = damage.is_full();
+        if self.buffer_size != (w.get(), h.get()) {
+            self.surface.resize(w, h).map_err(PlatformError::present)?;
+            self.buffer_size = (w.get(), h.get());
+            full = true;
+        }
+        self.surface.window().pre_present_notify();
+        let mut buffer = self.surface.buffer_mut().map_err(PlatformError::present)?;
+        // Age 1: the buffer holds the frame presented last, so copying the
+        // damaged rows is enough. Anything else: copy the whole frame.
+        if full || buffer.age() != 1 {
+            buffer.copy_from_slice(frame.pixels());
+        } else {
+            let width = frame.width() as usize;
+            for rect in damage.rects() {
+                for y in rect.y..rect.y + rect.height {
+                    let start = y as usize * width + rect.x as usize;
+                    let end = start + rect.width as usize;
+                    buffer[start..end].copy_from_slice(&frame.pixels()[start..end]);
+                }
+            }
+        }
+        let rects: Vec<softbuffer::Rect> = damage
+            .rects()
+            .iter()
+            .filter_map(|r| {
+                Some(softbuffer::Rect {
+                    x: r.x,
+                    y: r.y,
+                    width: NonZeroU32::new(r.width)?,
+                    height: NonZeroU32::new(r.height)?,
+                })
+            })
+            .collect();
+        buffer
+            .present_with_damage(&rects)
+            .map_err(PlatformError::present)?;
+        self.pacer.presented(Instant::now());
+        Ok(())
+    }
+
+    /// The pixels on screen, read back from the display server: X11 only
+    /// (`None` on Wayland). For display smoke tests.
+    pub fn read_back(&mut self) -> Option<Vec<u32>> {
+        self.surface.fetch().ok()
+    }
+
+    /// Turns on input methods (IME) for terminal text, with the composing
+    /// box at the cursor cell `(x, y, width, height)` in physical pixels.
+    /// Composed text then arrives as [`crate::Event::ImeCommit`].
+    pub fn enable_ime(&self, cursor: (u32, u32, u32, u32)) {
+        let caps = ImeCapabilities::new()
+            .with_hint_and_purpose()
+            .with_cursor_area();
+        if let Some(request) = ImeEnableRequest::new(caps, ime_data(cursor)) {
+            // Fails when the platform has no IME; keys still arrive.
+            let _ = self.winit().request_ime_update(ImeRequest::Enable(request));
+        }
+    }
+
+    /// Moves the IME composing box to the cursor cell.
+    pub fn set_ime_cursor(&self, cursor: (u32, u32, u32, u32)) {
+        let _ = self
+            .winit()
+            .request_ime_update(ImeRequest::Update(ime_data(cursor)));
+    }
+
+    /// Turns input methods off.
+    pub fn disable_ime(&self) {
+        let _ = self.winit().request_ime_update(ImeRequest::Disable);
+    }
+}
+
+fn ime_data((x, y, w, h): (u32, u32, u32, u32)) -> ImeRequestData {
+    ImeRequestData::default()
+        .with_hint_and_purpose(ImeHint::NONE, ImePurpose::Terminal)
+        .with_cursor_area(
+            PhysicalPosition::new(x, y).into(),
+            PhysicalSize::new(w, h).into(),
+        )
+}

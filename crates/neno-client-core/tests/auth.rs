@@ -181,6 +181,9 @@ impl Scratch {
         };
         let mut target = SshTarget::new("127.0.0.1", host.ssh_addr().port(), TEST_USER, files);
         target.auth = auth;
+        // A store of its own: a later Host in this process may get the same
+        // port, and must not see this one's password.
+        target.passwords = Passwords::new();
         target
     }
 
@@ -403,8 +406,7 @@ fn a_password_never_leaks_on_almalinux_9() {
         }
         connection.disconnect().await.expect("disconnect");
 
-        let mut target = scratch.target(&host, vec![AuthMethod::KeyboardInteractive]);
-        target.passwords = Passwords::new();
+        let target = scratch.target(&host, vec![AuthMethod::KeyboardInteractive]);
         let answers = Answers::with_rounds(&[&[&password]]);
         let connection = assert_logged_in(connect(&target, answers.clone()).await);
         assert_eq!(answers.rounds_asked().len(), 1);

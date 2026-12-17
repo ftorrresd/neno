@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::Secret;
 
@@ -10,8 +10,10 @@ use crate::Secret;
 /// doesn't ask again. Nothing here is ever written to disk or logged, and
 /// each password is wiped from memory when forgotten or dropped.
 ///
-/// Clones share one store: the Client keeps one for as long as it runs and
-/// puts it in every [`SshTarget`](super::SshTarget) it connects with.
+/// Clones share one store. [`SshTarget::new`](super::SshTarget::new) (and
+/// so [`SshConfig::resolve`](super::SshConfig::resolve)) gives every target
+/// the Client's own store, [`Passwords::client`], which lasts as long as
+/// the process; [`Passwords::new`] makes a separate one.
 #[derive(Clone, Default)]
 pub struct Passwords {
     by_account: Arc<Mutex<HashMap<Account, Secret>>>,
@@ -36,9 +38,15 @@ impl Account {
 }
 
 impl Passwords {
-    /// An empty store.
+    /// An empty store of its own.
     pub fn new() -> Passwords {
         Passwords::default()
+    }
+
+    /// The Client's store: one per process, kept until it exits.
+    pub fn client() -> Passwords {
+        static CLIENT: OnceLock<Passwords> = OnceLock::new();
+        CLIENT.get_or_init(Passwords::new).clone()
     }
 
     /// Whether a password is remembered for `user` on `host:port`.
