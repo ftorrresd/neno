@@ -290,3 +290,78 @@ fn concurrent_installs_converge_on_one_on_ubuntu_24_04() {
         }
     });
 }
+
+impl Fixture {
+    /// Waits until `script` prints `expected` on the Host (as the test
+    /// user), for at most 10 s.
+    fn eventually(&self, script: &str, expected: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let output = self.host.exec(TEST_USER, &["sh", "-c", script]).unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if text == expected {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{script}: {text:?}, expected {expected:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+const NENO: &str = "/home/neno-test/.local/share/neno";
+
+/// Starts an install and drops the connection once `fraction` of the
+/// binary has been sent.
+async fn interrupt_upload(fixture: &Fixture, fraction: f64) {
+    let connection = fixture.connect().await;
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let notify = reached.clone();
+    let options = InstallOptions {
+        on_event: Some(Arc::new(move |event: &InstallEvent| {
+            if let InstallEvent::Uploading { sent, total } = event
+                && *sent as f64 >= *total as f64 * fraction
+            {
+                notify.notify_one();
+            }
+        })),
+        ..InstallOptions::default()
+    };
+    tokio::select! {
+        biased;
+        () = reached.notified() => {}
+        result = ensure_installed(&connection, &fixture.release, &options) => {
+            panic!("the install finished: {result:?}")
+        }
+    }
+    // The Client goes away.
+    drop(connection);
+}
+
+#[test]
+fn an_interrupted_upload_is_never_activated_on_debian_11() {
+    let Some(fixture) = Fixture::start(Distro::Debian11, HostOptions::default()) else {
+        return;
+    };
+    let nothing_installed = (
+        format!("ls -A {NENO}/releases {NENO}/staging; ls -A {NENO}"),
+        format!("{NENO}/releases:\n\n{NENO}/staging:\nreleases\nstaging"),
+    );
+    runtime().block_on(async {
+        // Halfway through, and after the last byte but before the Client
+        // has checked the upload.
+        for fraction in [0.5, 1.0] {
+            interrupt_upload(&fixture, fraction).await;
+            fixture.eventually(&nothing_installed.0, &nothing_installed.1);
+        }
+
+        let again = fixture.connect().await;
+        let installed = ensure_installed(&again, &fixture.release, &InstallOptions::default())
+            .await
+            .expect("install after the interruptions");
+        assert_eq!(installed.outcome, InstallOutcome::Installed);
+        assert_installed(&fixture, &installed);
+    });
+}
