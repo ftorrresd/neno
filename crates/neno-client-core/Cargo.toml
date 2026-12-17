@@ -22,8 +22,10 @@ serde_json = "1"
 ssh2-config = "=0.10.0"
 sha1 = "0.11"
 thiserror = "2"
-# The config file: `toml` reads it with spans (line numbers).
+# The config file: `toml` reads it with spans (line numbers), `toml_edit`
+# changes it keeping the user's comments and formatting.
 toml = "1.2.3"
+toml_edit = "0.25"
 tokio = { version = "1.54", features = ["net", "rt", "sync", "time"] }
 zeroize = "1.8"
 

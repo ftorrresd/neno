@@ -5,6 +5,7 @@
 //! every problem it finds as a [`Diagnostic`] with a line number.
 
 mod diagnostic;
+mod edit;
 mod file;
 mod host;
 mod live;
@@ -16,6 +17,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use diagnostic::{Diagnostic, Location, Severity};
+pub use edit::{ConfigEdit, EditError, EditValue};
 pub use host::Host;
 pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use schema::schema;

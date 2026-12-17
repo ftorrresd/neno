@@ -6,6 +6,7 @@
 //! - [`config`]: the config file with the Client's Hosts and settings
 //!   (ADR 0013).
 
+mod atomic_file;
 pub mod config;
 mod secret;
 pub mod ssh;
