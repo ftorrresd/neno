@@ -119,8 +119,132 @@ pub const GHOSTTY_TERMINAL_DATA_ROWS: GhosttyTerminalData = 2;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_X: GhosttyTerminalData = 3;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_Y: GhosttyTerminalData = 4;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: GhosttyTerminalData = 15;
+/// `GhosttyTerminalModeConfig*`, with `mode` filled in.
+pub const GHOSTTY_TERMINAL_DATA_MODE: GhosttyTerminalData = 37;
+
+/// `GhosttyMode` (modes.h): the mode number, with bit 15 set for ANSI modes.
+pub type GhosttyMode = u16;
+/// DEC private mode 2031: report colour-scheme changes.
+pub const GHOSTTY_MODE_REPORT_COLOR_SCHEME: GhosttyMode = 2031;
+
+/// `GhosttyTerminalModeConfig`.
+#[repr(C)]
+pub struct GhosttyTerminalModeConfig {
+    pub mode: GhosttyMode,
+    pub value: bool,
+}
+
+// ---- color.h / device.h / size_report.h ----
+
+/// `GhosttyColorRgb`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GhosttyColorRgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// `GhosttyColorScheme`.
+pub type GhosttyColorScheme = c_int;
+pub const GHOSTTY_COLOR_SCHEME_LIGHT: GhosttyColorScheme = 0;
+pub const GHOSTTY_COLOR_SCHEME_DARK: GhosttyColorScheme = 1;
+
+/// `GhosttySizeReportSize`.
+#[repr(C)]
+pub struct GhosttySizeReportSize {
+    pub rows: u16,
+    pub columns: u16,
+    pub cell_width: u32,
+    pub cell_height: u32,
+}
+
+// ---- terminal.h: effects ----
+
+pub type GhosttyTerminalWritePtyFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    data: *const u8,
+    len: usize,
+);
+pub type GhosttyTerminalSizeFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    out_size: *mut GhosttySizeReportSize,
+) -> bool;
+pub type GhosttyTerminalColorSchemeFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    out_scheme: *mut GhosttyColorScheme,
+) -> bool;
+pub type GhosttyTerminalClipboardWriteFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    write: *const GhosttyClipboardWrite,
+);
+
+/// `GhosttyClipboardLocation`.
+pub type GhosttyClipboardLocation = c_int;
+pub const GHOSTTY_CLIPBOARD_LOCATION_STANDARD: GhosttyClipboardLocation = 0;
+pub const GHOSTTY_CLIPBOARD_LOCATION_SELECTION: GhosttyClipboardLocation = 1;
+pub const GHOSTTY_CLIPBOARD_LOCATION_PRIMARY: GhosttyClipboardLocation = 2;
+
+/// `GhosttyClipboardContent`: borrowed for the callback's duration.
+#[repr(C)]
+pub struct GhosttyClipboardContent {
+    pub mime: GhosttyString,
+    pub data: GhosttyString,
+}
+
+/// `GhosttyClipboardWriteResult`.
+pub type GhosttyClipboardWriteResult = c_int;
+pub const GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS: GhosttyClipboardWriteResult = 0;
+
+/// `GhosttyClipboardWriteReply`, a sized struct (`size` = its size).
+#[repr(C)]
+pub struct GhosttyClipboardWriteReply {
+    pub size: usize,
+    pub result: GhosttyClipboardWriteResult,
+    pub remember: bool,
+}
+
+pub type GhosttyClipboardWriteReplyFn = unsafe extern "C" fn(
+    write: *const GhosttyClipboardWrite,
+    reply: *const GhosttyClipboardWriteReply,
+);
+
+/// `struct GhosttyClipboardWrite` (frozen layout, 64 bytes on 64-bit).
+#[repr(C)]
+pub struct GhosttyClipboardWrite {
+    pub location: GhosttyClipboardLocation,
+    pub contents: *const GhosttyClipboardContent,
+    pub contents_len: usize,
+    pub name: GhosttyString,
+    pub granted: bool,
+    pub can_remember: bool,
+    pub ctx: *const c_void,
+    pub reply: Option<GhosttyClipboardWriteReplyFn>,
+}
 
 pub type GhosttyTerminalOption = c_int;
+/// `void*` handed to every callback.
+pub const GHOSTTY_TERMINAL_OPT_USERDATA: GhosttyTerminalOption = 1;
+/// `GhosttyTerminalWritePtyFn`.
+pub const GHOSTTY_TERMINAL_OPT_WRITE_PTY: GhosttyTerminalOption = 2;
+/// `GhosttyTerminalSizeFn`.
+pub const GHOSTTY_TERMINAL_OPT_SIZE: GhosttyTerminalOption = 7;
+/// `GhosttyTerminalColorSchemeFn`.
+pub const GHOSTTY_TERMINAL_OPT_COLOR_SCHEME: GhosttyTerminalOption = 8;
+/// `GhosttyColorRgb*`; NULL unsets.
+pub const GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND: GhosttyTerminalOption = 12;
+/// `GhosttyColorRgb*`; NULL unsets.
+pub const GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND: GhosttyTerminalOption = 13;
+/// `GhosttyColorRgb*`; NULL unsets.
+pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: GhosttyTerminalOption = 14;
+/// `GhosttyColorRgb[256]*`; NULL restores the built-in palette.
+pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: GhosttyTerminalOption = 15;
+/// `GhosttyTerminalClipboardWriteFn`.
+pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: GhosttyTerminalOption = 27;
 /// `size_t*`; SIZE_MAX means no byte limit.
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: GhosttyTerminalOption = 28;
 /// `size_t*`; SIZE_MAX means no line limit.
@@ -169,6 +293,14 @@ unsafe extern "C" {
         terminal: GhosttyTerminal,
         data: GhosttyTerminalData,
         out: *mut c_void,
+    ) -> GhosttyResult;
+
+    // color_scheme.h
+    pub fn ghostty_color_scheme_report_encode(
+        scheme: GhosttyColorScheme,
+        buf: *mut u8,
+        buf_len: usize,
+        out_written: *mut usize,
     ) -> GhosttyResult;
 
     // formatter.h
