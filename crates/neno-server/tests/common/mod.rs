@@ -157,6 +157,9 @@ impl Drop for Sandbox {
             // Sockets that fell back to the shared private directory.
             let _ = fs::remove_file(format!("/tmp/neno-{uid}/{session}.sock"));
         }
+        // A test may have left the root read-only.
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -245,7 +248,12 @@ impl Collected {
 
 /// The screen an 80×24 terminal shows after these bytes.
 pub fn screen_of(bytes: &[u8]) -> String {
-    let mut terminal = neno_vt::Terminal::new(80, 24).unwrap();
+    screen_of_size(bytes, 80, 24)
+}
+
+/// The screen a `cols`×`rows` terminal shows after these bytes.
+pub fn screen_of_size(bytes: &[u8], cols: u16, rows: u16) -> String {
+    let mut terminal = neno_vt::Terminal::new(cols, rows).unwrap();
     terminal.write(bytes);
     terminal.screen_text().unwrap()
 }
