@@ -10,19 +10,23 @@
 //! russh does the protocol, with the statically linked aws-lc-rs crypto
 //! backend; no OpenSSL is involved.
 
+mod auth;
 mod client;
 mod key_file;
 mod known_hosts;
+mod passwords;
 mod prompter;
 
-pub use client::{
-    AgentSocket, AuthAttempt, AuthMethod, AuthOutcome, ExecOutput, SshConnection, SshError,
-    SshTarget, connect,
-};
+pub use auth::{AgentSocket, AuthAttempt, AuthMethod, AuthOutcome, PASSWORD_ATTEMPTS};
+pub use client::{ExecOutput, SshConnection, SshError, SshTarget, connect};
 pub use key_file::{KeyFileError, PASSPHRASE_ATTEMPTS, load_private_key};
 pub use known_hosts::{
     ChangedHostKey, HostKeyCheck, KnownHostLine, KnownHosts, KnownHostsFiles, NewHostKey,
     RevokedHostKey, known_hosts_name,
 };
-pub use prompter::{BoxFuture, HostKeyDecision, PassphraseRequest, Prompter};
+pub use passwords::Passwords;
+pub use prompter::{
+    BoxFuture, HostKeyDecision, KeyboardInteractivePrompt, KeyboardInteractiveRequest,
+    PassphraseRequest, PasswordRequest, Prompter,
+};
 pub use russh::keys::{PrivateKey, PublicKey};

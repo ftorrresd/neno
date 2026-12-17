@@ -37,6 +37,28 @@ pub trait Prompter: Send + Sync {
         let _ = request;
         Box::pin(async { None })
     }
+
+    /// The Host wants the account's password and the Client doesn't
+    /// remember a working one. Return it, or `None` to skip password
+    /// logins. A refused password is asked again, up to
+    /// [`PASSWORD_ATTEMPTS`](super::PASSWORD_ATTEMPTS) times. A password
+    /// that logs in is remembered in [`SshTarget::passwords`](super::SshTarget::passwords).
+    fn password<'a>(&'a self, request: &'a PasswordRequest) -> BoxFuture<'a, Option<Secret>> {
+        let _ = request;
+        Box::pin(async { None })
+    }
+
+    /// One round of a keyboard-interactive login: show the Host's text and
+    /// prompts, and return one answer per prompt, in order. `None` (or a
+    /// different number of answers) abandons the login. A Host may ask
+    /// several rounds; each comes as its own request.
+    fn keyboard_interactive<'a>(
+        &'a self,
+        request: &'a KeyboardInteractiveRequest,
+    ) -> BoxFuture<'a, Option<Vec<Secret>>> {
+        let _ = request;
+        Box::pin(async { None })
+    }
 }
 
 /// The answer to [`Prompter::confirm_new_host_key`].
@@ -55,4 +77,50 @@ pub struct PassphraseRequest {
     pub path: PathBuf,
     /// 1 for the first request; more means the previous passphrase was wrong.
     pub attempt: u32,
+}
+
+/// A request for the account's password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordRequest {
+    /// The remote account.
+    pub user: String,
+    /// The Host's address (`HostName`).
+    pub host: String,
+    /// The SSH port.
+    pub port: u16,
+    /// 1 for the first password tried in this login; more means the
+    /// previous one (typed or remembered) was refused.
+    pub attempt: u32,
+}
+
+/// One round of keyboard-interactive prompts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyboardInteractiveRequest {
+    /// The remote account.
+    pub user: String,
+    /// The Host's address (`HostName`).
+    pub host: String,
+    /// The SSH port.
+    pub port: u16,
+    /// A title the Host gives this round; often empty.
+    pub name: String,
+    /// Text to show above the prompts; often empty.
+    pub instructions: String,
+    /// The questions, at least one.
+    pub prompts: Vec<KeyboardInteractivePrompt>,
+    /// 1 for the first round of this exchange, 2 for the next, and so on.
+    pub round: u32,
+    /// 1 for the first exchange in this login; more means the previous
+    /// one failed and the Host starts over.
+    pub attempt: u32,
+}
+
+/// One keyboard-interactive question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyboardInteractivePrompt {
+    /// The question, such as `Password: ` or `Verification code: `.
+    pub text: String,
+    /// Whether the answer may be shown as it is typed. When false, hide it
+    /// (a password or one-time code).
+    pub echo: bool,
 }

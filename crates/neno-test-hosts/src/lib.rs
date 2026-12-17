@@ -161,9 +161,16 @@ impl Host {
     /// Starts a Host of `distro`, building its image first if needed, and
     /// waits until its sshd answers.
     pub fn start(distro: Distro) -> io::Result<Host> {
+        Host::start_with_sshd_options(distro, &[])
+    }
+
+    /// Like [`Host::start`], with extra arguments for sshd, such as
+    /// `["-o", "KbdInteractiveAuthentication=yes"]`. Options given on the
+    /// command line override sshd's configuration files.
+    pub fn start_with_sshd_options(distro: Distro, sshd_options: &[&str]) -> io::Result<Host> {
         let image = ensure_image(distro)?;
         ensure_network()?;
-        let output = podman(&[
+        let mut args = vec![
             "run",
             "--detach",
             "--network",
@@ -173,7 +180,18 @@ impl Host {
             "--label",
             "neno-test-host",
             &image,
-        ])?;
+        ];
+        if !sshd_options.is_empty() {
+            // The image's own entry point, plus the options.
+            args.extend([
+                "sh",
+                "-c",
+                "mkdir -p /run/sshd && exec /usr/sbin/sshd -D -e \"$@\"",
+                "sshd",
+            ]);
+            args.extend_from_slice(sshd_options);
+        }
+        let output = podman(&args)?;
         let id = checked_stdout(output, "podman run")?;
         let mut host = Host {
             distro,
