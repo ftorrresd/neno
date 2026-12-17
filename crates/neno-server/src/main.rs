@@ -35,7 +35,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Print this Release's identity.
-    Version,
+    Version {
+        /// Also print the SHA-256 of this binary, which installers compare
+        /// with the digest they expect before activating a Release.
+        #[arg(long)]
+        sha256: bool,
+    },
     /// Create, list, name, attach and terminate Sessions.
     Session {
         #[command(subcommand)]
@@ -109,10 +114,7 @@ enum SessionCommand {
 
 fn main() -> ExitCode {
     match Cli::parse().command {
-        Command::Version => {
-            print!("{}", ReleaseIdentity::current());
-            ExitCode::SUCCESS
-        }
+        Command::Version { sha256 } => version(sha256),
         Command::Session { command } => match command {
             SessionCommand::Create {
                 cols,
@@ -140,6 +142,20 @@ fn main() -> ExitCode {
         }),
         Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
     }
+}
+
+fn version(sha256: bool) -> ExitCode {
+    print!("{}", ReleaseIdentity::current());
+    if sha256 {
+        match release::own_sha256() {
+            Ok(digest) => println!("sha256: {digest}"),
+            Err(error) => {
+                eprintln!("neno-server: cannot read its own binary: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn create(cols: u16, rows: u16, name: Option<String>, replay_buffer: usize) -> ExitCode {
