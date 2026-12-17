@@ -93,6 +93,9 @@ pub struct WorkerArgs {
     pub name: Option<String>,
     /// How the Session's screen is saved.
     pub saving: SavingOptions,
+    /// Recover the Interrupted Session whose directory this is, instead of
+    /// starting a new one (see [`crate::recover`]).
+    pub recover: bool,
 }
 
 /// Runs a Session until its shell exits.
@@ -225,10 +228,6 @@ impl Worker {
     fn start(args: &WorkerArgs) -> io::Result<Worker> {
         let layout = Layout::from_env()?;
         let session = SessionId::parse(&args.session).map_err(io::Error::other)?;
-        let name = match &args.name {
-            Some(name) => session_name(name).map_err(io::Error::other)?,
-            None => None,
-        };
         let dir = layout.session_dir(&session);
         if !dir.is_dir() {
             return Err(io::Error::other(format!(
@@ -236,11 +235,52 @@ impl Worker {
                 dir.display()
             )));
         }
+        // Recovering: what the Session's last worker recorded.
+        let previous = if args.recover {
+            Some(SessionRecord::read(&dir)?)
+        } else {
+            None
+        };
+        let name = match (&previous, &args.name) {
+            (Some(previous), _) => previous.name.clone(),
+            (None, Some(name)) => session_name(name).map_err(io::Error::other)?,
+            (None, None) => None,
+        };
         let size = Size {
             cols: args.cols.max(1),
             rows: args.rows.max(1),
         };
         let mut login = LoginShell::for_session(&session)?;
+        if let Some(cwd) = previous.as_ref().and_then(|previous| previous.cwd.as_ref()) {
+            if cwd.is_dir() {
+                login.cwd = cwd.clone();
+            } else {
+                log(format_args!(
+                    "the Session's working directory {} is gone; its shell starts in {}",
+                    cwd.display(),
+                    login.cwd.display()
+                ));
+            }
+        }
+        // A Recovered Session starts a generation that neither its record
+        // nor its saved files have seen.
+        let generation = match &previous {
+            None => sync::FIRST_GENERATION,
+            Some(previous) => {
+                let saved = crate::saved::SavedFiles::list(&dir)?;
+                let newest_saved = saved
+                    .snapshots
+                    .iter()
+                    .chain(&saved.journals)
+                    .map(|position| position.generation)
+                    .max();
+                previous
+                    .generation
+                    .unwrap_or(sync::FIRST_GENERATION)
+                    .max(newest_saved.unwrap_or(sync::FIRST_GENERATION))
+                    + 1
+            }
+        };
         let integration =
             integration::prepare(&dir, &login.path).map(|(injection, integration)| {
                 login.args = injection.args;
@@ -260,15 +300,20 @@ impl Worker {
             .map_err(io::Error::other)?;
         let listener = Listener::bind(&layout, &session)?;
         // Written before the record, whose directory sync covers it.
-        let saving = Saving::start(&dir, &session, args.saving, sync::FIRST_GENERATION, size)?;
+        let saving = Saving::start(&dir, &session, args.saving, generation, size)?;
         let record = SessionRecord {
             format: SessionRecord::FORMAT,
             session_id: session.as_str().to_owned(),
             release_id: ReleaseIdentity::current().release_id.to_owned(),
-            created_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            created_at: previous.as_ref().map_or_else(
+                || {
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                },
+                |previous| previous.created_at,
+            ),
             socket: listener.path.clone(),
             worker: ProcessIdentity::current()?,
             shell: ShellRecord {
@@ -278,11 +323,16 @@ impl Worker {
             name,
             cwd: Some(login.cwd.clone()),
             presentation: None,
-            generation: Some(sync::FIRST_GENERATION),
+            generation: Some(generation),
         };
         record.write(&dir)?;
         log(format_args!(
-            "Session {session} running {} (pid {shell_pid}), listening at {}",
+            "Session {session} {} {} (pid {shell_pid}), generation {generation}, listening at {}",
+            if args.recover {
+                "Recovered with"
+            } else {
+                "running"
+            },
             login.path.display(),
             listener.path.display()
         ));
@@ -300,7 +350,7 @@ impl Worker {
                 terminal,
                 size,
                 presentation,
-                generation: sync::FIRST_GENERATION,
+                generation,
                 sequence: 0,
                 replay: ReplayBuffer::new(args.replay_buffer),
                 saving,

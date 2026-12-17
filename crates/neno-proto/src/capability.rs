@@ -1,0 +1,22 @@
+//! The capabilities a bridge announces in its `Hello`. A Client turns on
+//! what the server it talks to offers (ADR 0009); a later Release adds
+//! names here and never changes what one means.
+
+/// The control channel lists, creates, renames and terminates Sessions
+/// (`ListSessions`, `CreateSession`, and `RenameSession` and `Terminate`
+/// with a `session_id`).
+pub const SESSIONS: &str = "sessions";
+
+/// A channel whose first request is `Attach` carries that Session's
+/// stream.
+pub const ATTACH: &str = "attach";
+
+/// Attaching an Interrupted Session Recovers it.
+pub const RECOVER: &str = "recover";
+
+/// `GetStorage`, and `CreateSession` refused while the total storage quota
+/// is used up.
+pub const STORAGE: &str = "storage";
+
+/// Everything a bridge of this Release offers.
+pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE];

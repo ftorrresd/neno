@@ -1,6 +1,7 @@
 //! `neno-server`: the program neno installs on each Host.
 
 mod attach;
+mod bridge;
 mod connect;
 mod create;
 mod export;
@@ -9,9 +10,11 @@ mod in_session;
 mod layout;
 mod query_filter;
 mod record;
+mod recover;
 mod release;
 mod saved;
 mod sessions;
+mod storage;
 mod worker;
 
 use std::ffi::OsString;
@@ -69,6 +72,21 @@ enum Command {
         storage_quota: u64,
         #[arg(long, default_value_t = default_snapshot_interval_ms())]
         snapshot_interval_ms: u64,
+        /// Recover the Interrupted Session whose directory this is.
+        #[arg(long)]
+        recover: bool,
+    },
+    /// Serve a Client on stdin and stdout: list, create and attach this
+    /// machine's Sessions. Clients start it over SSH.
+    Bridge {
+        /// Speak the bridge protocol on stdin and stdout (the only way
+        /// today).
+        #[arg(long, required = true)]
+        stdio: bool,
+        /// The most bytes neno's saved state on this machine may take
+        /// before new Sessions are refused.
+        #[arg(long, default_value_t = storage::DEFAULT_TOTAL_QUOTA)]
+        storage_quota: u64,
     },
     /// The `neno` command inside Sessions (run by the shell integration's
     /// `neno` function).
@@ -195,6 +213,7 @@ fn main() -> ExitCode {
             name,
             storage_quota,
             snapshot_interval_ms,
+            recover,
         } => worker::run(WorkerArgs {
             session,
             cols,
@@ -205,7 +224,12 @@ fn main() -> ExitCode {
                 storage_quota,
                 snapshot_interval: Duration::from_millis(snapshot_interval_ms),
             },
+            recover,
         }),
+        Command::Bridge {
+            stdio: _,
+            storage_quota,
+        } => bridge::run(bridge::BridgeArgs { storage_quota }),
         Command::Neno { args } => in_session::run(args),
         Command::ExecShell { shell, args } => worker::shell::exec_login_shell(&shell, &args),
     }

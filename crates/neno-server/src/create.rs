@@ -71,20 +71,44 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
         }
     };
     let session_dir = layout.session_dir(&session);
-    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options);
+    let result = start_worker(&session, &session_dir.join(LOG_FILE), &options, false);
     if result.is_err() {
         let _ = fs::remove_dir_all(&session_dir);
     }
     result.map(|()| session)
 }
 
+/// Starts a fresh worker for an Interrupted Session in its existing
+/// directory, which keeps its state whatever happens. Only
+/// [`crate::recover`] calls this, under the Session's lock. `size` is the
+/// attacher's; the worker starts at 80 × 24 otherwise.
+pub fn recover_worker(
+    layout: &Layout,
+    session: &SessionId,
+    size: Option<(u16, u16)>,
+) -> io::Result<()> {
+    let (cols, rows) = size.unwrap_or((80, 24));
+    let options = CreateOptions {
+        cols,
+        rows,
+        replay_buffer: crate::worker::DEFAULT_REPLAY_BUFFER,
+        name: None,
+        // Not recorded: a Recovered Session saves with the defaults.
+        saving: SavingOptions::default(),
+    };
+    let log = layout.session_dir(session).join(LOG_FILE);
+    start_worker(session, &log, &options, true)
+}
+
 fn start_worker(
     session: &SessionId,
     log: &std::path::Path,
     options: &CreateOptions,
+    recover: bool,
 ) -> io::Result<()> {
     let log = OpenOptions::new()
-        .create_new(true)
+        .create_new(!recover)
+        .create(recover)
         .append(true)
         .mode(0o600)
         .open(log)?;
@@ -100,6 +124,9 @@ fn start_worker(
             "--snapshot-interval-ms",
             &options.saving.snapshot_interval.as_millis().to_string(),
         ]);
+    if recover {
+        command.arg("--recover");
+    }
     if let Some(name) = &options.name {
         // One argument, so a name starting with `-` isn't taken for an option.
         command.arg(format!("--name={name}"));
