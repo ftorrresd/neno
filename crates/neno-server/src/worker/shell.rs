@@ -21,6 +21,8 @@ pub const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/us
 pub struct LoginShell {
     /// The shell program (`$SHELL`).
     pub path: PathBuf,
+    /// Its arguments after `argv[0]` (none for a plain login shell).
+    pub args: Vec<OsString>,
     /// Its whole environment.
     pub env: Vec<(String, OsString)>,
     /// Where it starts: the home directory, or `/` if that is missing.
@@ -67,7 +69,12 @@ impl LoginShell {
         } else {
             PathBuf::from("/")
         };
-        Ok(LoginShell { path, env, cwd })
+        Ok(LoginShell {
+            path,
+            args: Vec::new(),
+            env,
+            cwd,
+        })
     }
 }
 
@@ -96,16 +103,18 @@ fn passwd_entry(uid: u32) -> Option<Passwd> {
     })
 }
 
-/// `neno-server exec-shell <shell>`: the worker starts this on the PTY's
-/// slave side. It becomes a new session leader with the PTY as its
-/// controlling terminal, then replaces itself with `<shell>` as a login shell
-/// (`argv[0]` = `-<name>`), keeping the environment it was given.
+/// `neno-server exec-shell <shell> [ARGS]...`: the worker starts this on the
+/// PTY's slave side. It becomes a new session leader with the PTY as its
+/// controlling terminal, then replaces itself with `<shell> ARGS` as a login
+/// shell (`argv[0]` = `-<name>`), keeping the environment it was given.
+/// If that fails it starts a plain `/bin/sh` login shell, without the
+/// arguments and without `ENV`, which only made sense to `<shell>`.
 ///
 /// This step exists because only the child can make itself a session leader
 /// and take a controlling terminal, and std's `pre_exec` hook is `unsafe`.
 /// It also undoes signals ignored by whoever created the Session (`nohup`,
 /// say), which would otherwise survive `exec` into every program in it.
-pub fn exec_login_shell(shell: &Path) -> ExitCode {
+pub fn exec_login_shell(shell: &Path, args: &[OsString]) -> ExitCode {
     reset_signal_dispositions();
     if let Err(error) = rustix::process::setsid() {
         eprintln!("neno: cannot start a new session: {error}");
@@ -113,12 +122,12 @@ pub fn exec_login_shell(shell: &Path) -> ExitCode {
     if let Err(error) = rustix::process::ioctl_tiocsctty(io::stdin()) {
         eprintln!("neno: cannot take the terminal: {error}");
     }
-    let error = login_command(shell).exec();
+    let error = login_command(shell).args(args).exec();
     eprintln!(
         "neno: cannot start {}: {error}; starting /bin/sh instead",
         shell.display()
     );
-    let error = login_command(Path::new("/bin/sh")).exec();
+    let error = login_command(Path::new("/bin/sh")).env_remove("ENV").exec();
     eprintln!("neno: cannot start /bin/sh: {error}");
     ExitCode::from(127)
 }

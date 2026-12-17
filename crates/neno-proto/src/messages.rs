@@ -71,8 +71,9 @@
 //! message DescribeSession {}
 //! message SessionInfo {
 //!   string session_id = 1; string name = 2; string release_id = 3;
-//!   bytes cwd = 4; uint32 attachers = 5;
+//!   bytes cwd = 4; uint32 attachers = 5; PromptState prompt = 40;
 //! }
+//! message PromptState { string shell = 1; uint64 prompts = 2; int32 exit_status = 3; }
 //! message RenameSession { string name = 1; string session_id = 60; }
 //! message SessionChanged { string name = 1; }
 //! message Terminate { string session_id = 60; }
@@ -733,6 +734,26 @@ pub struct SessionInfo {
     /// How many connections are attached.
     #[prost(uint32, tag = "5")]
     pub attachers: u32,
+    /// What the shell's integration last reported at a prompt; absent until
+    /// it has reported one, and for shells without an integration.
+    #[prost(message, optional, tag = "40")]
+    pub prompt: Option<PromptState>,
+}
+
+/// What a Session's shell integration reports at each prompt, as the worker
+/// last heard it.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PromptState {
+    /// The shell whose integration reports: `bash`.
+    #[prost(string, tag = "1")]
+    pub shell: String,
+    /// How many prompts the shell has reported. Each prompt counts, an
+    /// empty command line too.
+    #[prost(uint64, tag = "2")]
+    pub prompts: u64,
+    /// The exit status of the last command, as the prompt saw it (`$?`).
+    #[prost(int32, tag = "3")]
+    pub exit_status: i32,
 }
 
 /// Gives the Session a name, or removes it when `name` is empty. The worker
