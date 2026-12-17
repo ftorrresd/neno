@@ -40,8 +40,9 @@ pub use frame::{
     frame_len, read_frame, write_frame,
 };
 pub use messages::{
-    Attach, Attached, Body, Detach, Detached, Envelope, Error, ErrorCode, Hello, Input, Output,
-    Resize, SessionEnded,
+    Appearance, Attach, Attached, Body, ClipboardContent, ClipboardLocation, ClipboardWrite,
+    Detach, Detached, Envelope, Error, ErrorCode, Hello, Input, Output, PresentationFacts, Resize,
+    SessionEnded,
 };
 
 /// The revision of the bridge protocol this Release speaks. Within a Client's

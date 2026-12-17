@@ -5,8 +5,8 @@
 use std::io::Cursor;
 
 use neno_proto::{
-    Body, Detach, Envelope, ErrorCode, FrameError, Input, MAX_FRAME_LEN, decode_payload,
-    encode_frame, frame_len, read_frame,
+    Appearance, Body, ClipboardWrite, Detach, Envelope, ErrorCode, FrameError, Input,
+    MAX_FRAME_LEN, PresentationFacts, decode_payload, encode_frame, frame_len, read_frame,
 };
 
 #[test]
@@ -131,4 +131,44 @@ fn a_stream_that_ends_inside_a_frame_is_an_error() {
         }
         other => panic!("expected an unexpected EOF, got {other:?}"),
     }
+}
+
+#[test]
+fn presentation_facts_and_clipboard_writes_have_their_own_field_numbers() {
+    let facts = encode_frame(&Envelope::event(Body::PresentationFacts(
+        PresentationFacts::default(),
+    )))
+    .unwrap();
+    let clipboard = encode_frame(&Envelope::event(Body::ClipboardWrite(
+        ClipboardWrite::default(),
+    )))
+    .unwrap();
+
+    // Worked by hand: version = 1, then field 30 (presentation facts) or
+    // field 31 (clipboard write), each an empty message; the tag of a
+    // length-delimited field N is the varint (N << 3) | 2.
+    assert_eq!(facts, [0, 0, 0, 5, 0x08, 0x01, 0xf2, 0x01, 0x00]);
+    assert_eq!(clipboard, [0, 0, 0, 5, 0x08, 0x01, 0xfa, 0x01, 0x00]);
+}
+
+#[test]
+fn presentation_facts_read_back_with_every_colour() {
+    let sent = Envelope::event(Body::PresentationFacts(PresentationFacts {
+        background: 0x1a1b26,
+        foreground: 0xc0caf5,
+        cursor: 0xc0caf5,
+        palette: (0..256).map(|index| index * 0x010101).collect(),
+        cell_width: 9,
+        cell_height: 18,
+        appearance: Appearance::Dark as i32,
+    }));
+
+    let received = decode_payload(&encode_frame(&sent).unwrap()[4..]).unwrap();
+
+    assert_eq!(received, sent);
+    let Some(Body::PresentationFacts(facts)) = received.body else {
+        unreachable!()
+    };
+    assert_eq!(facts.appearance(), Appearance::Dark);
+    assert_eq!(facts.palette.len(), 256);
 }
