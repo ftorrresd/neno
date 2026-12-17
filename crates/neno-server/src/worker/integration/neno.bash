@@ -31,6 +31,12 @@ __neno_prompt() {
     builtin return "$__neno_status"
 }
 
+# The `neno` command. It runs the Session's own Release of neno-server, so
+# PATH needs no change. The login files may define their own `neno`.
+neno() {
+    "$__neno_server" neno "$@"
+}
+
 # Back to bash's normal mode. Starting in POSIX mode also turned on
 # inherit_errexit (bash 4.4 and later), which leaving POSIX mode keeps.
 builtin set +o posix

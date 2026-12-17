@@ -143,6 +143,11 @@ fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
     let mut text = b"# Written by neno-server for this Session.\n".to_vec();
     assign(&mut text, "__neno_reports", reports.as_os_str());
     assign(&mut text, "__neno_history", history.as_os_str());
+    assign(
+        &mut text,
+        "__neno_server",
+        std::env::current_exe()?.as_os_str(),
+    );
     text.extend_from_slice(BASH_SCRIPT.as_bytes());
     write_atomically(dir, BASH_FILE, &text)?;
     Ok((

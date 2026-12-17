@@ -370,3 +370,34 @@ fn the_session_s_own_history_is_deleted_when_the_session_ends() {
         "echo kept\nexit\n"
     );
 }
+
+#[test]
+fn sessions_have_a_neno_command_and_path_is_left_alone() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let shell = attacher.shell_pid();
+    let release = proc_list(shell, "environ")
+        .into_iter()
+        .find_map(|var| var.strip_prefix("NENO_RELEASE_ID=").map(str::to_owned))
+        .unwrap();
+
+    attacher.type_bytes(b"echo \"neno is a $(type -t neno)\"\n");
+    attacher.wait_for_line("neno's type", |line| line == "neno is a function");
+    attacher.type_bytes(b"neno version | grep release-id\n");
+    attacher.wait_for_line("the Release", |line| {
+        line == format!("release-id: {release}")
+    });
+    attacher.type_bytes(b"neno no-such-thing 2>/dev/null; echo \"status=$?\"\n");
+    attacher.wait_for_line("an unknown command's status", |line| line == "status=2");
+    attacher.type_bytes(b"neno | head -1\n");
+    attacher.wait_for_line("the usage", |line| {
+        line.starts_with("neno's commands inside a Session")
+    });
+
+    // PATH is what the login files made it (the plain-shell comparison
+    // checks it against bash without neno).
+    attacher.type_bytes(b"echo \"path=$PATH\"\n");
+    let path = attacher.wait_for_line("PATH", |line| line.starts_with("path="));
+    assert!(!path.contains("neno"), "{path}");
+}
