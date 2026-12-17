@@ -11,30 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::Sandbox;
 use common::bash::{STARSHIP_LIKE, assert_same_state, dump_state, prompts_drawn, shell_state};
-
-/// The directories of this sandbox's Sessions.
-fn session_dir(sandbox: &Sandbox, session: &str) -> PathBuf {
-    let machines = sandbox.state_home.join("neno/machines");
-    let machine = fs::read_dir(&machines)
-        .unwrap()
-        .next()
-        .expect("a machine directory")
-        .unwrap()
-        .path();
-    machine.join("sessions").join(session)
-}
-
-/// A NUL-separated `/proc/<pid>/<file>`, as a list.
-fn proc_list(pid: u32, file: &str) -> Vec<String> {
-    let bytes = fs::read(format!("/proc/{pid}/{file}")).unwrap();
-    bytes
-        .split(|&b| b == 0)
-        .filter(|item| !item.is_empty())
-        .map(|item| String::from_utf8_lossy(item).into_owned())
-        .collect()
-}
+use common::{Sandbox, proc_list};
 
 fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
@@ -62,7 +40,7 @@ fn bash_starts_in_posix_mode_with_neno_s_script_and_reads_the_login_files() {
         .find_map(|var| var.strip_prefix("ENV="))
         .expect("bash starts with ENV set");
     assert!(
-        Path::new(script).starts_with(session_dir(&sandbox, &session)),
+        Path::new(script).starts_with(sandbox.session_dir(&session)),
         "ENV={script} is not in the Session's private directory"
     );
 
@@ -134,22 +112,8 @@ fn bash_starts_up_like_a_plain_login_shell() {
     );
 }
 
-/// What `session list` knows about the Session's prompt: the number of
-/// prompts reported so far, and the exit status the last one reported.
-fn prompt_report(sandbox: &Sandbox, session: &str) -> Option<(u64, i64)> {
-    let listed = sandbox.listed(session)?;
-    let prompt = &listed["prompt"];
-    Some((prompt["prompts"].as_u64()?, prompt["exit_status"].as_i64()?))
-}
-
-/// Waits until the Session has reported more than `after` prompts, and
-/// returns the latest report and the Session's listed directory.
 fn next_prompt(sandbox: &Sandbox, session: &str, after: u64) -> ((u64, i64), String) {
-    common::wait_for("a prompt report", || {
-        let report = prompt_report(sandbox, session).filter(|&(prompts, _)| prompts > after)?;
-        let cwd = sandbox.listed(session)?["cwd"].as_str()?.to_owned();
-        Some((report, cwd))
-    })
+    sandbox.next_prompt(session, after)
 }
 
 #[test]
@@ -178,18 +142,13 @@ fn each_prompt_tells_the_worker_how_the_last_command_ended_and_where_the_shell_i
     assert_eq!(status, 0);
 }
 
-/// Types each command and waits for the prompt that follows it.
 fn run_commands(
     sandbox: &Sandbox,
     session: &str,
     attacher: &mut common::Attacher,
     commands: &[&str],
 ) {
-    let (mut prompts, _) = next_prompt(sandbox, session, 0).0;
-    for command in commands {
-        attacher.type_bytes(format!("{command}\n").as_bytes());
-        prompts = next_prompt(sandbox, session, prompts).0.0;
-    }
+    sandbox.run_commands(session, attacher, commands);
 }
 
 #[test]
@@ -219,7 +178,7 @@ fn each_command_goes_to_the_session_s_history_and_the_user_s_history_file() {
         ],
     );
 
-    let session_history = session_dir(&sandbox, &session).join("shell/bash_history");
+    let session_history = sandbox.session_dir(&session).join("shell/bash_history");
     let wanted = "echo one\nfor i in 1 2; do echo $i; done\necho two\n";
     assert_eq!(fs::read_to_string(&session_history).unwrap(), wanted);
     // The user's file has them while the Session runs, after what it had.
@@ -263,7 +222,7 @@ fn the_session_s_own_history_is_deleted_when_the_session_ends() {
     let session = sandbox.create_session();
     let mut attacher = sandbox.attach(&session);
     run_commands(&sandbox, &session, &mut attacher, &["echo kept"]);
-    let session_history = session_dir(&sandbox, &session).join("shell/bash_history");
+    let session_history = sandbox.session_dir(&session).join("shell/bash_history");
     assert_eq!(fs::read_to_string(&session_history).unwrap(), "echo kept\n");
 
     attacher.type_bytes(b"exit\n");

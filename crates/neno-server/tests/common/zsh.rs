@@ -1,0 +1,90 @@
+//! Comparing neno's zsh with a plain login zsh: the same binary under
+//! another name, which neno starts without its integration.
+
+/// A command line that dumps a zsh's state to `~/state-<name>`, renamed
+/// into place when done: variables, functions, aliases, options, traps,
+/// flags and umask. It loads `zsh/parameter` first, which neno's hooks
+/// load and a plain zsh loads when first asked for `$options` and the like.
+pub fn dump_state(name: &str) -> String {
+    format!(
+        "{{ zmodload zsh/parameter; typeset -p; for f in ${{(ok)functions}}; do print -r -- \"function $f ${{(q)functions[$f]}}\"; done; \
+         alias -L; setopt | sed 's/^/setopt /'; trap; print -r -- \"flags=$-\"; \
+         print -r -- \"umask=$(umask)\"; }} >~/.state-{name} 2>&1; mv ~/.state-{name} ~/state-{name}"
+    )
+}
+
+/// Variables that differ between any two shells, or that only say which
+/// program runs or how it was started.
+const DYNAMIC: &[&str] = &[
+    "0",
+    "_",
+    "argv",
+    "EPOCHREALTIME",
+    "EPOCHSECONDS",
+    "HISTCMD",
+    "LINENO",
+    "NENO_SESSION_ID",
+    "OLDPWD",
+    "PPID",
+    "RANDOM",
+    "SECONDS",
+    "SHELL",
+    "TTY",
+    "TTYIDLE",
+    "ZSH_ARGZERO",
+    "ZSH_NAME",
+    "ZSH_SUBSHELL",
+    "pipestatus",
+];
+
+/// neno's hooks are in these, by design.
+const HOOKS: &[&str] = &[
+    "precmd_functions",
+    "preexec_functions",
+    "zshaddhistory_functions",
+];
+
+/// The variable or function an entry of a dump is about.
+fn entry_name(entry: &str) -> Option<&str> {
+    let rest = entry
+        .strip_prefix("typeset ")
+        .or_else(|| entry.strip_prefix("export "))
+        .or_else(|| entry.strip_prefix("function "))?;
+    // Flags, such as `-i10`, come first.
+    let word = rest.split(' ').find(|word| !word.starts_with('-'))?;
+    Some(word.split('=').next().unwrap_or(word))
+}
+
+/// Checks that neno's zsh ended up like the plain one, apart from neno's own
+/// functions and variables, its hooks, and what differs between any two
+/// shells.
+pub fn assert_same_state(neno_dump: &str, plain_dump: &str) {
+    let comparable = |dump: &str| -> Vec<String> {
+        dump.lines()
+            .filter(|entry| match entry_name(entry) {
+                Some(name) => {
+                    !DYNAMIC.contains(&name)
+                        && !HOOKS.contains(&name)
+                        && !name.starts_with("__neno")
+                        && name != "neno"
+                }
+                None => true,
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    let (neno_state, plain_state) = (comparable(neno_dump), comparable(plain_dump));
+    let neno_only: Vec<&String> = neno_state
+        .iter()
+        .filter(|entry| !plain_state.contains(entry))
+        .collect();
+    let plain_only: Vec<&String> = plain_state
+        .iter()
+        .filter(|entry| !neno_state.contains(entry))
+        .collect();
+    assert!(
+        neno_only.is_empty() && plain_only.is_empty(),
+        "neno's zsh differs from a plain login zsh:\nonly in neno's: {neno_only:#?}\n\
+         only in the plain one: {plain_only:#?}"
+    );
+}
