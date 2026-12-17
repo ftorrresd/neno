@@ -1,0 +1,739 @@
+# The bundled Theme catalogue (ADR 0015).
+#
+# Every bundled Theme is generated at build time by `build.rs` from a file of
+# its family's official source, taken verbatim at a pinned commit and kept
+# under `upstream/<source>/<path in the repository>`. Nothing here is a
+# hand-copied colour: each Theme names the upstream file and says where in
+# it each colour is.
+#
+# - [source.<id>]: one upstream repository at a pinned commit, its licence,
+#   and the SHA-256 of every file taken from it. `build.rs` refuses to build
+#   when a vendored file doesn't match its hash. The licence texts live in
+#   the repository's `licenses/` directory (paths below are relative to it),
+#   and `licenses/README.md` lists every Theme with its source and commit.
+# - [[theme]]: one bundled Theme, read from one upstream file in one of
+#   three formats:
+#   - "ghostty": a Ghostty theme file, read like a user's.
+#   - "json": JSON (comments and trailing commas allowed, as in VS Code
+#     themes). Colours are found by JSON pointer under `root`, through a
+#     [mapping.<id>] or an inline [theme.colours] table. Where a list of
+#     pointers is given, the first that exists wins. `#rrggbbaa` colours are
+#     composited over the Theme's background, as the editors that use them do.
+#   - "named": colours named in a text file, found line by line with the
+#     source's regular expressions (first group: the name; second: a colour,
+#     with or without `#`, or another name). [theme.colours] then picks names.
+#     `lines` limits the search to inclusive line ranges, for files that
+#     reuse names.
+#
+# To update a family: vendor its files at the new commit
+# (https://raw.githubusercontent.com/<owner>/<repo>/<commit>/<path>), update
+# `commit` and the hashes, update `licenses/README.md`, and run
+# `NENO_NETWORK_TESTS=1 cargo test -p neno-theme --test upstream`, which
+# checks every vendored file against its source.
+
+# ---------------------------------------------------------------- sources --
+
+[source.dracula]
+family = "Dracula"
+repository = "https://github.com/dracula/ghostty"
+commit = "b0e64590232331d9837c82cc1c5138e11ea39f76"
+licence = "MIT"
+licence-files = ["themes/dracula/LICENSE"]
+files = { "dracula" = "edc3e75c13daaeb3fa3ec837800a5172564cc091a125ac7a3d7c2941424a1be5" }
+
+# Alucard, Dracula's light variant, has no Ghostty port; its foot port is
+# the official one with terminal colours.
+[source.alucard]
+family = "Dracula"
+repository = "https://github.com/dracula/foot"
+commit = "3a9b7d6d1ec35e738caed094dd67003ecdcbf14d"
+licence = "MIT"
+licence-files = ["themes/alucard/LICENSE"]
+files = { "alucard.ini" = "2b89803f05f425663b112f056ed65b0fda777bce39b7d2aebf470d2acc0b3237" }
+patterns = ['''^(\w+)=([0-9A-Fa-f]{6})\b''']
+
+# The MIT VS Code original, not the Apache-2.0 neovim port. Its themes are
+# Tokyo Night, Tokyo Night Storm and Tokyo Night Light; Moon and Day exist
+# only in the neovim port.
+[source.tokyo-night]
+family = "Tokyo Night"
+repository = "https://github.com/enkia/tokyo-night-vscode-theme"
+commit = "7c0f11eaef322f293621ca7befe462214b7ea468"
+licence = "MIT"
+licence-files = ["themes/tokyo-night/LICENSE.txt"]
+
+[source.tokyo-night.files]
+"themes/tokyo-night-color-theme.json" = "e08d77c898ead9ed129dc18ff4f841e2353477e69ccd6fa7d0610561c31da4d8"
+"themes/tokyo-night-storm-color-theme.json" = "d190b57f2fa662233adc5c8f6e7aeac15330452a0569a2086b979b92b7ce6cea"
+"themes/tokyo-night-light-color-theme.json" = "80273128d232d645cbdf8b5bb8c7c7dfddb9f8825588117cdf84c3a98724b050"
+
+[source.rose-pine]
+family = "Rosé Pine"
+repository = "https://github.com/rose-pine/ghostty"
+commit = "0ed1d24ea1baba810dd3381eeee4648b1edb3720"
+licence = "MIT"
+licence-files = ["themes/rose-pine/LICENSE"]
+
+[source.rose-pine.files]
+"dist/rose-pine" = "23075d6407b3e9f0dd2a7f9d67555deedc2e31805ddde34a03d6a66725f86197"
+"dist/rose-pine-moon" = "09969baac980a7e1bbaed18b681aee0cb8063579ebced9e330ccc4ae5ee04419"
+"dist/rose-pine-dawn" = "fd7fcaabcc6e33827f7a87e28df532f463df50e2dd384ca734e3963ee3fbf5a7"
+
+[source.catppuccin]
+family = "Catppuccin"
+repository = "https://github.com/catppuccin/ghostty"
+commit = "92b40c1137b647bdc21f999c098d19d3f59a0227"
+licence = "MIT"
+licence-files = ["themes/catppuccin/LICENSE"]
+
+[source.catppuccin.files]
+"themes/catppuccin-latte.conf" = "6adc16db2439048e558dc7e5c84f89ee1023508554e3d9c2b28dec35a626c402"
+"themes/catppuccin-frappe.conf" = "a3580eb154e32cf751dc4c653e5a06c280eea7297a0b87561c09d69e83bb0c3f"
+"themes/catppuccin-macchiato.conf" = "cbf5a85448994dacb27d552c27b74b609638d39ebf1397a6d74c16c59a3fa6e3"
+"themes/catppuccin-mocha.conf" = "b702725c971bf427f614362ab962e6a81690b1a922370bd80b177425ff978199"
+
+# The original Vim colour scheme. Its README and package.json state MIT; the
+# repository has no LICENSE file (see licenses/themes/gruvbox/NOTICE).
+[source.gruvbox]
+family = "Gruvbox"
+repository = "https://github.com/morhetz/gruvbox"
+commit = "ef8864bb42bf244f0295d1c5a403b27e3d139695"
+licence = "MIT"
+licence-files = ["themes/gruvbox/NOTICE", "themes/gruvbox/package.json"]
+files = { "colors/gruvbox.vim" = "55116926ba2b625837d9ae89349a5688d60d0b32acdbd8887e1c0d225f079c3d" }
+patterns = ['''let s:gb\.(\w+)\s*=\s*\['(#[0-9a-f]{6})''']
+
+[source.everforest]
+family = "Everforest"
+repository = "https://github.com/sainnhe/everforest"
+commit = "755cfac99d7390ca5c23de120a5145267e73f496"
+licence = "MIT"
+licence-files = ["themes/everforest/LICENSE"]
+files = { "autoload/everforest.vim" = "4ddab3c8d96e29310a21441a797e69a2c520ec074db9c20a7eaea866d8b5a8c4" }
+patterns = ['''^\s*\\ '(\w+)':\s*\['(#[0-9a-f]{6})''']
+
+[source.kanagawa]
+family = "Kanagawa"
+repository = "https://github.com/rebelot/kanagawa.nvim"
+commit = "bb85e4bfc8d89b0e62c8fa53ccdd13d12e2f77b3"
+licence = "MIT"
+licence-files = ["themes/kanagawa/LICENSE"]
+
+[source.kanagawa.files]
+"extras/ghostty/kanagawa-wave" = "f52da716fc190df8929184b9d545dab0d464036f7d0f189d5327f915a7174708"
+"extras/ghostty/kanagawa-dragon" = "85d55962236a061b06fa8ca58490288563f25c1e006b86c11c6ab461cf584db8"
+"extras/ghostty/kanagawa-lotus" = "522d21eabb45e6fc9a04463ce2ae6b7908f3107f627b8c2f53a055fb722b0d47"
+
+# Atom's One Dark and One Light define no terminal colours. Zed's port,
+# under Atom's MIT licence (© GitHub Inc.), is the maintained One with them.
+[source.one]
+family = "One"
+repository = "https://github.com/zed-industries/zed"
+commit = "7de85334f17d1260bd7b1ab88657028a2973f9d9"
+licence = "MIT"
+licence-files = ["themes/one/LICENSE"]
+files = { "assets/themes/one/one.json" = "ed6cf88015f2f9b39691315840cf0615f35cdc1be4a61f9f0dba8183fa427695" }
+
+# The theme JSON is built from @primer/primitives when the extension is
+# packaged, so it is taken from the published package of release v6.6.1.
+[source.github]
+family = "GitHub"
+repository = "https://github.com/primer/github-vscode-theme"
+commit = "ea6333326821e05eabdce55927450c3ba75b3f55"
+package = "https://open-vsx.org/api/GitHub/github-vscode-theme/6.6.1/file/GitHub.github-vscode-theme-6.6.1.vsix"
+package-sha256 = "0f6efa42ec7e097f9d430ac59290016cfaf61b8916840861ecb137570d016faf"
+licence = "MIT"
+licence-files = ["themes/github/LICENSE"]
+
+[source.github.files]
+"extension/themes/light-default.json" = "01f30302a5ee3f6f14c5f2b1ee2b66e6d839f07e58e2114c0aaed36f657bed52"
+"extension/themes/light-high-contrast.json" = "566296a6587efa3bbd51d610260e8fb70201501c9e01746289cdf23b2a862241"
+"extension/themes/light-colorblind.json" = "1368bd13d9985ced3d4ed9fa04854ec1d7a37067e3271b5848c3ea4084a93681"
+"extension/themes/dark-default.json" = "0945c29108889de9de9e176267db2fe9b453e3bc975cc8fd7f0fdcdff9dff4f8"
+"extension/themes/dark-high-contrast.json" = "c1ffcfa210ec59caafee9522d7838c63e4022073c03b1301951d34e105a05613"
+"extension/themes/dark-colorblind.json" = "e341a8cd11759fd7312139553b94c98a08ffe9d5a84be5a501720df7c464c944"
+"extension/themes/dark-dimmed.json" = "eea58cbd38fcd80969853a0312cf6384cd9affb9c361ead760e990d76808e993"
+
+# The palette table in the README is the canonical definition, including
+# each colour's terminal index (its "16/8" column).
+[source.solarized]
+family = "Solarized"
+repository = "https://github.com/altercation/solarized"
+commit = "62f656a02f93c5190a8753159e34b385588d5ff3"
+licence = "MIT"
+licence-files = ["themes/solarized/LICENSE"]
+files = { "README.md" = "f10571c994648365faab9c4f83bdd7699aa2cd056f111af5e29099c2673c5bc1" }
+patterns = ['''^\s+(\w+)\s+(#[0-9a-f]{6})\s+\d+/\d''']
+
+# Nord's official X resources port: the palette and its terminal mapping.
+[source.nord]
+family = "Nord"
+repository = "https://github.com/nordtheme/xresources"
+commit = "2e4d108bcf044d28469e098979bf6294329813fc"
+licence = "MIT"
+licence-files = ["themes/nord/license"]
+files = { "src/nord" = "dbb2f2edb871714fa2dd4a9bf64d80ed6a788e87fd28aff76b380b7c8614a650" }
+patterns = ['''^#define\s+(\w+)\s+(#[0-9A-Fa-f]{6})''', '''^\*\.(\w+):\s*(\w+)''']
+
+# --------------------------------------------------------------- mappings --
+
+# A VS Code colour theme. neno's terminal is the main surface, so it takes
+# the editor's background, text, cursor and selection; the 16 terminal
+# colours come from the integrated terminal's.
+[mapping.vscode]
+background = "/colors/editor.background"
+foreground = "/colors/editor.foreground"
+cursor = "/colors/editorCursor.foreground"
+selection-background = [
+    "/colors/editor.selectionBackground",
+    "/colors/list.activeSelectionBackground",
+]
+palette = [
+    "/colors/terminal.ansiBlack",
+    "/colors/terminal.ansiRed",
+    "/colors/terminal.ansiGreen",
+    "/colors/terminal.ansiYellow",
+    "/colors/terminal.ansiBlue",
+    "/colors/terminal.ansiMagenta",
+    "/colors/terminal.ansiCyan",
+    "/colors/terminal.ansiWhite",
+    "/colors/terminal.ansiBrightBlack",
+    "/colors/terminal.ansiBrightRed",
+    "/colors/terminal.ansiBrightGreen",
+    "/colors/terminal.ansiBrightYellow",
+    "/colors/terminal.ansiBrightBlue",
+    "/colors/terminal.ansiBrightMagenta",
+    "/colors/terminal.ansiBrightCyan",
+    "/colors/terminal.ansiBrightWhite",
+]
+
+# A Zed theme: its terminal colours, and the local player's cursor and
+# selection.
+[mapping.zed]
+background = "/style/terminal.background"
+foreground = "/style/terminal.foreground"
+cursor = "/style/players/0/cursor"
+selection-background = "/style/players/0/selection"
+palette = [
+    "/style/terminal.ansi.black",
+    "/style/terminal.ansi.red",
+    "/style/terminal.ansi.green",
+    "/style/terminal.ansi.yellow",
+    "/style/terminal.ansi.blue",
+    "/style/terminal.ansi.magenta",
+    "/style/terminal.ansi.cyan",
+    "/style/terminal.ansi.white",
+    "/style/terminal.ansi.bright_black",
+    "/style/terminal.ansi.bright_red",
+    "/style/terminal.ansi.bright_green",
+    "/style/terminal.ansi.bright_yellow",
+    "/style/terminal.ansi.bright_blue",
+    "/style/terminal.ansi.bright_magenta",
+    "/style/terminal.ansi.bright_cyan",
+    "/style/terminal.ansi.bright_white",
+]
+
+# ----------------------------------------------------------------- Themes --
+
+# Dracula ---------------------------------------------------------------------
+
+[[theme]]
+name = "Dracula"
+source = "dracula"
+file = "dracula"
+format = "ghostty"
+
+# foot's regularN/brightN are terminal colours 0-7 and 8-15. The file sets
+# no cursor or selection colours, so the Theme defaults apply.
+[[theme]]
+name = "Alucard"
+source = "alucard"
+file = "alucard.ini"
+format = "named"
+
+[theme.colours]
+background = "background"
+foreground = "foreground"
+palette = [
+    "regular0", "regular1", "regular2", "regular3",
+    "regular4", "regular5", "regular6", "regular7",
+    "bright0", "bright1", "bright2", "bright3",
+    "bright4", "bright5", "bright6", "bright7",
+]
+
+# Tokyo Night -----------------------------------------------------------------
+
+[[theme]]
+name = "Tokyo Night"
+source = "tokyo-night"
+file = "themes/tokyo-night-color-theme.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "Tokyo Night" }
+
+[[theme]]
+name = "Tokyo Night Storm"
+source = "tokyo-night"
+file = "themes/tokyo-night-storm-color-theme.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "Tokyo Night Storm" }
+
+[[theme]]
+name = "Tokyo Night Light"
+source = "tokyo-night"
+file = "themes/tokyo-night-light-color-theme.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "Tokyo Night Light" }
+
+# Rosé Pine -------------------------------------------------------------------
+
+[[theme]]
+name = "Rosé Pine"
+source = "rose-pine"
+file = "dist/rose-pine"
+format = "ghostty"
+
+[[theme]]
+name = "Rosé Pine Moon"
+source = "rose-pine"
+file = "dist/rose-pine-moon"
+format = "ghostty"
+
+[[theme]]
+name = "Rosé Pine Dawn"
+source = "rose-pine"
+file = "dist/rose-pine-dawn"
+format = "ghostty"
+
+# Catppuccin ------------------------------------------------------------------
+
+[[theme]]
+name = "Catppuccin Latte"
+source = "catppuccin"
+file = "themes/catppuccin-latte.conf"
+format = "ghostty"
+
+[[theme]]
+name = "Catppuccin Frappé"
+source = "catppuccin"
+file = "themes/catppuccin-frappe.conf"
+format = "ghostty"
+
+[[theme]]
+name = "Catppuccin Macchiato"
+source = "catppuccin"
+file = "themes/catppuccin-macchiato.conf"
+format = "ghostty"
+
+[[theme]]
+name = "Catppuccin Mocha"
+source = "catppuccin"
+file = "themes/catppuccin-mocha.conf"
+format = "ghostty"
+
+# Gruvbox ---------------------------------------------------------------------
+#
+# From colors/gruvbox.vim: `Normal` is fg1 on bg0, where bg0 is dark0_hard,
+# dark0 or dark0_soft by g:gruvbox_contrast_dark (light0_* for light), and
+# fg1 is light1 (dark1 for light). The cursor is reverse video. The
+# terminal colours are the ones it sets for Neovim (g:terminal_color_0-15):
+# bg0, the neutral accents, fg4 (light4 / dark4); then gray (gray_245 /
+# gray_244), the bright accents for dark or the faded ones for light, and
+# fg1. Selection is `Visual` with g:gruvbox_invert_selection off: bg3
+# (dark3 / light3) behind fg1.
+
+[[theme]]
+name = "Gruvbox Dark Hard"
+source = "gruvbox"
+file = "colors/gruvbox.vim"
+format = "named"
+
+[theme.colours]
+background = "dark0_hard"
+foreground = "light1"
+cursor = "light1"
+cursor-text = "dark0_hard"
+selection-background = "dark3"
+selection-foreground = "light1"
+palette = [
+    "dark0_hard", "neutral_red", "neutral_green", "neutral_yellow",
+    "neutral_blue", "neutral_purple", "neutral_aqua", "light4",
+    "gray_245", "bright_red", "bright_green", "bright_yellow",
+    "bright_blue", "bright_purple", "bright_aqua", "light1",
+]
+
+[[theme]]
+name = "Gruvbox Dark Medium"
+source = "gruvbox"
+file = "colors/gruvbox.vim"
+format = "named"
+
+[theme.colours]
+background = "dark0"
+foreground = "light1"
+cursor = "light1"
+cursor-text = "dark0"
+selection-background = "dark3"
+selection-foreground = "light1"
+palette = [
+    "dark0", "neutral_red", "neutral_green", "neutral_yellow",
+    "neutral_blue", "neutral_purple", "neutral_aqua", "light4",
+    "gray_245", "bright_red", "bright_green", "bright_yellow",
+    "bright_blue", "bright_purple", "bright_aqua", "light1",
+]
+
+[[theme]]
+name = "Gruvbox Dark Soft"
+source = "gruvbox"
+file = "colors/gruvbox.vim"
+format = "named"
+
+[theme.colours]
+background = "dark0_soft"
+foreground = "light1"
+cursor = "light1"
+cursor-text = "dark0_soft"
+selection-background = "dark3"
+selection-foreground = "light1"
+palette = [
+    "dark0_soft", "neutral_red", "neutral_green", "neutral_yellow",
+    "neutral_blue", "neutral_purple", "neutral_aqua", "light4",
+    "gray_245", "bright_red", "bright_green", "bright_yellow",
+    "bright_blue", "bright_purple", "bright_aqua", "light1",
+]
+
+[[theme]]
+name = "Gruvbox Light Hard"
+source = "gruvbox"
+file = "colors/gruvbox.vim"
+format = "named"
+
+[theme.colours]
+background = "light0_hard"
+foreground = "dark1"
+cursor = "dark1"
+cursor-text = "light0_hard"
+selection-background = "light3"
+selection-foreground = "dark1"
+palette = [
+    "light0_hard", "neutral_red", "neutral_green", "neutral_yellow",
+    "neutral_blue", "neutral_purple", "neutral_aqua", "dark4",
+    "gray_244", "faded_red", "faded_green", "faded_yellow",
+    "faded_blue", "faded_purple", "faded_aqua", "dark1",
+]
+
+[[theme]]
+name = "Gruvbox Light Medium"
+source = "gruvbox"
+file = "colors/gruvbox.vim"
+format = "named"
+
+[theme.colours]
+background = "light0"
+foreground = "dark1"
+cursor = "dark1"
+cursor-text = "light0"
+selection-background = "light3"
+selection-foreground = "dark1"
+palette = [
+    "light0", "neutral_red", "neutral_green", "neutral_yellow",
+    "neutral_blue", "neutral_purple", "neutral_aqua", "dark4",
+    "gray_244", "faded_red", "faded_green", "faded_yellow",
+    "faded_blue", "faded_purple", "faded_aqua", "dark1",
+]
+
+[[theme]]
+name = "Gruvbox Light Soft"
+source = "gruvbox"
+file = "colors/gruvbox.vim"
+format = "named"
+
+[theme.colours]
+background = "light0_soft"
+foreground = "dark1"
+cursor = "dark1"
+cursor-text = "light0_soft"
+selection-background = "light3"
+selection-foreground = "dark1"
+palette = [
+    "light0_soft", "neutral_red", "neutral_green", "neutral_yellow",
+    "neutral_blue", "neutral_purple", "neutral_aqua", "dark4",
+    "gray_244", "faded_red", "faded_green", "faded_yellow",
+    "faded_blue", "faded_purple", "faded_aqua", "dark1",
+]
+
+# Everforest ------------------------------------------------------------------
+#
+# autoload/everforest.vim defines palette1 (backgrounds) per contrast and
+# light/dark, and palette2 (text and accents) per light/dark; `lines` picks
+# the two that apply. From colors/everforest.vim: `Normal` is fg on bg0, the
+# cursor is reverse video, `Visual` is bg_visual behind unchanged text, and
+# the terminal colours (both halves the same) are black, red, green,
+# yellow, blue, purple, aqua, white, where black is bg3 and white fg for
+# dark, the other way round for light.
+
+[[theme]]
+name = "Everforest Dark Hard"
+source = "everforest"
+file = "autoload/everforest.vim"
+format = "named"
+lines = [[43, 57], [145, 161]]
+
+[theme.colours]
+background = "bg0"
+foreground = "fg"
+cursor = "fg"
+cursor-text = "bg0"
+selection-background = "bg_visual"
+palette = [
+    "bg3", "red", "green", "yellow", "blue", "purple", "aqua", "fg",
+    "bg3", "red", "green", "yellow", "blue", "purple", "aqua", "fg",
+]
+
+[[theme]]
+name = "Everforest Dark Medium"
+source = "everforest"
+file = "autoload/everforest.vim"
+format = "named"
+lines = [[77, 91], [145, 161]]
+
+[theme.colours]
+background = "bg0"
+foreground = "fg"
+cursor = "fg"
+cursor-text = "bg0"
+selection-background = "bg_visual"
+palette = [
+    "bg3", "red", "green", "yellow", "blue", "purple", "aqua", "fg",
+    "bg3", "red", "green", "yellow", "blue", "purple", "aqua", "fg",
+]
+
+[[theme]]
+name = "Everforest Dark Soft"
+source = "everforest"
+file = "autoload/everforest.vim"
+format = "named"
+lines = [[111, 125], [145, 161]]
+
+[theme.colours]
+background = "bg0"
+foreground = "fg"
+cursor = "fg"
+cursor-text = "bg0"
+selection-background = "bg_visual"
+palette = [
+    "bg3", "red", "green", "yellow", "blue", "purple", "aqua", "fg",
+    "bg3", "red", "green", "yellow", "blue", "purple", "aqua", "fg",
+]
+
+[[theme]]
+name = "Everforest Light Hard"
+source = "everforest"
+file = "autoload/everforest.vim"
+format = "named"
+lines = [[59, 73], [163, 179]]
+
+[theme.colours]
+background = "bg0"
+foreground = "fg"
+cursor = "fg"
+cursor-text = "bg0"
+selection-background = "bg_visual"
+palette = [
+    "fg", "red", "green", "yellow", "blue", "purple", "aqua", "bg3",
+    "fg", "red", "green", "yellow", "blue", "purple", "aqua", "bg3",
+]
+
+[[theme]]
+name = "Everforest Light Medium"
+source = "everforest"
+file = "autoload/everforest.vim"
+format = "named"
+lines = [[93, 107], [163, 179]]
+
+[theme.colours]
+background = "bg0"
+foreground = "fg"
+cursor = "fg"
+cursor-text = "bg0"
+selection-background = "bg_visual"
+palette = [
+    "fg", "red", "green", "yellow", "blue", "purple", "aqua", "bg3",
+    "fg", "red", "green", "yellow", "blue", "purple", "aqua", "bg3",
+]
+
+[[theme]]
+name = "Everforest Light Soft"
+source = "everforest"
+file = "autoload/everforest.vim"
+format = "named"
+lines = [[127, 141], [163, 179]]
+
+[theme.colours]
+background = "bg0"
+foreground = "fg"
+cursor = "fg"
+cursor-text = "bg0"
+selection-background = "bg_visual"
+palette = [
+    "fg", "red", "green", "yellow", "blue", "purple", "aqua", "bg3",
+    "fg", "red", "green", "yellow", "blue", "purple", "aqua", "bg3",
+]
+
+# Kanagawa --------------------------------------------------------------------
+
+[[theme]]
+name = "Kanagawa Wave"
+source = "kanagawa"
+file = "extras/ghostty/kanagawa-wave"
+format = "ghostty"
+
+[[theme]]
+name = "Kanagawa Dragon"
+source = "kanagawa"
+file = "extras/ghostty/kanagawa-dragon"
+format = "ghostty"
+
+[[theme]]
+name = "Kanagawa Lotus"
+source = "kanagawa"
+file = "extras/ghostty/kanagawa-lotus"
+format = "ghostty"
+
+# One -------------------------------------------------------------------------
+
+[[theme]]
+name = "One Dark"
+source = "one"
+file = "assets/themes/one/one.json"
+format = "json"
+root = "/themes/0"
+mapping = "zed"
+expect = { "/themes/0/name" = "One Dark" }
+
+[[theme]]
+name = "One Light"
+source = "one"
+file = "assets/themes/one/one.json"
+format = "json"
+root = "/themes/1"
+mapping = "zed"
+expect = { "/themes/1/name" = "One Light" }
+
+# GitHub ----------------------------------------------------------------------
+
+[[theme]]
+name = "GitHub Light Default"
+source = "github"
+file = "extension/themes/light-default.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "GitHub Light Default" }
+
+[[theme]]
+name = "GitHub Light High Contrast"
+source = "github"
+file = "extension/themes/light-high-contrast.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "GitHub Light High Contrast" }
+
+[[theme]]
+name = "GitHub Light Colorblind"
+source = "github"
+file = "extension/themes/light-colorblind.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "GitHub Light Colorblind" }
+
+[[theme]]
+name = "GitHub Dark Default"
+source = "github"
+file = "extension/themes/dark-default.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "GitHub Dark Default" }
+
+[[theme]]
+name = "GitHub Dark High Contrast"
+source = "github"
+file = "extension/themes/dark-high-contrast.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "GitHub Dark High Contrast" }
+
+[[theme]]
+name = "GitHub Dark Colorblind"
+source = "github"
+file = "extension/themes/dark-colorblind.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "GitHub Dark Colorblind" }
+
+[[theme]]
+name = "GitHub Dark Dimmed"
+source = "github"
+file = "extension/themes/dark-dimmed.json"
+format = "json"
+mapping = "vscode"
+expect = { "/name" = "GitHub Dark Dimmed" }
+
+# Solarized -------------------------------------------------------------------
+#
+# The terminal colours follow the README table's "16/8" column. From its
+# "Usage & Development" section: body text is base0 on base03 (dark) or
+# base00 on base3 (light), and highlighted text base1 on base02 (dark) or
+# base01 on base2 (light), used here for selection.
+
+[[theme]]
+name = "Solarized Dark"
+source = "solarized"
+file = "README.md"
+format = "named"
+
+[theme.colours]
+background = "base03"
+foreground = "base0"
+selection-background = "base02"
+selection-foreground = "base1"
+palette = [
+    "base02", "red", "green", "yellow", "blue", "magenta", "cyan", "base2",
+    "base03", "orange", "base01", "base00", "base0", "violet", "base1", "base3",
+]
+
+[[theme]]
+name = "Solarized Light"
+source = "solarized"
+file = "README.md"
+format = "named"
+
+[theme.colours]
+background = "base3"
+foreground = "base00"
+selection-background = "base2"
+selection-foreground = "base01"
+palette = [
+    "base02", "red", "green", "yellow", "blue", "magenta", "cyan", "base2",
+    "base03", "orange", "base01", "base00", "base0", "violet", "base1", "base3",
+]
+
+# Nord ------------------------------------------------------------------------
+#
+# Dark only: the light variants are not Nord's own.
+
+[[theme]]
+name = "Nord"
+source = "nord"
+file = "src/nord"
+format = "named"
+
+[theme.colours]
+background = "background"
+foreground = "foreground"
+cursor = "cursorColor"
+palette = [
+    "color0", "color1", "color2", "color3", "color4", "color5", "color6", "color7",
+    "color8", "color9", "color10", "color11", "color12", "color13", "color14", "color15",
+]
