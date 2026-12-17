@@ -1,0 +1,19 @@
+# Installs the pinned toolchains: Rust from rust-toolchain.toml, Zig from
+# .zig-version, and restores the libghostty-vt build cache.
+name: toolchains
+description: Pinned Rust and Zig, and the libghostty-vt cache
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo "ZIG_VERSION=$(cat .zig-version)" >> "$GITHUB_ENV"
+        rustup toolchain install
+    - uses: mlugg/setup-zig@v2
+      with:
+        version: ${{ env.ZIG_VERSION }}
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/neno
+        key: libghostty-vt-${{ runner.os }}-${{ hashFiles('crates/neno-vt/build.rs', '.zig-version') }}
+    - uses: Swatinem/rust-cache@v2
