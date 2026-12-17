@@ -609,3 +609,55 @@ fn the_prompt_hook_costs_little() {
     let (after, _) = next_prompt(&sandbox, &session, before + 1000).0;
     assert!(after > before + 1000);
 }
+
+#[test]
+fn only_the_session_s_own_shell_reports_prompts() {
+    let sandbox = Sandbox::new();
+    // Exported, so shells started inside the Session inherit it.
+    write(
+        &sandbox.home.join(".bash_profile"),
+        "PS1='$ '\nexport PROMPT_COMMAND='inherited=yes'\n",
+    );
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let ((prompts, _), _) = next_prompt(&sandbox, &session, 0);
+
+    // Prompt marks and a directory written to the terminal, as a program
+    // or a remote shell with another terminal's integration would.
+    attacher.type_bytes(
+        b"printf '\\033]133;A\\007\\033]133;D;7\\007\\033]7;file:///tmp\\007'; (exit 6)\n",
+    );
+    let ((prompts, status), cwd) = next_prompt(&sandbox, &session, prompts);
+    assert_eq!(status, 6);
+    assert_eq!(cwd, sandbox.home.to_str().unwrap());
+
+    // A shell started in the Session neither reports nor complains.
+    attacher.type_bytes(b"bash --norc -i\n");
+    attacher.wait_for_line("the inner shell", |line| line.starts_with("bash-"));
+    attacher.type_bytes(b"cd /tmp; (exit 5)\n");
+    attacher.type_bytes(b"echo \"inner $inherited\"; exit\n");
+    attacher.wait_for_line("the inner shell's output", |line| line == "inner yes");
+    let ((after, status), cwd) = next_prompt(&sandbox, &session, prompts);
+    assert_eq!((after, status), (prompts + 1, 0));
+    assert_eq!(cwd, sandbox.home.to_str().unwrap());
+    let screen = attacher.screen();
+    assert!(!screen.contains("not found"), "{screen}");
+}
+
+#[test]
+fn bash_reads_the_logout_file_when_the_session_s_shell_exits() {
+    let sandbox = Sandbox::new();
+    write(
+        &sandbox.home.join(".bash_logout"),
+        "echo bye >~/logged-out\n",
+    );
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    attacher.shell_pid();
+    attacher.type_bytes(b"exit\n");
+    attacher.wait();
+    assert_eq!(
+        fs::read_to_string(sandbox.home.join("logged-out")).unwrap(),
+        "bye\n"
+    );
+}
