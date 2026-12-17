@@ -8,9 +8,10 @@ use crate::ssh::SshConfig;
 /// aliases of ~/.ssh/config, which are Hosts without an entry in the file,
 /// so that Recipes can name them. `neno config check`, [`super::LiveConfig`]
 /// and [`super::ConfigEdit`] check alike, with
-/// [`CheckContext::for_current_user`].
+/// [`CheckContext::for_current_user`]; `neno config check` also lists the
+/// installed font families.
 ///
-/// The default knows nothing outside the file: no ssh_config.
+/// The default knows nothing outside the file: no ssh_config, no fonts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckContext {
     /// The concrete names of `Host` lines in ~/.ssh/config and the files it
@@ -19,6 +20,13 @@ pub struct CheckContext {
     /// Why ~/.ssh/config couldn't be read, if it couldn't: no alias is
     /// known then, and the reports of unknown Hosts say why.
     pub ssh_config_problem: Option<String>,
+    /// The font families installed on this computer, for checking
+    /// `[font] family` (a family that isn't installed is a warning).
+    /// `None` doesn't check it: listing them means reading every font
+    /// file, so only `neno config check` does (with neno-render's
+    /// `Fonts::families`), and a window says so when it can't use a
+    /// family.
+    pub font_families: Option<BTreeSet<String>>,
 }
 
 impl CheckContext {
@@ -28,10 +36,12 @@ impl CheckContext {
             Ok(aliases) => CheckContext {
                 ssh_aliases: aliases.into_iter().collect(),
                 ssh_config_problem: None,
+                font_families: None,
             },
             Err(error) => CheckContext {
                 ssh_aliases: BTreeSet::new(),
                 ssh_config_problem: Some(error.to_string()),
+                font_families: None,
             },
         }
     }
@@ -47,5 +57,16 @@ impl CheckContext {
     /// Whether `name` is an alias in ssh_config.
     pub fn is_ssh_alias(&self, name: &str) -> bool {
         self.ssh_aliases.contains(name)
+    }
+
+    /// Whether a font family named `name` (in any case) is installed;
+    /// `None` if the installed families aren't known.
+    pub fn has_font_family(&self, name: &str) -> Option<bool> {
+        let families = self.font_families.as_ref()?;
+        Some(
+            families
+                .iter()
+                .any(|family| family.eq_ignore_ascii_case(name)),
+        )
     }
 }

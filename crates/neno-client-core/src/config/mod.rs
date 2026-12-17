@@ -39,6 +39,7 @@ mod context;
 mod diagnostic;
 mod edit;
 mod file;
+mod font;
 mod host;
 mod live;
 mod parse;
@@ -52,6 +53,7 @@ use std::path::{Path, PathBuf};
 pub use context::CheckContext;
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use edit::{ConfigEdit, EditError, EditValue};
+pub use font::Font;
 pub use host::Host;
 pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use recipe::{Recipe, RecipeTab};
@@ -69,6 +71,8 @@ pub struct Config {
     pub hosts: Vec<Host>,
     /// The Recipes, in file order.
     pub recipes: Vec<Recipe>,
+    /// The terminal font.
+    pub font: Font,
 }
 
 /// A config file that can be used.
@@ -111,6 +115,7 @@ impl Config {
         let config = Config {
             hosts: host::hosts(file.hosts, &source, &mut problems),
             recipes: recipe::recipes(file.recipes, &host_names, context, &source, &mut problems),
+            font: font::font(file.font, context, &mut problems),
         };
         let failed = problems.error_count() > 0;
         let diagnostics = problems.into_sorted();
