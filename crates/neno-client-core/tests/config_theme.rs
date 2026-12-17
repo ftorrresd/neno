@@ -1,0 +1,159 @@
+//! The Theme settings in the config file: the top-level `theme`, which
+//! names the default Theme, and `bold-is-bright`. What `Config::parse`
+//! reads, and the problems it reports with line numbers (the same checks
+//! `neno config check` runs).
+
+use neno_client_core::config::{CheckContext, Config};
+
+fn parse(text: &str) -> Config {
+    match Config::parse(text, &CheckContext::default()) {
+        Ok(parsed) => {
+            assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+            parsed.config
+        }
+        Err(invalid) => panic!("invalid config: {invalid:?}"),
+    }
+}
+
+/// Every problem in `text` as `(line, message)`; panics if it is valid.
+fn problems(text: &str) -> Vec<(usize, String)> {
+    let invalid =
+        Config::parse(text, &CheckContext::default()).expect_err("the config should be invalid");
+    invalid
+        .diagnostics
+        .iter()
+        .map(|problem| {
+            (
+                problem.location.expect("a line").line,
+                problem.message.clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_theme_names_a_bundled_theme() {
+    let config = parse("theme = \"Catppuccin Latte\"\n");
+
+    assert_eq!(config.theme.as_deref(), Some("Catppuccin Latte"));
+}
+
+#[test]
+fn theme_names_compare_without_regard_to_case() {
+    let config = parse("theme = \"dracula\"\n");
+
+    assert_eq!(config.theme.as_deref(), Some("dracula"));
+}
+
+#[test]
+fn without_a_theme_neno_uses_tokyo_night() {
+    let config = parse("");
+
+    assert_eq!(config.theme, None);
+    assert_eq!(config.theme_name(), "Tokyo Night");
+    assert_eq!(
+        parse("theme = \"Nord\"\n").theme_name(),
+        "Nord",
+        "a Theme the file names"
+    );
+}
+
+#[test]
+fn a_theme_that_does_not_exist_is_an_error_that_suggests_one() {
+    let problems = problems("# colours\ntheme = \"Rose Pine Dawn\"\n");
+
+    assert_eq!(
+        problems,
+        [(
+            2,
+            "theme: there is no Theme named \"Rose Pine Dawn\" (did you mean \
+             \"Rosé Pine Dawn\"?); `neno config schema` lists the bundled Themes"
+                .to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_theme_far_from_every_name_gets_no_suggestion() {
+    let problems = problems("theme = \"Zenburn\"\n");
+
+    assert_eq!(
+        problems,
+        [(
+            1,
+            "theme: there is no Theme named \"Zenburn\"; `neno config schema` lists \
+             the bundled Themes"
+                .to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_family_name_suggests_the_family_s_themes() {
+    let problems = problems("theme = \"Kanagawa\"\n");
+
+    assert_eq!(
+        problems,
+        [(
+            1,
+            "theme: there is no Theme named \"Kanagawa\" (did you mean \"Kanagawa Wave\", \
+             \"Kanagawa Dragon\", \"Kanagawa Lotus\"?); `neno config schema` lists the \
+             bundled Themes"
+                .to_owned()
+        )]
+    );
+}
+
+#[test]
+fn an_empty_theme_is_an_error() {
+    let problems = problems("theme = \"\"\n");
+
+    assert_eq!(
+        problems,
+        [(
+            1,
+            "theme: the Theme name is empty: leave `theme` out for Tokyo Night".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn the_theme_is_a_string() {
+    let problems = problems("theme = 7\n");
+
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, 1);
+    assert!(
+        problems[0]
+            .1
+            .starts_with("theme: invalid type: integer `7`"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn bold_text_keeps_its_colour_unless_bold_is_bright() {
+    assert!(!parse("").bold_is_bright);
+    assert!(!parse("bold-is-bright = false\n").bold_is_bright);
+    assert!(parse("bold-is-bright = true\n").bold_is_bright);
+
+    let problems = problems("bold-is-bright = \"yes\"\n");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0]
+            .1
+            .starts_with("bold-is-bright: invalid type: string \"yes\", expected a boolean"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn the_theme_settings_sit_beside_hosts() {
+    let config = parse(
+        "theme = \"Gruvbox Dark Hard\"\nbold-is-bright = true\n\n[hosts.dev]\naddress = \"10.0.0.7\"\n",
+    );
+
+    assert_eq!(config.theme.as_deref(), Some("Gruvbox Dark Hard"));
+    assert!(config.bold_is_bright);
+    assert_eq!(config.hosts.len(), 1);
+}
