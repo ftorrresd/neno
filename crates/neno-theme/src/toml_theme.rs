@@ -3,6 +3,7 @@
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::chrome::{ChromeRole, MINIMUM_CONTRAST, StatedChrome};
 use crate::colours::StatedColours;
 use crate::diagnostic::{Diagnostic, LoadedTheme, ThemeFileError};
 use crate::rgb::Rgb;
@@ -18,6 +19,8 @@ pub fn read_toml_theme(name: &str, contents: &str) -> Result<LoadedTheme, ThemeF
         text: contents,
         stated: StatedColours::default(),
         appearance: None,
+        chrome: StatedChrome::default(),
+        chrome_offsets: Vec::new(),
         errors: Vec::new(),
     };
     reader.top_level(document.get_ref());
@@ -32,10 +35,31 @@ pub fn read_toml_theme(name: &str, contents: &str) -> Result<LoadedTheme, ThemeF
         errors.sort_by_key(|e| e.line);
         return Err(ThemeFileError { errors });
     }
-    Ok(LoadedTheme {
-        theme: Theme::resolve(name, &reader.stated, reader.appearance),
-        warnings: Vec::new(),
-    })
+    let theme = Theme::resolve(name, &reader.stated, reader.appearance, &reader.chrome);
+    let mut warnings = Vec::new();
+    for (text, background) in ChromeRole::TEXT_ON_BACKGROUND {
+        let Some(&(_, offset)) = reader.chrome_offsets.iter().find(|(r, _)| *r == text) else {
+            continue;
+        };
+        let ratio = theme
+            .chrome()
+            .get(text)
+            .contrast_ratio(theme.chrome().get(background));
+        if ratio < MINIMUM_CONTRAST {
+            warnings.push(Diagnostic::at_offset(
+                contents,
+                offset,
+                format!(
+                    "`{}` has {ratio:.1}:1 contrast against `{}`; \
+                     text needs at least {MINIMUM_CONTRAST}:1 to stay readable",
+                    text.key(),
+                    background.key()
+                ),
+            ));
+        }
+    }
+    warnings.sort_by_key(|w| w.line);
+    Ok(LoadedTheme { theme, warnings })
 }
 
 fn syntax_error(contents: &str, error: &toml::de::Error) -> Diagnostic {
@@ -58,6 +82,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "selection-foreground",
     "appearance",
     "palette",
+    "chrome",
 ];
 
 /// A known key the user probably meant: the same key spelled with `_`, or
@@ -75,6 +100,9 @@ struct Reader<'a> {
     text: &'a str,
     stated: StatedColours,
     appearance: Option<Appearance>,
+    chrome: StatedChrome,
+    /// Where each stated chrome colour is, for contrast warnings.
+    chrome_offsets: Vec<(ChromeRole, usize)>,
     errors: Vec<Diagnostic>,
 }
 
@@ -102,6 +130,11 @@ impl Reader<'_> {
                         self.palette(table);
                     }
                 }
+                "chrome" => {
+                    if let Some(table) = self.table(entry) {
+                        self.chrome(table);
+                    }
+                }
                 other => self.unknown_key(key, other, "", TOP_LEVEL_KEYS),
             }
         }
@@ -126,6 +159,20 @@ impl Reader<'_> {
             };
             if let Some(colour) = self.colour((key, value)) {
                 self.stated.set_palette(index, colour);
+            }
+        }
+    }
+
+    fn chrome(&mut self, table: &DeTable<'_>) {
+        let known: Vec<&str> = ChromeRole::ALL.iter().map(|r| r.key()).collect();
+        for (key, value) in table.iter() {
+            let Some(role) = ChromeRole::from_key(key.get_ref()) else {
+                self.unknown_key(key, key.get_ref(), "chrome", &known);
+                continue;
+            };
+            if let Some(colour) = self.colour((key, value)) {
+                self.chrome.set(role, colour);
+                self.chrome_offsets.push((role, key.span().start));
             }
         }
     }

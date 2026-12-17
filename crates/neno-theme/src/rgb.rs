@@ -71,6 +71,42 @@ impl Rgb {
         )
     }
 
+    /// This colour with its lightness changed as little as needed to reach
+    /// `minimum` contrast against `background`. Hue and saturation stay.
+    ///
+    /// Lighter text gets lighter and darker text darker, unless only the
+    /// other way can reach the contrast. Black or white always reaches
+    /// 4.5:1, so for any `minimum` up to that the result reaches it.
+    pub fn with_contrast_against(self, background: Rgb, minimum: f64) -> Rgb {
+        if self.contrast_ratio(background) >= minimum {
+            return self;
+        }
+        let (hue, saturation, lightness) = self.to_hsl();
+        let lighter_first = self.relative_luminance() >= background.relative_luminance();
+        for lighter in [lighter_first, !lighter_first] {
+            let extreme = if lighter { 1.0 } else { 0.0 };
+            if Rgb::from_hsl(hue, saturation, extreme).contrast_ratio(background) < minimum {
+                continue;
+            }
+            // `failing` never reaches the contrast, `passing` always does.
+            let (mut failing, mut passing) = (lightness, extreme);
+            for _ in 0..40 {
+                let middle = (failing + passing) / 2.0;
+                if Rgb::from_hsl(hue, saturation, middle).contrast_ratio(background) >= minimum {
+                    passing = middle;
+                } else {
+                    failing = middle;
+                }
+            }
+            return Rgb::from_hsl(hue, saturation, passing);
+        }
+        if Rgb::WHITE.contrast_ratio(background) >= Rgb::BLACK.contrast_ratio(background) {
+            Rgb::WHITE
+        } else {
+            Rgb::BLACK
+        }
+    }
+
     /// Hue (degrees), saturation and lightness (both 0 to 1).
     pub fn to_hsl(self) -> (f64, f64, f64) {
         let (r, g, b) = (

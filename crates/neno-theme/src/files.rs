@@ -1,5 +1,6 @@
 //! Reading Theme files.
 
+use crate::chrome::StatedChrome;
 use crate::diagnostic::{Diagnostic, LoadedTheme, ThemeFileError};
 use crate::ghostty::{self, LineMessage};
 use crate::theme::Theme;
@@ -18,7 +19,7 @@ pub fn read_ghostty_theme(name: &str, contents: &str) -> Result<LoadedTheme, The
         });
     }
     Ok(LoadedTheme {
-        theme: Theme::resolve(name, &file.colours, None),
+        theme: Theme::resolve(name, &file.colours, None, &StatedChrome::default()),
         warnings: diagnostics(file.warnings),
     })
 }

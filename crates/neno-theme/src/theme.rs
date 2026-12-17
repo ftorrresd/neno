@@ -1,5 +1,6 @@
 //! A Theme with every colour resolved.
 
+use crate::chrome::{self, Chrome, ChromeSource, StatedChrome};
 use crate::colours::StatedColours;
 use crate::ghostty;
 use crate::rgb::Rgb;
@@ -38,6 +39,7 @@ pub struct Theme {
     selection_foreground: Option<Rgb>,
     palette: [Rgb; 256],
     appearance: Appearance,
+    chrome: Chrome,
 }
 
 impl Theme {
@@ -46,6 +48,7 @@ impl Theme {
         name: &str,
         stated: &StatedColours,
         stated_appearance: Option<Appearance>,
+        stated_chrome: &StatedChrome,
     ) -> Theme {
         let background = stated.background.unwrap_or(ghostty::DEFAULT_BACKGROUND);
         let foreground = stated.foreground.unwrap_or(ghostty::DEFAULT_FOREGROUND);
@@ -62,6 +65,17 @@ impl Theme {
                 (None, Some(fg)) => (foreground, fg),
                 (None, None) => (foreground, Some(background)),
             };
+        let chrome = chrome::work_out(
+            &ChromeSource {
+                background,
+                foreground,
+                selection_background,
+                selection_foreground,
+                yellow: palette[3],
+                blue: palette[4],
+            },
+            stated_chrome,
+        );
         Theme {
             name: name.to_owned(),
             background,
@@ -72,6 +86,7 @@ impl Theme {
             selection_foreground,
             palette,
             appearance: stated_appearance.unwrap_or_else(|| Appearance::of_background(background)),
+            chrome,
         }
     }
 
@@ -120,5 +135,12 @@ impl Theme {
     /// background with [`Appearance::of_background`].
     pub fn appearance(&self) -> Appearance {
         self.appearance
+    }
+
+    /// neno's own window colours. Worked out from the terminal colours,
+    /// except those a TOML Theme states; worked-out text always reaches
+    /// [`MINIMUM_CONTRAST`](crate::MINIMUM_CONTRAST) against its background.
+    pub fn chrome(&self) -> &Chrome {
+        &self.chrome
     }
 }
