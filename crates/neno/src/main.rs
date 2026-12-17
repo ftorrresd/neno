@@ -3,9 +3,9 @@
 //! `neno --connect <host>` opens a window on a Host, showing a new Session
 //! there (the desktop app is the library's [`neno::app`]).
 //!
-//! `neno config path|check|schema` work without a display, so that users
-//! and coding agents can find and check the config file, and `neno skill
-//! install` installs the skill that teaches coding agents to edit it
+//! `neno config path|check|schema|fonts` work without a display, so that
+//! users and coding agents can find and check the config file, and `neno
+//! skill install` installs the skill that teaches coding agents to edit it
 //! (ADR 0013).
 
 mod skill;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use neno::app::{Client, Connector};
+use neno::app::{Client, Connector, Look};
 use neno_client_core::bridge::BridgeOptions;
 use neno_client_core::config::{self, CheckContext, Config, ConfigError, Diagnostic, Host};
 use neno_client_core::install::{InstallOptions, ServerRelease};
@@ -23,6 +23,7 @@ use neno_client_core::releases::{
     ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER, UpdateAnswers,
 };
 use neno_client_core::ssh::SshConfig;
+use neno_render::Fonts;
 
 #[derive(Parser)]
 #[command(
@@ -66,6 +67,9 @@ enum ConfigCommand {
     },
     /// Print the config file's JSON Schema.
     Schema,
+    /// Print the font families neno finds on this computer, one per line:
+    /// the names `[font] family` can take.
+    Fonts,
 }
 
 #[derive(Subcommand)]
@@ -90,6 +94,15 @@ fn main() -> ExitCode {
             ConfigCommand::Schema => {
                 // Ignore a closed stdout (`neno config schema | head`).
                 let _ = writeln!(std::io::stdout(), "{:#}", config::schema());
+                ExitCode::SUCCESS
+            }
+            ConfigCommand::Fonts => {
+                let mut out = std::io::stdout().lock();
+                for family in Fonts::with_system_fonts().families() {
+                    if writeln!(out, "{family}").is_err() {
+                        break;
+                    }
+                }
                 ExitCode::SUCCESS
             }
         },
@@ -159,7 +172,8 @@ fn connect(name: &str) -> ExitCode {
             answers: UpdateAnswers::default_path(),
         }),
     };
-    match neno_platform::run(Client::new(connector, vec![host])) {
+    let app = Client::new(connector, vec![host]).with_look(Look::from_config(&config));
+    match neno_platform::run(app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("neno: {error}");
@@ -265,8 +279,12 @@ fn config_check(file: Option<PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // Recipes can name the aliases of ~/.ssh/config.
-    let context = CheckContext::for_current_user();
+    // Recipes can name the aliases of ~/.ssh/config, and `[font]` the
+    // installed font families.
+    let context = CheckContext {
+        font_families: Some(Fonts::with_system_fonts().families().into_iter().collect()),
+        ..CheckContext::for_current_user()
+    };
     let (diagnostics, valid) = match Config::parse(&text, &context) {
         Ok(parsed) => (parsed.warnings, true),
         Err(invalid) => (invalid.diagnostics, false),
