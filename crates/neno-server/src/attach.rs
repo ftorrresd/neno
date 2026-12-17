@@ -8,6 +8,11 @@
 //!
 //! When stdin is a terminal it is put in raw mode, so every key, Ctrl+C
 //! included, goes to the Session. Otherwise the Session keeps its size.
+//!
+//! The worker answers programs' terminal queries (ADR 0006), so queries are
+//! taken out of the output ([`QueryFilter`]): the terminal running this
+//! command must not answer them a second time through stdin. It sends no
+//! presentation facts; the worker keeps the last ones it got.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -26,6 +31,7 @@ use tokio::sync::mpsc;
 
 use crate::connect::connect;
 use crate::layout::Layout;
+use crate::query_filter::QueryFilter;
 use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
 
@@ -169,12 +175,13 @@ async fn pump(stream: UnixStream, session: &SessionId, is_tty: bool) -> io::Resu
     let mut window = signal(SignalKind::window_change())?;
     let mut detaching = false;
     let mut stdout = io::stdout();
+    let mut queries = QueryFilter::default();
     loop {
         tokio::select! {
             frame = frames.recv() => match frame {
                 Some(Ok(envelope)) => match envelope.body {
                     Some(Body::Output(output)) => {
-                        stdout.write_all(&output.data)?;
+                        stdout.write_all(&queries.filter(&output.data))?;
                         stdout.flush()?;
                     }
                     Some(Body::Detached(_)) => return Ok(Ending::Detached),

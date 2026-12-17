@@ -25,5 +25,6 @@ workspace = true
 
 [dev-dependencies]
 neno-test-hosts = { path = "../neno-test-hosts" }
+neno-theme = { path = "../neno-theme" }
 neno-vt = { path = "../neno-vt" }
 rustix = { version = "1", features = ["net", "process", "pty", "termios", "fs"] }
