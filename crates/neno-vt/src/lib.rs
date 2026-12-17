@@ -11,6 +11,7 @@
 mod alloc;
 mod effects;
 mod ffi;
+mod main_screen;
 mod sync;
 
 // Drawing and input for the Client (renderer and keyboard), kept in their
@@ -33,6 +34,7 @@ use std::sync::OnceLock;
 use alloc::rust_allocator;
 use effects::Effects;
 pub use effects::{Appearance, CellSize, ClipboardContent, ClipboardLocation, ClipboardWrite};
+pub use main_screen::Screen;
 pub use sync::SemanticDigest;
 
 /// The version of the linked libghostty-vt, such as `1.1.0`.
@@ -276,6 +278,14 @@ impl Terminal {
             height: 0,
         });
         self.resize_with_cell_size(cols, rows, cell.width, cell.height)
+    }
+
+    /// The size in cells, as `(columns, rows)`.
+    pub fn size(&self) -> (u16, u16) {
+        (
+            self.get_u16(ffi::GHOSTTY_TERMINAL_DATA_COLS).unwrap_or(0),
+            self.get_u16(ffi::GHOSTTY_TERMINAL_DATA_ROWS).unwrap_or(0),
+        )
     }
 
     /// How many rows of scrollback the primary screen holds above the

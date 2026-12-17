@@ -47,7 +47,9 @@ impl SessionState {
     /// sequence number, and queues it for every attacher.
     pub(super) fn publish(&mut self, event: impl FnOnce(u64, u64) -> Body) {
         self.sequence += 1;
-        let Some(frame) = encode(&Envelope::event(event(self.generation, self.sequence))) else {
+        let body = event(self.generation, self.sequence);
+        self.save_event(&body);
+        let Some(frame) = encode(&Envelope::event(body)) else {
             return;
         };
         self.replay.push(self.sequence, frame.clone());
