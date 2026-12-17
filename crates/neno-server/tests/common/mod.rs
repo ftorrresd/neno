@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod bash;
+pub mod ssh;
 pub mod tty;
 pub mod zsh;
 
