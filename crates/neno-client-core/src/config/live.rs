@@ -4,7 +4,8 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{Config, Diagnostic, Invalid, Parsed};
+use super::{CheckContext, Config, Diagnostic, Invalid, Parsed};
+use crate::ssh::SshConfig;
 
 /// Why the config file couldn't be used.
 #[derive(Debug, thiserror::Error)]
@@ -28,12 +29,12 @@ pub enum ConfigError {
     },
 }
 
-/// Reads and checks the config file at `path`. A missing file is the
-/// default configuration.
-pub fn load(path: &Path) -> Result<Parsed, ConfigError> {
+/// Reads and checks the config file at `path`, with what `context` knows
+/// from outside it. A missing file is the default configuration.
+pub fn load(path: &Path, context: &CheckContext) -> Result<Parsed, ConfigError> {
     match read(path)? {
         None => Ok(Parsed::default()),
-        Some(text) => parse(path, &text),
+        Some(text) => parse(path, &text, context),
     }
 }
 
@@ -48,8 +49,8 @@ fn read(path: &Path) -> Result<Option<String>, ConfigError> {
     }
 }
 
-fn parse(path: &Path, text: &str) -> Result<Parsed, ConfigError> {
-    Config::parse(text).map_err(|invalid| ConfigError::Invalid {
+fn parse(path: &Path, text: &str, context: &CheckContext) -> Result<Parsed, ConfigError> {
+    Config::parse(text, context).map_err(|invalid| ConfigError::Invalid {
         path: path.to_owned(),
         invalid,
     })
@@ -60,15 +61,21 @@ fn parse(path: &Path, text: &str) -> Result<Parsed, ConfigError> {
 /// (a [`super::ConfigWatcher`] says when): a good file takes effect, a bad
 /// one leaves the last good configuration in effect and is reported by
 /// [`LiveConfig::problem`] until it is fixed.
+///
+/// Each reload also reads the aliases of ~/.ssh/config afresh, which
+/// Recipes can name ([`CheckContext`]): a reload after an alias was added
+/// there applies a file that named it too early.
 #[derive(Debug)]
 pub struct LiveConfig {
     path: PathBuf,
+    /// Where the aliases come from; `None`: no ssh_config.
+    ssh: Option<SshConfig>,
     config: Arc<Config>,
     warnings: Vec<Diagnostic>,
     problem: Option<ConfigError>,
-    /// The text last read: `Some(None)` for no file, `None` if the last
-    /// read failed.
-    last_text: Option<Option<String>>,
+    /// The text last read (`None` for no file) and what was known from
+    /// outside it; `None` if the last read failed.
+    last_read: Option<(Option<String>, CheckContext)>,
 }
 
 /// What [`LiveConfig::reload`] did.
@@ -84,39 +91,53 @@ pub enum Reload {
 }
 
 impl LiveConfig {
-    /// Loads the config file at `path`. If it can't be used, the defaults
-    /// are in effect and [`LiveConfig::problem`] says why.
+    /// Loads the config file at `path`, checked against the ~/.ssh/config
+    /// of the account running neno. If it can't be used, the defaults are
+    /// in effect and [`LiveConfig::problem`] says why.
     pub fn load(path: impl Into<PathBuf>) -> LiveConfig {
+        LiveConfig::load_with_ssh_config(path, SshConfig::for_current_user())
+    }
+
+    /// Like [`LiveConfig::load`], with the ssh_config whose aliases Recipes
+    /// can name (`None`: none).
+    pub fn load_with_ssh_config(path: impl Into<PathBuf>, ssh: Option<SshConfig>) -> LiveConfig {
         let mut live = LiveConfig {
             path: path.into(),
+            ssh,
             config: Arc::new(Config::default()),
             warnings: Vec::new(),
             problem: None,
-            last_text: None,
+            last_read: None,
         };
         live.reload();
         live
     }
 
-    /// Reads the file again, and takes it into effect if it changed and is
-    /// good.
+    /// Reads the file again, and takes it into effect if it, or the
+    /// ssh_config aliases it can name, changed and it is good.
     pub fn reload(&mut self) -> Reload {
         let text = match read(&self.path) {
             Ok(text) => text,
             Err(error) => {
                 self.problem = Some(error);
-                self.last_text = None;
+                self.last_read = None;
                 return Reload::Rejected;
             }
         };
-        if self.last_text.as_ref() == Some(&text) {
+        let context = self
+            .ssh
+            .as_ref()
+            .map(CheckContext::from_ssh_config)
+            .unwrap_or_default();
+        let read = (text, context);
+        if self.last_read.as_ref() == Some(&read) {
             return Reload::Unchanged;
         }
-        let parsed = match &text {
+        let parsed = match &read.0 {
             None => Ok(Parsed::default()),
-            Some(text) => parse(&self.path, text),
+            Some(text) => parse(&self.path, text, &read.1),
         };
-        self.last_text = Some(text);
+        self.last_read = Some(read);
         match parsed {
             Ok(parsed) => {
                 self.config = Arc::new(parsed.config);

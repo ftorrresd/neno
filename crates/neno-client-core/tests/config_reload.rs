@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use neno_client_core::config::{ConfigError, ConfigWatcher, Host, LiveConfig, Reload};
+use neno_client_core::ssh::{LocalAccount, SshConfig};
 
 struct Dir {
     dir: tempfile::TempDir,
@@ -156,4 +157,89 @@ fn saving_the_file_reloads_it() {
     );
     assert_eq!(reload_after_save("[hosts.web]\n"), Reload::Applied);
     assert_eq!(live.config().hosts, [Host::alias("web")]);
+}
+
+fn recipe_tabs(live: &LiveConfig, recipe: &str) -> Vec<(String, String, Vec<String>)> {
+    live.config()
+        .recipe(recipe)
+        .map(|recipe| {
+            recipe
+                .tabs
+                .iter()
+                .map(|tab| (tab.name.clone(), tab.host.clone(), tab.commands.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `~/.ssh/config` in its own home directory.
+fn ssh_config(dir: &Dir, text: &str) -> SshConfig {
+    let home = dir.dir.path().join("home");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/config"), text).unwrap();
+    SshConfig {
+        path: home.join(".ssh/config"),
+        local: LocalAccount {
+            user: "alice".into(),
+            home: home.clone(),
+            uid: 1000,
+            host_name: "desk".into(),
+        },
+        neno_known_hosts: dir.dir.path().join("neno/known_hosts"),
+    }
+}
+
+#[test]
+fn saved_recipe_changes_apply_and_bad_ones_keep_the_last_good_recipes() {
+    let dir = Dir::new();
+    let ssh = ssh_config(&dir, "Host dev\n");
+    dir.write("[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\ncommands = [\"make run\"]\n");
+    let mut live = LiveConfig::load_with_ssh_config(dir.config_path(), Some(ssh));
+    assert!(live.problem().is_none(), "{:?}", live.problem());
+    let server = (
+        "server".to_owned(),
+        "dev".to_owned(),
+        vec!["make run".to_owned()],
+    );
+    assert_eq!(recipe_tabs(&live, "api"), std::slice::from_ref(&server));
+
+    dir.write(
+        "[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\ncommands = [\"make run\"]\n\
+         [[recipes.api.tabs]]\nname = \"logs\"\ncommands = [\"tail -F api.log\"]\n",
+    );
+    assert_eq!(live.reload(), Reload::Applied);
+    let logs = (
+        "logs".to_owned(),
+        "dev".to_owned(),
+        vec!["tail -F api.log".to_owned()],
+    );
+    assert_eq!(recipe_tabs(&live, "api"), [server, logs]);
+
+    dir.write("[recipes.api]\nhost = \"web\"\n[[recipes.api.tabs]]\nname = \"server\"\n");
+    assert_eq!(live.reload(), Reload::Rejected);
+    assert_eq!(
+        recipe_tabs(&live, "api").len(),
+        2,
+        "the last good Recipes stay"
+    );
+    let shown = live.problem().unwrap().to_string();
+    assert!(
+        shown.contains("line 2: recipes.api.host: there is no Host `web`"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_reload_sees_an_alias_added_to_ssh_config() {
+    let dir = Dir::new();
+    let ssh = ssh_config(&dir, "Host dev\n");
+    dir.write("[recipes.api]\nhost = \"web\"\n[[recipes.api.tabs]]\nname = \"server\"\n");
+    let mut live = LiveConfig::load_with_ssh_config(dir.config_path(), Some(ssh));
+    assert!(live.problem().is_some());
+    assert_eq!(live.reload(), Reload::Unchanged);
+
+    ssh_config(&dir, "Host dev\nHost web\n");
+
+    assert_eq!(live.reload(), Reload::Applied);
+    assert_eq!(recipe_tabs(&live, "api")[0].1, "web");
 }

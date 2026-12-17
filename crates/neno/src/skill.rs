@@ -12,10 +12,16 @@ pub const NAME: &str = "neno-config";
 /// The skill's files, by their path in its folder. Every file in
 /// `skills/neno-config/` belongs here; `tests/skill.rs` checks that an
 /// installed skill is the repository's folder, file for file.
-const FILES: &[(&str, &str)] = &[(
-    "SKILL.md",
-    include_str!("../../../skills/neno-config/SKILL.md"),
-)];
+const FILES: &[(&str, &str)] = &[
+    (
+        "SKILL.md",
+        include_str!("../../../skills/neno-config/SKILL.md"),
+    ),
+    (
+        "recipes.md",
+        include_str!("../../../skills/neno-config/recipes.md"),
+    ),
+];
 
 /// Claude Code's folder for the user's own skills: `~/.claude/skills`.
 pub fn claude_code_skills_dir() -> Option<PathBuf> {

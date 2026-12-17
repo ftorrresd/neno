@@ -4,7 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use neno_client_core::config::{self, ConfigEdit, EditError, Host};
+use neno_client_core::config::{self, CheckContext, ConfigEdit, EditError, Host};
 
 struct Dir {
     dir: tempfile::TempDir,
@@ -67,7 +67,9 @@ fn adding_a_host_keeps_everything_else_as_it_was() {
             "{HAND_WRITTEN}\n[hosts.db]\naddress = \"10.0.0.7\"\nport = 2222\nidentity-file = \"~/.ssh/db_ed25519\"\n"
         )
     );
-    let config = config::load(&dir.path()).unwrap().config;
+    let config = config::load(&dir.path(), &CheckContext::default())
+        .unwrap()
+        .config;
     assert_eq!(config.host("db").unwrap().port, Some(2222));
 }
 

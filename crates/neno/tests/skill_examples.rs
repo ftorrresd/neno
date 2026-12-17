@@ -18,7 +18,8 @@
 //! one of [`EXAMPLE_FILES`].
 //!
 //! New topics in the skill ([keys], Recipes) need nothing here: their
-//! `config.toml` examples are checked like the Hosts ones. Theme files
+//! `config.toml` examples are checked like the Hosts ones. An example names
+//! the Hosts it uses in its own `[hosts]` (the home has no ~/.ssh/config). Theme files
 //! become examples by adding their folder to [`example_file`], once `neno
 //! config check` reads the themes folder (themes 04).
 
@@ -137,17 +138,17 @@ fn check(example: &Example) -> Result<(), String> {
 }
 
 /// Checks every example in the Markdown files given by name and text.
-/// Returns how many examples there were, and every failure.
-fn check_skill(markdown_files: &[(String, String)]) -> (usize, Vec<String>) {
-    let mut count = 0;
+/// Returns the examples' texts, and every failure.
+fn check_skill(markdown_files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+    let mut checked = Vec::new();
     let mut failures = Vec::new();
     for (name, markdown) in markdown_files {
         let (examples, problems) = examples(name, markdown);
         failures.extend(problems);
-        count += examples.len();
         failures.extend(examples.iter().filter_map(|example| check(example).err()));
+        checked.extend(examples.into_iter().map(|example| example.text));
     }
-    (count, failures)
+    (checked, failures)
 }
 
 /// Every Markdown file under `skills/neno-config/`, by its path there.
@@ -175,10 +176,19 @@ fn every_example_in_the_skill_passes_neno_config_check() {
     let files = skill_markdown_files();
     assert!(files.iter().any(|(name, _)| name == "SKILL.md"));
 
-    let (count, failures) = check_skill(&files);
+    let (checked, failures) = check_skill(&files);
 
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-    assert!(count >= 3, "only {count} examples found in the skill");
+    assert!(
+        checked.len() >= 5,
+        "only {} examples found in the skill",
+        checked.len()
+    );
+    let recipes = checked
+        .iter()
+        .filter(|text| text.contains("[recipes."))
+        .count();
+    assert!(recipes >= 2, "only {recipes} Recipe examples in the skill");
 }
 
 /// The check itself: it must catch a broken example and a TOML block that
@@ -219,9 +229,9 @@ user = \"\"
 ";
     let files = [("guide.md".to_owned(), markdown.to_owned())];
 
-    let (count, failures) = check_skill(&files);
+    let (checked, failures) = check_skill(&files);
 
-    assert_eq!(count, 3, "{failures:#?}");
+    assert_eq!(checked.len(), 3, "{failures:#?}");
     assert_eq!(failures.len(), 4, "{failures:#?}");
     assert!(failures[0].starts_with("guide.md:14: a TOML block must name"));
     assert!(failures[1].starts_with("guide.md:18: a TOML block must name"));

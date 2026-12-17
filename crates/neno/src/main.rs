@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use neno_client_core::config::{self, Config, Diagnostic};
+use neno_client_core::config::{self, CheckContext, Config, Diagnostic};
 
 #[derive(Parser)]
 #[command(name = "neno", about = "A terminal whose shells live on remote Hosts")]
@@ -143,7 +143,9 @@ fn config_check(file: Option<PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (diagnostics, valid) = match Config::parse(&text) {
+    // Recipes can name the aliases of ~/.ssh/config.
+    let context = CheckContext::for_current_user();
+    let (diagnostics, valid) = match Config::parse(&text, &context) {
         Ok(parsed) => (parsed.warnings, true),
         Err(invalid) => (invalid.diagnostics, false),
     };
