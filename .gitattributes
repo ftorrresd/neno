@@ -1,0 +1,3 @@
+# Keep Linux (LF) line endings in every checkout, whatever core.autocrlf says.
+# Shell integration scripts break with CRLF. Binary files are detected automatically.
+* text=auto eol=lf
