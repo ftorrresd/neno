@@ -17,7 +17,7 @@
 //! unchecked; blocks in other languages are examples only when they name
 //! one of [`EXAMPLE_FILES`].
 //!
-//! New topics in the skill ([keys], Recipes) need nothing here: their
+//! New topics in the skill (like [keys] and Recipes) need nothing here: their
 //! `config.toml` examples are checked like the Hosts ones. An example names
 //! the Hosts it uses in its own `[hosts]` (the home has no ~/.ssh/config). Theme files
 //! become examples by adding their folder to [`example_file`], once `neno
@@ -189,6 +189,11 @@ fn every_example_in_the_skill_passes_neno_config_check() {
         .filter(|text| text.contains("[recipes."))
         .count();
     assert!(recipes >= 2, "only {recipes} Recipe examples in the skill");
+    let keys = checked
+        .iter()
+        .filter(|text| text.contains("[keys]"))
+        .count();
+    assert!(keys >= 3, "only {keys} key binding examples in the skill");
 }
 
 /// The check itself: it must catch a broken example and a TOML block that

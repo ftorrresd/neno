@@ -6,11 +6,14 @@ use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::{AttachOptions, NewSession};
 use neno_client_core::config::Host;
+use neno_commands::{Availability, CommandId, Context, TabContext};
 use neno_platform::Event;
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_vt::{DefaultColors, KeyEncoder};
 
+use super::commands::{Commands, KeyRouter, KeyTarget};
+use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
 use super::look::Look;
 use super::surface::Surface;
@@ -61,6 +64,11 @@ pub struct Connection {
     cell: CellSize,
     encoder: KeyEncoder,
     keys: Vec<u8>,
+    /// The commands and the keys that run them.
+    commands: Commands,
+    router: KeyRouter,
+    /// Why the config file as saved isn't in effect.
+    config_problem: Option<String>,
 }
 
 impl Connection {
@@ -91,13 +99,16 @@ impl Connection {
             view,
             encoder: KeyEncoder::new().expect("a key encoder"),
             keys: Vec::new(),
+            commands: Commands::default(),
+            router: KeyRouter::default(),
+            config_problem: None,
             host,
         };
         connection.view.fit_notice(grid);
         connection
             .view
             .set_notice(&format!("Connecting to {}…", connection.host.name));
-        surface.set_title(&format!("{} — neno", connection.host.name));
+        connection.show_title(surface);
         surface.enable_ime(connection.view.first_cell());
         surface.request_redraw();
         connection.connect();
@@ -107,6 +118,25 @@ impl Connection {
     /// The Host.
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    /// Takes the configuration in effect: the commands and the keys bound
+    /// to them, and the font. While the config file as saved can't be used, the window
+    /// says so in its title (`neno config check` shows why); the last good
+    /// configuration stays in effect.
+    pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
+        self.commands = config.commands().clone();
+        self.set_font(&Look::from_config(config.config()).font, surface);
+        let problem = config.problem();
+        if problem != self.config_problem {
+            self.config_problem = problem;
+            self.show_title(surface);
+        }
+    }
+
+    /// Why the config file as saved isn't in effect, if it isn't.
+    pub fn config_problem(&self) -> Option<&str> {
+        self.config_problem.as_deref()
     }
 
     /// The text the window shows: the active Tab's screen and scrollback,
@@ -133,20 +163,22 @@ impl Connection {
                 surface.request_redraw();
             }
             Event::Redraw => self.draw(surface),
-            Event::Key(key) => {
-                // Keys bound to neno's commands are taken here first once
-                // there are commands (tickets 23 and 25).
-                let Connection {
-                    tabs,
-                    active,
-                    encoder,
-                    keys,
-                    ..
-                } = self;
-                if let Some(tab) = tabs.iter_mut().find(|tab| Some(tab.id) == *active) {
-                    tab.key(&key, encoder, keys);
+            Event::Key(key) => match self.router.route(&key, &self.commands) {
+                KeyTarget::Command(id) => self.run_command(&id, surface),
+                KeyTarget::Taken => {}
+                KeyTarget::Terminal => {
+                    let Connection {
+                        tabs,
+                        active,
+                        encoder,
+                        keys,
+                        ..
+                    } = self;
+                    if let Some(tab) = tabs.iter_mut().find(|tab| Some(tab.id) == *active) {
+                        tab.key(&key, encoder, keys);
+                    }
                 }
-            }
+            },
             Event::ImeCommit(text) => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.input(text.as_bytes());
@@ -251,6 +283,47 @@ impl Connection {
             wake();
         });
         Closing { done }
+    }
+
+    /// Runs a command, if it can run in the window's state now. A key
+    /// bound to it is the window's either way.
+    fn run_command(&mut self, id: &CommandId, surface: &mut dyn Surface) {
+        let Some(command) = self.commands.registry().get(id.as_str()) else {
+            return;
+        };
+        if command.availability(&self.command_context()) != Availability::Enabled {
+            return;
+        }
+        // Each command's ticket runs it here: Tabs (MVP 25), the clipboard
+        // (24), the host picker (26), the palette and its value steps
+        // (command-palette 02 and 04), Control (29), Update and Move (30),
+        // Terminate and the config file's location (31), Transfers (35),
+        // Themes (themes 06) and Recipes (recipes 05 and 07).
+        let _ = surface;
+    }
+
+    /// The window's state, as commands see it.
+    fn command_context(&self) -> Context {
+        let attached = self
+            .active_tab()
+            .and_then(|tab| tab.session())
+            .is_some_and(|session| session.is_attached());
+        Context {
+            host_connected: matches!(self.link, Link::Connected(_)),
+            // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
+            // in the rest.
+            tab: attached.then(TabContext::default),
+        }
+    }
+
+    /// The window title: the Host, and whether the config file has a
+    /// problem.
+    fn show_title(&self, surface: &mut dyn Surface) {
+        let mut title = format!("{} — neno", self.host.name);
+        if self.config_problem.is_some() {
+            title.push_str(" — config file error (`neno config check` shows it)");
+        }
+        surface.set_title(&title);
     }
 
     fn connect(&mut self) {

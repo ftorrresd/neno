@@ -2,6 +2,7 @@
 //! what the parser accepts.
 
 use neno_client_core::config::{self, CheckContext, Config};
+use neno_commands::Registry;
 use serde_json::{Value, json};
 
 /// Whether `toml` is valid according to the schema.
@@ -104,6 +105,57 @@ fn the_schema_describes_recipes_and_their_tabs() {
 }
 
 #[test]
+fn the_schema_lists_every_command_id_and_alias() {
+    let schema = config::schema();
+    let keys = &schema["properties"]["keys"];
+
+    assert_eq!(keys["additionalProperties"], false);
+    assert!(
+        keys["description"]
+            .as_str()
+            .unwrap()
+            .contains("\"tab.new\" = []"),
+        "{keys:#}"
+    );
+    let registry = Registry::builtin();
+    assert!(registry.commands().len() >= 19);
+    for command in registry.commands() {
+        let id = command.id().as_str();
+        let entry = &keys["properties"][id];
+        let description = entry["description"].as_str().unwrap_or_default();
+        assert!(
+            description.contains(command.title()) || command.title().contains('{'),
+            "{id}: {entry:#}"
+        );
+        if let Some(key) = command.default_keys().first() {
+            assert!(
+                description.contains(&key.to_string()),
+                "{id}: {description}"
+            );
+        }
+        // The unquoted dotted form: `tab.new = …` is `{ tab = { new = … } }`.
+        let (prefix, last) = id.split_once('.').unwrap();
+        assert!(
+            keys["properties"][prefix]["properties"][last].is_object(),
+            "{id}"
+        );
+        for alias in command.aliases() {
+            assert_eq!(
+                keys["properties"][alias.as_str()]["deprecated"],
+                true,
+                "{alias}"
+            );
+        }
+    }
+    let recipes: Vec<&String> = keys["patternProperties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(recipes, ["^recipe\\.open\\.[A-Za-z0-9_-]+$"]);
+}
+
+#[test]
 fn the_schema_describes_the_font() {
     let schema = config::schema();
 
@@ -174,6 +226,25 @@ fn the_schema_and_the_parser_agree() {
         "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\nhost = \"\"\n",
         "[hosts.dev]\n[recipes.api]\nhost = \"\"\n[[recipes.api.tabs]]\nname = \"a\"\nhost = \"dev\"\n",
         "recipes = 5\n",
+        // Key bindings, by quoted ID or unquoted dotted ID. Whether a key
+        // string is a key, and keys bound twice, are left to the parser.
+        "[keys]\n\"palette.open\" = \"Ctrl+P\"\n",
+        "[keys]\npalette.open = \"Ctrl+P\"\n",
+        "[keys]\n\"tab.next\" = [\"Ctrl+Tab\", \"Alt+Right\"]\n",
+        "[keys]\n\"tab.new\" = []\n",
+        "[keys.tab]\nnew = \"Alt+N\"\nclose = []\n",
+        "[keys]\nsession.take_control = \"Alt+C\"\n",
+        "[keys]\n\"tab.nwe\" = \"Ctrl+T\"\n",
+        "[keys]\ntab.nwe = \"Ctrl+T\"\n",
+        "[keys]\ntab = \"Ctrl+T\"\n",
+        "[keys]\n\"tab.new\" = 5\n",
+        "[keys]\n\"tab.new\" = [5]\n",
+        "[keys]\n\"tab.new\" = \"\"\n",
+        "[keys]\n\"tab.new\" = [\" \"]\n",
+        "keys = 5\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\n[keys]\n\"recipe.open.api\" = \"Ctrl+Shift+1\"\n",
+        "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"a\"\n[keys]\nrecipe.open.api = \"Ctrl+Shift+1\"\nrecipe.choose = \"Alt+R\"\n",
+        "[keys]\n\"recipe.open.a b\" = \"Ctrl+Shift+1\"\n",
         // The terminal font.
         "[font]\n",
         "[font]\nfamily = \"DejaVu Sans Mono\"\nsize = 10.5\n",
