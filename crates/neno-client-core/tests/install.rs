@@ -9,10 +9,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use neno_client_core::install::{
-    InstallError, InstallOptions, InstallOutcome, InstalledRelease, ServerRelease, ensure_installed,
+    InstallError, InstallEvent, InstallOptions, InstallOutcome, InstalledRelease, ServerRelease,
+    ensure_installed,
 };
 use neno_client_core::ssh::{
     AuthMethod, BoxFuture, HostKeyDecision, KnownHostsFiles, NewHostKey, Prompter, SshConnection,
@@ -258,4 +259,34 @@ fn installs_once_on_debian_11() {
 #[test]
 fn installs_once_on_centos_7() {
     installs_once_without_sftp(Distro::CentOS7);
+}
+
+#[test]
+fn concurrent_installs_converge_on_one_on_ubuntu_24_04() {
+    let Some(fixture) = Fixture::start(Distro::Ubuntu2404, HostOptions::default()) else {
+        return;
+    };
+    runtime().block_on(async {
+        let (first, second, third) =
+            tokio::join!(fixture.connect(), fixture.connect(), fixture.connect());
+        let options = InstallOptions::default();
+        let (a, b, c) = tokio::join!(
+            ensure_installed(&first, &fixture.release, &options),
+            ensure_installed(&second, &fixture.release, &options),
+            ensure_installed(&third, &fixture.release, &options),
+        );
+        let all = [
+            a.expect("install"),
+            b.expect("install"),
+            c.expect("install"),
+        ];
+        let uploads = all
+            .iter()
+            .filter(|installed| installed.outcome == InstallOutcome::Installed)
+            .count();
+        assert_eq!(uploads, 1, "exactly one Client uploaded: {all:?}");
+        for installed in &all {
+            assert_installed(&fixture, installed);
+        }
+    });
 }
