@@ -66,7 +66,7 @@ fn config_check_reports_every_error_with_its_line_and_column() {
         stdout(&output),
         format!(
             "{path}:2:8: error: hosts.web.port: invalid value: integer `0`, expected a port number from 1 to 65535\n\
-             {path}:3:1: error: hosts.web.hostname: unknown field `hostname`, expected one of `address`, `user`, `port`, `identity-file`\n\
+             {path}:3:1: error: hosts.web.hostname: unknown field `hostname`, expected one of `address`, `user`, `port`, `identity-file`, `clipboard-write`\n\
              {path}:5:8: error: hosts.\"my server\": this name isn't a host name or ~/.ssh/config alias, so the Host needs an `address`\n"
         )
     );
@@ -440,4 +440,36 @@ fn config_schema_lists_every_command_id() {
     ] {
         assert!(keys[id]["description"].is_string(), "{id}");
     }
+}
+
+#[test]
+fn config_check_reports_a_theme_that_does_not_exist() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config("bold-is-bright = true\ntheme = \"Tokyonight\"\n");
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{}:2:9: error: theme: there is no Theme named \"Tokyonight\" (did you mean \
+             \"Tokyo Night\"?); `neno config schema` lists the bundled Themes\n",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn config_check_accepts_a_bundled_theme_in_any_case() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config("theme = \"catppuccin mocha\"\nbold-is-bright = false\n");
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!("{}: no problems found\n", path.display())
+    );
 }

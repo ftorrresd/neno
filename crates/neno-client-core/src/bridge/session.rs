@@ -98,6 +98,11 @@ pub enum SessionEvent {
     /// A program in the Session wrote to the clipboard (only the Client in
     /// Control hears of it).
     Clipboard(ClipboardWrite),
+    /// The Session asks for the user's attention: one of the commands it
+    /// was created with failed, say. Every attached Client hears of it;
+    /// one raised while nothing was attached comes after the next attach
+    /// catches up.
+    Alert(neno_proto::Alert),
     /// The worker's digest of its terminal, compared with the replica's
     /// ([`AttachedSession::request_digest`]).
     Digest {
@@ -891,6 +896,7 @@ impl AttachedSession {
                 })
             }
             Body::ClipboardWrite(write) => Some(SessionEvent::Clipboard(write)),
+            Body::Alert(alert) => Some(SessionEvent::Alert(alert)),
             Body::Digest(digest) => Some(SessionEvent::Digest {
                 generation: digest.generation,
                 sequence: digest.sequence,

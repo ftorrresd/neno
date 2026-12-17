@@ -199,6 +199,7 @@ fn create(bridge: &mut RawBridge, sandbox: &Sandbox, name: &str) -> SessionSumma
         cols: 100,
         rows: 30,
         name: name.to_owned(),
+        ..CreateSession::default()
     }));
     match reply {
         Body::SessionCreated(SessionCreated {
@@ -256,6 +257,7 @@ fn bad_requests_are_refused_with_their_codes() {
         cols: 5000,
         rows: 24,
         name: String::new(),
+        ..CreateSession::default()
     }));
     assert_eq!(code(too_wide), ErrorCode::InvalidArgument);
     let missing = bridge.request(Body::Terminate(Terminate {
@@ -322,6 +324,7 @@ fn new_sessions_are_refused_over_the_storage_quota() {
         cols: 80,
         rows: 24,
         name: String::new(),
+        ..CreateSession::default()
     })) {
         Body::Error(error) => {
             assert_eq!(error.code(), ErrorCode::StorageFull);

@@ -1724,6 +1724,7 @@ dependencies = [
  "neno-commands",
  "neno-proto",
  "neno-test-hosts",
+ "neno-theme",
  "neno-vt",
  "prost",
  "russh",

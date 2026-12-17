@@ -22,6 +22,20 @@ use serde::de::{self, Deserializer, Visitor};
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 #[schemars(title = "neno configuration")]
 pub(super) struct ConfigFile {
+    /// The Theme: the colours of the terminal and of neno's own window, by
+    /// name, such as `"Dracula"` or `"Catppuccin Latte"`; case doesn't
+    /// matter. Default: `"Tokyo Night"`. The examples are the Themes
+    /// bundled with neno. Saving a new Theme repaints every open Tab,
+    /// scrollback included; colours that programs set themselves stay.
+    #[schemars(
+        schema_with = "super::theme::schema",
+        extend("default" = neno_theme::DEFAULT_THEME)
+    )]
+    pub theme: Option<String>,
+    /// Whether bold text in the first eight terminal colours (0–7) is drawn
+    /// in their bright versions (8–15), as many older terminals do.
+    /// Default: `false`, so bold text keeps its colour.
+    pub bold_is_bright: bool,
     /// The Hosts neno connects to, by name: `[hosts.<name>]`. The name is
     /// what the window title, the host picker and Recipes show. Every
     /// alias in ~/.ssh/config is a Host already, without an entry here; an
@@ -112,6 +126,13 @@ pub(super) struct HostEntry {
     /// directory, and relative paths are relative to it.
     #[schemars(length(min = 1))]
     pub identity_file: Option<String>,
+    /// Whether programs on this Host may put text on this computer's
+    /// clipboard (OSC 52, as when vim or tmux yanks). Only the window in
+    /// Control of a Session takes them. Programs can never read the
+    /// clipboard, whatever this says. Default: true; false locks down a
+    /// Host you don't trust.
+    #[schemars(extend("default" = true))]
+    pub clipboard_write: Option<bool>,
 }
 
 /// One Recipe: its Tabs, and the Host they open on unless they name

@@ -1,6 +1,6 @@
 ---
 name: neno-config
-description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes, key bindings and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for another terminal font or font size, asks for a Recipe that opens a set of Tabs and runs commands in them, asks to change which keys run neno's commands (such as "open the palette with Ctrl+P"), or when neno reports a problem in its config file.
+description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes, key bindings and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for another colour theme or terminal font or font size, asks for a Recipe that opens a set of Tabs and runs commands in them, asks to change which keys run neno's commands (such as "open the palette with Ctrl+P"), or when neno reports a problem in its config file.
 ---
 
 # Editing neno's configuration
@@ -48,11 +48,39 @@ address = "10.0.0.7"
 - A Host's own settings win over `~/.ssh/config`.
 - `identity-file` is a private key that neno tries first, like `ssh -i`. `~` and relative paths start in the home directory.
 - There is no key for passwords: neno asks for one when it connects, and keeps it only in memory.
+- Programs on a Host can put text on the local clipboard (OSC 52, as when vim yanks). To lock down a Host the user doesn't trust, turn that off; programs can never read the clipboard either way:
+
+```toml config.toml
+[hosts.shared]
+address = "shared.example.com"
+clipboard-write = false
+```
 - To remove a Host, delete its whole table.
 
 ## Recipes
 
 A Recipe is a named set of Tabs that neno opens in one step, typing commands into each new Session. Before writing or changing one, read [recipes.md](recipes.md): it says how the commands run and how to write them.
+
+## Theme
+
+The Theme colours the terminal and neno's own window. The top-level `theme` names it; without it, neno uses Tokyo Night.
+
+```toml config.toml
+theme = "Catppuccin Latte"
+```
+
+- `neno config schema` lists the Themes bundled with neno as the examples of `theme`. Copy a name from there: case doesn't matter, accents do (`"Rosé Pine"`). For a family the user names without a variant ("Gruvbox", "Catppuccin"), ask which variant, or pick the dark one for a dark request and the light one for a light request.
+- `theme` and `bold-is-bright` are top-level keys: write them above the file's first `[table]` line, where TOML puts keys that belong to no table.
+- `bold-is-bright = true` draws bold text in the first eight terminal colours in their bright versions, as many older terminals do. Without it, bold text keeps its colour.
+
+```toml config.toml
+theme = "Gruvbox Dark Medium"
+bold-is-bright = true
+
+[hosts.dev]
+```
+
+- The Theme never follows the desktop's light or dark mode; it changes only when the file does. Colours that programs or shell setups (base16-shell, pywal) set themselves stay on top of it.
 
 ## Font
 

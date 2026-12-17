@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use neno_client_core::bridge::{AttachedSession, SessionEvent};
-use neno_proto::PresentationFacts;
+use neno_proto::{ClipboardWrite, PresentationFacts};
 use neno_render::GridSize;
 use neno_vt::{DefaultColors, KeyEncoder, KeyEvent};
 
@@ -20,6 +20,8 @@ pub(crate) struct Changes {
     pub lost: Option<String>,
     /// Events are left for the next time: the time budget ran out.
     pub more: bool,
+    /// Programs' clipboard writes (OSC 52), in order.
+    pub clipboard: Vec<ClipboardWrite>,
 }
 
 /// One Tab. Its Session is `None` while it is being started and attached.
@@ -77,24 +79,40 @@ impl Tab {
         }
     }
 
-    /// A key, encoded for the terminal's current modes.
-    pub fn key(&mut self, key: &KeyEvent, encoder: &mut KeyEncoder, scratch: &mut Vec<u8>) {
+    /// A key, encoded for the terminal's current modes. Returns whether it
+    /// typed something.
+    pub fn key(&mut self, key: &KeyEvent, encoder: &mut KeyEncoder, scratch: &mut Vec<u8>) -> bool {
         let Some(session) = self.attached() else {
-            return;
+            return false;
         };
         let Some(terminal) = session.terminal() else {
-            return;
+            return false;
         };
         encoder.sync(terminal);
         scratch.clear();
         if encoder.encode(key, scratch).is_ok() && !scratch.is_empty() {
             let _ = session.input(scratch.as_slice());
+            return true;
         }
+        false
     }
 
     pub fn resize(&mut self, grid: GridSize) {
         if let Some(session) = self.attached() {
             let _ = session.resize(grid.cols, grid.rows);
+        }
+    }
+
+    /// Gives the replica a new Theme's colours as its defaults: every row,
+    /// scrollback included, is drawn in them from now on, and colours
+    /// programs set stay on top. The Session isn't reattached.
+    pub fn set_colors(&mut self, colors: &DefaultColors) {
+        if let Some(terminal) = self
+            .session
+            .as_deref_mut()
+            .and_then(AttachedSession::terminal_mut)
+        {
+            let _ = terminal.set_default_colors(colors);
         }
     }
 
@@ -131,8 +149,9 @@ impl Tab {
                 }
                 SessionEvent::Ended { .. } => changes.ended = true,
                 SessionEvent::Closed { reason } => changes.lost = Some(reason),
-                // Control (ticket 29), names (25), the clipboard (24) and
-                // refusals have no view yet.
+                SessionEvent::Clipboard(write) => changes.clipboard.push(write),
+                // Control (ticket 29), names (25) and refusals have no view
+                // yet.
                 _ => {}
             }
         }
