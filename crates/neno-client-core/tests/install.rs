@@ -506,3 +506,190 @@ chmod +x ~/fake/uname && sed -i '1i PATH=$HOME/fake:$PATH' ~/.bashrc"#,
         );
     });
 }
+
+/// `podman run` arguments that mount a fresh tmpfs over the test account's
+/// home, with these mount options.
+fn tmpfs_home(mount_options: &str) -> HostOptions {
+    HostOptions {
+        podman_args: vec!["--tmpfs".to_owned(), format!("{HOME}:{mount_options}")],
+        ..HostOptions::default()
+    }
+}
+
+impl Fixture {
+    /// Starts a Host whose test account's home is a tmpfs with
+    /// `mount_options`, owned by the account, with the key authorized.
+    fn with_tmpfs_home(distro: Distro, mount_options: &str) -> Option<Fixture> {
+        let fixture = Fixture::start_without_key(distro, tmpfs_home(mount_options))?;
+        fixture.sh("root", &format!("chown {TEST_USER}: {HOME}"));
+        let public = std::fs::read_to_string(fixture.key.with_extension("pub")).unwrap();
+        fixture
+            .host
+            .authorize_key(TEST_USER, public.trim())
+            .expect("authorize the key");
+        Some(fixture)
+    }
+
+    async fn install_error(&self) -> InstallError {
+        let connection = self.connect().await;
+        ensure_installed(&connection, &self.release, &InstallOptions::default())
+            .await
+            .expect_err("the install should fail")
+    }
+}
+
+#[test]
+fn a_noexec_home_is_explained_on_almalinux_9() {
+    let Some(fixture) =
+        Fixture::with_tmpfs_home(Distro::AlmaLinux9, "rw,noexec,size=64m,mode=0700")
+    else {
+        return;
+    };
+    let error = runtime().block_on(fixture.install_error());
+    match &error {
+        InstallError::NoExec { root, mount_point } => {
+            assert_eq!(root, NENO);
+            assert_eq!(mount_point, HOME);
+        }
+        other => panic!("expected NoExec, got {other:?}"),
+    }
+    assert!(
+        error
+            .to_string()
+            .contains("/home/neno-test is mounted noexec"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_read_only_home_is_explained_on_debian_11() {
+    // The key can't live in a read-only home.
+    let mut options = tmpfs_home("ro,mode=0755");
+    options.sshd_args = vec![
+        "-o".to_owned(),
+        "AuthorizedKeysFile /etc/ssh/neno-keys/%u".to_owned(),
+    ];
+    let Some(fixture) = Fixture::start_without_key(Distro::Debian11, options) else {
+        return;
+    };
+    let public = std::fs::read_to_string(fixture.key.with_extension("pub")).unwrap();
+    fixture.sh(
+        "root",
+        &format!(
+            "mkdir -p /etc/ssh/neno-keys && echo '{}' > /etc/ssh/neno-keys/{TEST_USER}",
+            public.trim()
+        ),
+    );
+    let error = runtime().block_on(fixture.install_error());
+    match &error {
+        InstallError::ReadOnly { root, at } => {
+            assert_eq!(root, NENO);
+            assert_eq!(at, HOME);
+        }
+        other => panic!("expected ReadOnly, got {other:?}"),
+    }
+    assert!(
+        error.to_string().contains("read-only file system"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_full_disk_is_explained_on_centos_7() {
+    let Some(fixture) = Fixture::with_tmpfs_home(Distro::CentOS7, "rw,exec,size=2m,mode=0700")
+    else {
+        return;
+    };
+    let error = runtime().block_on(fixture.install_error());
+    match &error {
+        InstallError::DiskFull {
+            root,
+            available_kib,
+            needed,
+        } => {
+            assert_eq!(root, NENO);
+            assert!(
+                available_kib.is_some_and(|kib| kib <= 2048),
+                "{available_kib:?}"
+            );
+            assert_eq!(*needed, fixture.release.size());
+        }
+        other => panic!("expected DiskFull, got {other:?}"),
+    }
+    assert!(error.to_string().contains("not enough space"), "{error}");
+}
+
+#[test]
+fn a_disk_that_fills_up_during_the_upload_is_explained_on_ubuntu_20_04() {
+    let Some(fixture) = Fixture::with_tmpfs_home(Distro::Ubuntu2004, "rw,exec,size=48m,mode=0700")
+    else {
+        return;
+    };
+    let (fill, filling) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<()>>();
+    let error = std::thread::scope(|scope| {
+        // Fills the disk when the upload has begun, as some other program might.
+        scope.spawn(|| {
+            for done in filling {
+                fixture.sh(
+                    "root",
+                    &format!("dd if=/dev/zero of={HOME}/filler bs=1M 2>/dev/null; true"),
+                );
+                let _ = done.send(());
+            }
+        });
+        let fill = Mutex::new(Some(fill));
+        let options = InstallOptions {
+            on_event: Some(Arc::new(move |event: &InstallEvent| {
+                if let InstallEvent::Uploading { .. } = event
+                    && let Some(fill) = fill.lock().unwrap().take()
+                {
+                    let (done, filled) = std::sync::mpsc::channel();
+                    fill.send(done).unwrap();
+                    filled.recv().unwrap();
+                }
+            })),
+            ..InstallOptions::default()
+        };
+        runtime().block_on(async {
+            let connection = fixture.connect().await;
+            ensure_installed(&connection, &fixture.release, &options)
+                .await
+                .expect_err("the disk fills up")
+        })
+    });
+    match &error {
+        InstallError::DiskFull { root, needed, .. } => {
+            assert_eq!(root, NENO);
+            assert_eq!(*needed, fixture.release.size());
+        }
+        other => panic!("expected DiskFull, got {other:?}"),
+    }
+    fixture.eventually(
+        &format!("ls -A {NENO}/releases {NENO}/staging; ls -A {NENO}"),
+        &format!("{NENO}/releases:\n\n{NENO}/staging:\nreleases\nstaging"),
+    );
+}
+
+#[test]
+fn a_directory_owned_by_someone_else_is_explained_on_almalinux_8() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux8, HostOptions::default()) else {
+        return;
+    };
+    fixture.sh(
+        "root",
+        &format!("mkdir -p {HOME}/.local && chown root: {HOME}/.local && chmod 755 {HOME}/.local"),
+    );
+    let error = runtime().block_on(fixture.install_error());
+    match &error {
+        InstallError::PermissionDenied { path, at, owner } => {
+            assert_eq!(path, &format!("{NENO}/releases"));
+            assert_eq!(at, &format!("{HOME}/.local"));
+            assert_eq!(owner, "drwxr-xr-x root root");
+        }
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+    assert!(
+        error.to_string().contains("is not writable by you"),
+        "{error}"
+    );
+}
