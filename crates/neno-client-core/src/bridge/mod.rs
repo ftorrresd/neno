@@ -48,7 +48,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use neno_proto::{
-    Body, CreateSession, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION,
+    Body, CreateSession, Diagnose, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION,
     RemoveUnusedReleases, RenameSession, Terminate, capability,
 };
 use tokio::sync::{mpsc, oneshot, watch};
@@ -59,6 +59,7 @@ pub use link::{ActivityHandler, Launcher};
 pub use session::{AttachOptions, AttachedSession, InputError, SessionEvent};
 
 use crate::config::Host;
+use crate::diagnostics::{self, Finding, LogoutReport};
 use crate::install::{InstallOptions, InstalledRelease, ServerRelease, ensure_installed};
 use crate::ssh::{ConfigWarning, Prompter, SshConfig};
 use link::{Incoming, Link};
@@ -156,6 +157,34 @@ pub struct SessionSummary {
     pub attachers: Option<u32>,
     /// When it was created, in seconds since the Unix epoch.
     pub created_at: u64,
+    /// What Interrupted it, when it is Interrupted and the Host's
+    /// `neno-server` says (capability `doctor`).
+    pub interruption: Option<Interruption>,
+}
+
+/// What Interrupted a Session: how its worker stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interruption {
+    /// The Host rebooted.
+    Reboot,
+    /// SIGTERM stopped its worker while the Host kept running: someone did,
+    /// or a host policy that ends processes at logout. `at` is when, in
+    /// seconds since the Unix epoch.
+    Stopped {
+        /// When, if the server said.
+        at: Option<u64>,
+    },
+    /// Its worker died without a word while the Host kept running (SIGKILL,
+    /// running out of memory, or a crash).
+    Killed,
+}
+
+impl Interruption {
+    /// Whether the Host kept running: the Session didn't survive something
+    /// other than a reboot, such as a logout.
+    pub fn host_kept_running(self) -> bool {
+        !matches!(self, Interruption::Reboot)
+    }
 }
 
 impl From<neno_proto::SessionSummary> for SessionSummary {
@@ -165,7 +194,16 @@ impl From<neno_proto::SessionSummary> for SessionSummary {
             neno_proto::SessionState::Interrupted => SessionState::Interrupted,
             neno_proto::SessionState::Unspecified => SessionState::Unknown,
         };
+        let interruption = match summary.interruption() {
+            neno_proto::Interruption::Unspecified => None,
+            neno_proto::Interruption::Reboot => Some(Interruption::Reboot),
+            neno_proto::Interruption::Stopped => Some(Interruption::Stopped {
+                at: summary.stopped_at,
+            }),
+            neno_proto::Interruption::Killed => Some(Interruption::Killed),
+        };
         SessionSummary {
+            interruption,
             session_id: summary.session_id,
             name: Some(summary.name).filter(|name| !name.is_empty()),
             state,
@@ -454,6 +492,37 @@ impl Bridge {
             Body::ReleasesRemoved(removed) => Ok(removed.release_ids),
             other => Err(unexpected("ReleasesRemoved", &other)),
         }
+    }
+
+    /// What `neno-server doctor` finds on the Host: a noexec or full home,
+    /// a missing `XDG_RUNTIME_DIR`, host policies that end processes at
+    /// logout, and so on (see [`diagnostics`]). Refused with
+    /// [`BridgeError::Unsupported`] by a server without the `doctor`
+    /// capability.
+    pub async fn diagnose(&self) -> Result<Vec<Finding>, BridgeError> {
+        if !self.server.has(capability::DOCTOR) {
+            return Err(BridgeError::Unsupported {
+                release_id: self.server.release_id.clone(),
+                missing: vec![capability::DOCTOR.to_owned()],
+            });
+        }
+        match self
+            .request("a diagnosis", Body::Diagnose(Diagnose {}))
+            .await?
+        {
+            Body::Diagnosis(diagnosis) => {
+                Ok(diagnosis.findings.into_iter().map(Into::into).collect())
+            }
+            other => Err(unexpected("Diagnosis", &other)),
+        }
+    }
+
+    /// The Sessions that didn't survive while the Host kept running (at a
+    /// logout, typically), with the doctor's findings that explain it; see
+    /// [`LogoutReport`]. `None` when there are none, which is always the
+    /// case with a server older than the `doctor` capability.
+    pub async fn logout_report(&self) -> Result<Option<LogoutReport>, BridgeError> {
+        diagnostics::logout_report(self).await
     }
 
     /// Attaches a Session on a terminal channel of its own, Recovering it

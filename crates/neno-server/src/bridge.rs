@@ -12,8 +12,8 @@
 //! bridge" in `neno_proto`'s messages):
 //!
 //! - **Control channel:** `ListSessions`, `CreateSession`, `GetStorage`,
-//!   `RenameSession`/`Terminate` naming a Session, and `RemoveUnusedReleases`
-//!   ([`crate::releases`]). Each request runs on a thread of its own and is
+//!   `RenameSession`/`Terminate` naming a Session, `RemoveUnusedReleases`
+//!   ([`crate::releases`]) and `Diagnose` ([`crate::doctor`]). Each request runs on a thread of its own and is
 //!   answered by its request ID, so a slow Terminate doesn't hold up a
 //!   listing.
 //! - **Terminal channel:** `Attach`. The bridge connects to the Session's
@@ -42,17 +42,18 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use neno_proto::{
-    Attach, Body, Envelope, ErrorCode, Hello, LENGTH_PREFIX_LEN, PROTOCOL_REVISION, ProtocolError,
-    ReleasesRemoved, SessionCreated, SessionEnded, SessionList, SessionState, Storage,
-    decode_payload, frame_len,
+    Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
+    PROTOCOL_REVISION, ProtocolError, ReleasesRemoved, SessionCreated, SessionEnded, SessionList,
+    SessionState, Storage, decode_payload, frame_len,
 };
 
 use crate::connect::{ConnectError, connect};
 use crate::create::{self, CreateOptions};
+use crate::doctor::{self, Severity};
 use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord, session_name};
 use crate::release::ReleaseIdentity;
-use crate::sessions::{self, RequestError, SessionSummary, State};
+use crate::sessions::{self, Interruption, RequestError, SessionSummary, State};
 use crate::{recover, releases, storage, worker};
 
 /// How long a worker may take to answer the bridge's `Hello`.
@@ -175,7 +176,8 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
                 | Body::GetStorage(_)
                 | Body::RenameSession(_)
                 | Body::Terminate(_)
-                | Body::RemoveUnusedReleases(_)),
+                | Body::RemoveUnusedReleases(_)
+                | Body::Diagnose(_)),
             ) => {
                 control = true;
                 running.retain(|handle| !handle.is_finished());
@@ -311,6 +313,7 @@ fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, Protocol
         Body::RemoveUnusedReleases(_) => releases::remove_unused(layout)
             .map(|release_ids| Body::ReleasesRemoved(ReleasesRemoved { release_ids }))
             .map_err(|error| internal(request_id, &format!("cannot remove Releases: {error}"))),
+        Body::Diagnose(_) => Ok(Body::Diagnosis(diagnosis())),
         _ => Err(unexpected(request_id, "not a control request")),
     }
 }
@@ -399,6 +402,35 @@ fn summary_message(summary: &SessionSummary) -> neno_proto::SessionSummary {
             .unwrap_or_default(),
         attachers: summary.attachers,
         created_at: summary.created_at,
+        interruption: match summary.interruption {
+            None => neno_proto::Interruption::Unspecified,
+            Some(Interruption::Reboot) => neno_proto::Interruption::Reboot,
+            Some(Interruption::Stopped { .. }) => neno_proto::Interruption::Stopped,
+            Some(Interruption::Killed) => neno_proto::Interruption::Killed,
+        } as i32,
+        stopped_at: match summary.interruption {
+            Some(Interruption::Stopped { at }) => Some(at),
+            _ => None,
+        },
+    }
+}
+
+/// What `neno-server doctor` finds here, for `Diagnose`.
+fn diagnosis() -> Diagnosis {
+    Diagnosis {
+        findings: doctor::diagnose()
+            .into_iter()
+            .map(|finding| neno_proto::Finding {
+                check: finding.check.to_owned(),
+                severity: match finding.severity {
+                    Severity::Ok => FindingSeverity::Ok,
+                    Severity::Warning => FindingSeverity::Warning,
+                    Severity::Error => FindingSeverity::Error,
+                } as i32,
+                summary: finding.summary,
+                explanation: finding.explanation,
+            })
+            .collect(),
     }
 }
 
