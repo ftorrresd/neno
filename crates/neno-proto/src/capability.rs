@@ -18,5 +18,9 @@ pub const RECOVER: &str = "recover";
 /// is used up.
 pub const STORAGE: &str = "storage";
 
+/// `RemoveUnusedReleases`, and attaching refused with `OtherRelease` for a
+/// running Session of another Release (ADR 0009).
+pub const RELEASES: &str = "releases";
+
 /// Everything a bridge of this Release offers.
-pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE];
+pub const BRIDGE: &[&str] = &[SESSIONS, ATTACH, RECOVER, STORAGE, RELEASES];

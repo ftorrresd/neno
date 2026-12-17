@@ -49,7 +49,7 @@ use std::time::Duration;
 
 use neno_proto::{
     Body, CreateSession, Envelope, GetStorage, Hello, ListSessions, PROTOCOL_REVISION,
-    RenameSession, Terminate, capability,
+    RemoveUnusedReleases, RenameSession, Terminate, capability,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -433,6 +433,20 @@ impl Bridge {
         match self.request("Terminate", body).await? {
             Body::SessionEnded(_) => Ok(()),
             other => Err(unexpected("SessionEnded", &other)),
+        }
+    }
+
+    /// Deletes the installed Releases older than this bridge's that no
+    /// Session uses any more (ADR 0009), and returns their IDs. A server
+    /// without the `releases` capability deletes nothing: `Ok` and empty.
+    pub async fn remove_unused_releases(&self) -> Result<Vec<String>, BridgeError> {
+        if !self.server.has(capability::RELEASES) {
+            return Ok(Vec::new());
+        }
+        let body = Body::RemoveUnusedReleases(RemoveUnusedReleases {});
+        match self.request("a clean-up of Releases", body).await? {
+            Body::ReleasesRemoved(removed) => Ok(removed.release_ids),
+            other => Err(unexpected("ReleasesRemoved", &other)),
         }
     }
 
