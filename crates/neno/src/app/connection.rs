@@ -9,6 +9,8 @@
 //!
 //! - `tabs.rs`: opening, switching and closing Tabs (closing Detaches),
 //!   renaming a Tab's Session, and the new-tab menu.
+//! - `alerts.rs`: a Session's Alerts mark its Tab and go to the desktop,
+//!   unless the user is looking at the Tab.
 //! - `title_bar.rs`: pointer events on the title bar and banners, what the
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
@@ -18,6 +20,7 @@ mod palette;
 mod tabs;
 mod title_bar;
 
+mod alerts;
 mod clipboard;
 
 use std::sync::Arc;
@@ -132,6 +135,9 @@ pub struct Connection {
     clipboard: ClipboardState,
     /// What the window asks of the app, until it takes it.
     requests: Vec<WindowRequest>,
+    /// Whether the window has the keyboard focus: the user is looking at
+    /// its active Tab.
+    focused: bool,
 }
 
 impl Connection {
@@ -182,6 +188,7 @@ impl Connection {
             field_paste: None,
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
+            focused: true,
             host,
         };
         connection.view.fit_notice(grid);
@@ -318,6 +325,9 @@ impl Connection {
                 // The cursor turns into an outline without focus, and the
                 // title bar dims.
                 self.view.set_focused(focused);
+                self.focused = focused;
+                // Looking at the active Tab again clears its marker.
+                self.show_tabs();
                 surface.request_redraw();
                 if !focused {
                     self.input.focus_lost();
@@ -623,8 +633,12 @@ impl Connection {
         let mut ended = Vec::new();
         let mut lost = Vec::new();
         let mut clipboard_writes = Vec::new();
+        let mut alerts = Vec::new();
         for tab in &mut self.tabs {
             let mut changes = tab.read_events(deadline, &self.colors);
+            if !changes.alerts.is_empty() {
+                alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
+            }
             if !changes.clipboard.is_empty() {
                 clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
             }
@@ -643,6 +657,9 @@ impl Connection {
         }
         for (tab, writes) in clipboard_writes {
             self.clipboard_writes(tab, writes, surface);
+        }
+        for (tab, alerts) in alerts {
+            labels |= self.alerted(tab, &alerts);
         }
         if more {
             // Read the rest after the next frame.
