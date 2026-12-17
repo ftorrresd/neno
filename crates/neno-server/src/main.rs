@@ -5,6 +5,7 @@ mod connect;
 mod create;
 mod export;
 mod identity;
+mod in_session;
 mod layout;
 mod query_filter;
 mod record;
@@ -13,6 +14,7 @@ mod saved;
 mod sessions;
 mod worker;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -68,9 +70,21 @@ enum Command {
         #[arg(long, default_value_t = default_snapshot_interval_ms())]
         snapshot_interval_ms: u64,
     },
+    /// The `neno` command inside Sessions (run by the shell integration's
+    /// `neno` function).
+    #[command(hide = true, disable_help_flag = true)]
+    Neno {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
     /// Become a Session's login shell (started by its worker on the PTY).
     #[command(hide = true)]
-    ExecShell { shell: PathBuf },
+    ExecShell {
+        shell: PathBuf,
+        /// The shell's arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -192,7 +206,8 @@ fn main() -> ExitCode {
                 snapshot_interval: Duration::from_millis(snapshot_interval_ms),
             },
         }),
-        Command::ExecShell { shell } => worker::shell::exec_login_shell(&shell),
+        Command::Neno { args } => in_session::run(args),
+        Command::ExecShell { shell, args } => worker::shell::exec_login_shell(&shell, &args),
     }
 }
 

@@ -212,13 +212,19 @@ fn without_identity_file_the_agent_and_the_default_keys_that_exist_are_used() {
             AuthMethod::Agent(AgentSocket::Env),
             AuthMethod::KeyFile(keys[0].clone()),
             AuthMethod::KeyFile(keys[1].clone()),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
         ]
     );
 
     let empty = Home::with_config("");
     assert_eq!(
         resolve(&empty, "dev").target.auth,
-        vec![AuthMethod::Agent(AgentSocket::Env)]
+        vec![
+            AuthMethod::Agent(AgentSocket::Env),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
+        ]
     );
 }
 
@@ -244,6 +250,8 @@ fn identity_files_accumulate_in_order_with_tokens_expanded() {
             AuthMethod::Agent(AgentSocket::Env),
             AuthMethod::KeyFile(files[0].clone()),
             AuthMethod::KeyFile(files[1].clone()),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
         ],
         "configured files are used even if they don't exist"
     );
@@ -264,6 +272,8 @@ fn identities_only_leaves_out_the_agents_other_keys() {
                 key_files: vec![file.clone()],
             },
             AuthMethod::KeyFile(file),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
         ]
     );
 }
@@ -273,8 +283,8 @@ fn identity_agent_none_variables_and_pubkey_authentication_no() {
     let file = |home: &Home| home.path().join(".ssh/k");
     let no_agent = Home::with_config("IdentityAgent none\nIdentityFile ~/.ssh/k\n");
     assert_eq!(
-        resolve(&no_agent, "dev").target.auth,
-        vec![AuthMethod::KeyFile(file(&no_agent))]
+        resolve(&no_agent, "dev").target.auth[0],
+        AuthMethod::KeyFile(file(&no_agent))
     );
 
     let variable = Home::with_config("IdentityAgent $HOME\nIdentityFile ~/.ssh/k\n");
@@ -288,8 +298,8 @@ fn identity_agent_none_variables_and_pubkey_authentication_no() {
         "IdentityAgent $NENO_TEST_SURELY_UNSET_VARIABLE\nIdentityFile ~/.ssh/k\n",
     );
     assert_eq!(
-        resolve(&unset, "dev").target.auth,
-        vec![AuthMethod::KeyFile(file(&unset))]
+        resolve(&unset, "dev").target.auth[0],
+        AuthMethod::KeyFile(file(&unset))
     );
 
     let default = Home::with_config("IdentityAgent SSH_AUTH_SOCK\nIdentityFile ~/.ssh/k\n");
@@ -299,7 +309,120 @@ fn identity_agent_none_variables_and_pubkey_authentication_no() {
     );
 
     let no_keys = Home::with_config("PubkeyAuthentication no\nIdentityFile ~/.ssh/k\n");
-    assert_eq!(resolve(&no_keys, "dev").target.auth, vec![]);
+    assert_eq!(
+        resolve(&no_keys, "dev").target.auth,
+        vec![AuthMethod::KeyboardInteractive, AuthMethod::Password]
+    );
+}
+
+/// The publickey methods `ssh` would use for `IdentityFile ~/.ssh/k`,
+/// with the agent from `SSH_AUTH_SOCK`.
+fn key_methods(home: &Home) -> Vec<AuthMethod> {
+    let key = home.path().join(".ssh/k");
+    vec![
+        AuthMethod::AgentKeys {
+            socket: AgentSocket::Env,
+            key_files: vec![key.clone()],
+        },
+        AuthMethod::Agent(AgentSocket::Env),
+        AuthMethod::KeyFile(key),
+    ]
+}
+
+#[test]
+fn keyboard_interactive_and_password_follow_the_keys_unless_turned_off() {
+    let home = Home::with_config(
+        "IdentityFile ~/.ssh/k\n\
+         Host no-password\n    PasswordAuthentication no\n\
+         Host no-prompts\n    ChallengeResponseAuthentication no\n\
+         Host password-first\n    PreferredAuthentications password,publickey,gssapi-with-mic\n\
+         Host keys-only\n    PreferredAuthentications publickey\n\
+         Host once\n    NumberOfPasswordPrompts 1\n",
+    );
+    let keys = key_methods(&home);
+    let with = |extra: &[AuthMethod]| [keys.clone(), extra.to_vec()].concat();
+    assert_eq!(
+        resolve(&home, "dev").target.auth,
+        with(&[AuthMethod::KeyboardInteractive, AuthMethod::Password]),
+        "ssh's default order: publickey, keyboard-interactive, password"
+    );
+    assert_eq!(
+        resolve(&home, "no-password").target.auth,
+        with(&[AuthMethod::KeyboardInteractive])
+    );
+    assert_eq!(
+        resolve(&home, "no-prompts").target.auth,
+        with(&[AuthMethod::Password])
+    );
+    assert_eq!(
+        resolve(&home, "password-first").target.auth,
+        [vec![AuthMethod::Password], keys.clone()].concat()
+    );
+    assert_eq!(resolve(&home, "keys-only").target.auth, keys);
+    assert_eq!(resolve(&home, "dev").target.password_attempts, 3);
+    assert_eq!(resolve(&home, "once").target.password_attempts, 1);
+    for host in ["dev", "no-password", "password-first", "keys-only", "once"] {
+        assert!(warned(&home, host).is_empty(), "{host}");
+    }
+}
+
+/// Runs `ssh-keygen` with `args` in `dir`.
+fn ssh_keygen(dir: &Path, args: &[&str]) {
+    let output = Command::new("ssh-keygen")
+        .arg("-q")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run ssh-keygen");
+    assert!(output.status.success(), "ssh-keygen {args:?}: {output:?}");
+}
+
+#[test]
+fn certificate_files_are_offered_with_the_identity_file_of_their_key() {
+    let home = Home::with_config(
+        "IdentityFile ~/.ssh/k\nIdentityFile ~/.ssh/other\nIdentityAgent none\n\
+         CertificateFile ~/.ssh/certificates/%r.pub\n\
+         Host stray\n    CertificateFile ~/.ssh/stray-cert.pub\n",
+    );
+    let ssh = home.path().join(".ssh");
+    std::fs::create_dir_all(ssh.join("certificates")).unwrap();
+    ssh_keygen(&ssh, &["-t", "ed25519", "-N", "", "-f", "ca"]);
+    ssh_keygen(&ssh, &["-t", "ed25519", "-N", "", "-f", "k"]);
+    ssh_keygen(&ssh, &["-t", "ed25519", "-N", "", "-f", "other"]);
+    ssh_keygen(&ssh, &["-t", "ed25519", "-N", "", "-f", "stray"]);
+    for key in ["other", "stray"] {
+        ssh_keygen(
+            &ssh,
+            &["-s", "ca", "-I", key, "-n", "alice", &format!("{key}.pub")],
+        );
+    }
+    std::fs::rename(
+        ssh.join("other-cert.pub"),
+        ssh.join("certificates/alice.pub"),
+    )
+    .unwrap();
+    // Without its private key in an IdentityFile, a certificate can't be
+    // offered.
+    std::fs::remove_file(ssh.join("stray")).unwrap();
+
+    let other = ssh.join("other");
+    assert_eq!(
+        resolve(&home, "dev").target.auth,
+        vec![
+            AuthMethod::KeyFile(ssh.join("k")),
+            AuthMethod::Certificate {
+                certificate: ssh.join("certificates/alice.pub"),
+                key: other.clone(),
+            },
+            AuthMethod::KeyFile(other),
+            AuthMethod::KeyboardInteractive,
+            AuthMethod::Password,
+        ]
+    );
+    assert!(warned(&home, "dev").is_empty());
+    assert_eq!(warned(&home, "stray"), ["CertificateFile"]);
+    let warning = resolve(&home, "stray").warnings[0].to_string();
+    assert!(warning.contains("stray-cert.pub"), "{warning}");
 }
 
 #[test]
@@ -501,9 +624,11 @@ fn unknown_tokens_and_unset_variables_are_errors() {
     }
     let home = Home::with_config("Host dev\n    IdentityFile ${HOME}/k\n");
     let home_variable = PathBuf::from(std::env::var_os("HOME").unwrap());
-    assert_eq!(
-        resolve(&home, "dev").target.auth.last(),
-        Some(&AuthMethod::KeyFile(home_variable.join("k")))
+    assert!(
+        resolve(&home, "dev")
+            .target
+            .auth
+            .contains(&AuthMethod::KeyFile(home_variable.join("k")))
     );
 }
 
@@ -782,7 +907,11 @@ fn an_alias_connects_with_its_settings(distro: Distro) {
         let answers = Arc::new(Answers::default());
         let connection = home.connect("lab", &answers).await.expect("connect");
         assert_eq!(whoami(&connection).await, TEST_USER);
-        assert_eq!(answers.host_keys_asked(), 0, "the key is in UserKnownHostsFile");
+        assert_eq!(
+            answers.host_keys_asked(),
+            0,
+            "the key is in UserKnownHostsFile"
+        );
         connection.disconnect().await.expect("disconnect");
 
         // The next connect reads the edited file: the Match block now names
@@ -794,10 +923,15 @@ fn an_alias_connects_with_its_settings(distro: Distro) {
              Host *\n    IdentitiesOnly yes\n    IdentityAgent none\n",
         );
         let error = home.connect("lab", &answers).await.expect_err("refused");
-        assert!(
-            matches!(&error, SshError::AuthenticationFailed { attempts, .. } if attempts.len() == 1),
-            "{error:?}"
-        );
+        let SshError::AuthenticationFailed { attempts, .. } = &error else {
+            panic!("{error:?}")
+        };
+        let keys: Vec<&AuthMethod> = attempts
+            .iter()
+            .map(|attempt| &attempt.method)
+            .filter(|method| matches!(method, AuthMethod::KeyFile(_)))
+            .collect();
+        assert_eq!(keys.len(), 1, "{error:?}");
         assert!(error.to_string().contains("id_stranger"), "{error}");
     });
     assert!(!home.ssh_config().neno_known_hosts.exists());

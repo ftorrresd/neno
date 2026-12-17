@@ -127,7 +127,7 @@ impl Replica {
             rows,
             generation,
             sequence,
-            plain_output: false,
+            ..Attach::default()
         }
     }
 

@@ -8,13 +8,14 @@ use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Output;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use common::{Sandbox, TIMEOUT, kill, wait_for};
+use neno_proto::control::Control;
 use neno_proto::{
-    Attach, Body, Digest, Envelope, GetDigest, Hello, Input, PROTOCOL_REVISION, Resize, read_frame,
-    write_frame,
+    Attach, Body, Digest, Envelope, GetDigest, Hello, PROTOCOL_REVISION, read_frame, write_frame,
 };
 
 /// The Session's state directory.
@@ -118,6 +119,13 @@ struct Client {
     next_request: u64,
     /// Everything the shell printed since attaching.
     output: Vec<u8>,
+    control: Control,
+}
+
+/// A client ID no other Client in this test process uses.
+fn new_client_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Client {
@@ -129,6 +137,7 @@ impl Client {
             stream,
             next_request: 1,
             output: Vec::new(),
+            control: Control::new(new_client_id()),
         };
         client.request(Body::Hello(Hello {
             release_id: "test".to_owned(),
@@ -136,13 +145,16 @@ impl Client {
             capabilities: Vec::new(),
             snapshot_format: String::new(),
         }));
-        client.request(Body::Attach(Attach {
+        match client.request(Body::Attach(Attach {
             session_id: session.to_owned(),
             cols,
             rows,
             plain_output: true,
             ..Attach::default()
-        }));
+        })) {
+            Body::Attached(attached) => client.control.attached(&attached),
+            other => panic!("expected Attached, got {other:?}"),
+        }
         client
     }
 
@@ -179,13 +191,13 @@ impl Client {
     }
 
     fn type_bytes(&mut self, bytes: &[u8]) {
-        self.send(Body::Input(Input {
-            data: bytes.to_vec(),
-        }));
+        let input = self.control.input(bytes.to_vec());
+        self.send(Body::Input(input));
     }
 
     fn resize(&mut self, cols: u32, rows: u32) {
-        self.send(Body::Resize(Resize { cols, rows }));
+        let resize = self.control.resize(cols, rows);
+        self.send(Body::Resize(resize));
     }
 
     /// Reads output until the shell printed a line `marker` followed by a
