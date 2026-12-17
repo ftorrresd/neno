@@ -40,7 +40,7 @@ fn bash_starts_in_posix_mode_with_neno_s_script_and_reads_the_login_files() {
         .find_map(|var| var.strip_prefix("ENV="))
         .expect("bash starts with ENV set");
     assert!(
-        Path::new(script).starts_with(sandbox.session_dir(&session)),
+        Path::new(script).starts_with(sandbox.session_dir(&session).unwrap()),
         "ENV={script} is not in the Session's private directory"
     );
 
@@ -178,7 +178,10 @@ fn each_command_goes_to_the_session_s_history_and_the_user_s_history_file() {
         ],
     );
 
-    let session_history = sandbox.session_dir(&session).join("shell/bash_history");
+    let session_history = sandbox
+        .session_dir(&session)
+        .unwrap()
+        .join("shell/bash_history");
     let wanted = "echo one\nfor i in 1 2; do echo $i; done\necho two\n";
     assert_eq!(fs::read_to_string(&session_history).unwrap(), wanted);
     // The user's file has them while the Session runs, after what it had.
@@ -222,7 +225,10 @@ fn the_session_s_own_history_is_deleted_when_the_session_ends() {
     let session = sandbox.create_session();
     let mut attacher = sandbox.attach(&session);
     run_commands(&sandbox, &session, &mut attacher, &["echo kept"]);
-    let session_history = sandbox.session_dir(&session).join("shell/bash_history");
+    let session_history = sandbox
+        .session_dir(&session)
+        .unwrap()
+        .join("shell/bash_history");
     assert_eq!(fs::read_to_string(&session_history).unwrap(), "echo kept\n");
 
     attacher.type_bytes(b"exit\n");

@@ -198,8 +198,14 @@ impl Terminal {
         unsafe { self.effects.as_mut() }
     }
 
-    fn dec_mode(&self, mode: ffi::GhosttyMode) -> bool {
-        let mut config = ffi::GhosttyTerminalModeConfig { mode, value: false };
+    /// Whether DEC private mode `mode` (the number in `CSI ? <mode> h`) is
+    /// on: mouse reporting (1000), bracketed paste (2004) and so on.
+    pub fn dec_mode(&self, mode: u16) -> bool {
+        // Bit 15 would make it an ANSI mode.
+        let mut config = ffi::GhosttyTerminalModeConfig {
+            mode: mode & 0x7fff,
+            value: false,
+        };
         // SAFETY: the handle is live and MODE reads and writes a
         // `GhosttyTerminalModeConfig`.
         let result = unsafe {

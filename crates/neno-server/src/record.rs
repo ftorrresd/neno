@@ -147,6 +147,23 @@ pub struct SessionRecord {
     /// they are damaged, so Recovery never starts a generation twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
+    /// How the worker keeps the Session's events and screen, so that a
+    /// Recovered Session keeps the limits it was created with. Absent in
+    /// records of Releases before Recovery came; the defaults apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<LimitsRecord>,
+}
+
+/// A Session's limits in `session.json` (see `session create`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitsRecord {
+    /// Bytes of recent events kept for catching up by replay.
+    pub replay_buffer: u64,
+    /// The most bytes the Session's saved state may take.
+    pub storage_quota: u64,
+    /// How often, at most, a changing screen is snapshotted, in
+    /// milliseconds.
+    pub snapshot_interval_ms: u64,
 }
 
 /// The shell a Session runs.

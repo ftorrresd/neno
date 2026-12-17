@@ -93,7 +93,7 @@ fn when_the_shell_exits_the_session_ends_and_its_state_is_deleted() {
 }
 
 #[test]
-fn attaching_a_session_whose_worker_died_removes_its_stale_socket() {
+fn attaching_a_session_whose_worker_died_replaces_its_stale_socket() {
     let sandbox = Sandbox::new();
     let session = sandbox.create_session();
     let worker = sandbox.worker_pid(&session).unwrap();
@@ -103,20 +103,22 @@ fn attaching_a_session_whose_worker_died_removes_its_stale_socket() {
     });
     assert!(common::is_socket(&sandbox.socket_path(&session)));
 
+    // Attaching Recovers the Session (ticket 09): a new worker listens
+    // where the dead one did.
     let output = sandbox
         .server()
         .args(["session", "attach", &session])
+        .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
 
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("not running"),
-        "{output:?}"
-    );
-    assert!(
-        !sandbox.socket_path(&session).exists(),
-        "stale socket removed"
+    assert!(output.status.success(), "{output:?}");
+    let recovered = sandbox.worker_pid(&session).expect("a new worker");
+    assert_ne!(recovered, worker);
+    assert_eq!(
+        sandbox.socket_owner(&session),
+        Some(recovered),
+        "the stale socket is gone, the new worker's is there"
     );
 }
 

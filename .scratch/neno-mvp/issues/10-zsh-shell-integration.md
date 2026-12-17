@@ -16,7 +16,7 @@
 
 ## Comments
 
-- Recovery is tested through the worker's `--recover` (what the bridge's Recovery from ticket 15 starts): the fresh zsh gets the Session's history back (`fc -R` at its first prompt, after zsh read `HISTFILE`), nothing goes to either history file twice, and it starts in the directory zsh last reported. Not tested through a bridge attach, and the screen coming back is ticket 09's.
+- Recovery is tested locally (a simulated reboot, then the debug attach Recovers the Session): the banner says the command history is back, the fresh zsh has the Session's history (`fc -R` at its first prompt, after zsh read `HISTFILE`), nothing goes to either history file twice, and it starts in the directory zsh last reported. There is no zsh Recovery test on the container Hosts.
 - Powerlevel10k is not tested on CentOS 7: its zsh is 5.0.2 and Powerlevel10k needs 5.1. oh-my-zsh and a plain zsh are tested on all six Hosts. Both frameworks are pinned (oh-my-zsh 00c1411, Powerlevel10k v1.20.0) and fetched with checksums when the images are built; Powerlevel10k runs with gitstatus off, as the Hosts have no internet.
 - `ADD --checksum` in the Containerfiles works with podman 5.8 here; the CI runner's older podman is unverified.
 - Known differences from a plain login zsh: inside the user's `.zshenv`, `$0` is that file's path rather than `-zsh` (neno sources it; Ghostty and kitty do the same); `/etc/zshenv` sees neno's `ZDOTDIR` (one that sets `ZDOTDIR` itself bypasses the integration); zsh's new-user wizard never runs; `zsh/parameter` and the `zstat` builtin (only that, so no `stat` builtin) get loaded.

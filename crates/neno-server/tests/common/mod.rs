@@ -38,6 +38,11 @@ pub struct Sandbox {
     pub cache_home: PathBuf,
     sessions: Mutex<Vec<String>>,
     shell: Mutex<OsString>,
+    /// Variables added to [`Sandbox::env`]: the test-only boot ID and
+    /// machine ID overrides.
+    overrides: Mutex<Vec<(&'static str, OsString)>>,
+    /// How many times [`Sandbox::reboot`] ran.
+    boots: AtomicUsize,
 }
 
 impl Sandbox {
@@ -55,6 +60,8 @@ impl Sandbox {
             root,
             sessions: Mutex::new(Vec::new()),
             shell: Mutex::new("/bin/bash".into()),
+            overrides: Mutex::new(Vec::new()),
+            boots: AtomicUsize::new(1),
         };
         fs::create_dir_all(&sandbox.home).unwrap();
         fs::create_dir_all(&sandbox.runtime_dir).unwrap();
@@ -67,10 +74,94 @@ impl Sandbox {
         sandbox
     }
 
+    /// A sandbox whose neno-server reads the boot ID `boot-1` instead of the
+    /// kernel's, so that [`Sandbox::reboot`] can change it.
+    pub fn booted() -> Sandbox {
+        let sandbox = Sandbox::new();
+        sandbox.set_boot_id("boot-1");
+        sandbox
+    }
+
+    /// Makes neno-server read `id` as the kernel's boot ID (test-only
+    /// override).
+    pub fn set_boot_id(&self, id: &str) {
+        self.set_override(BOOT_ID_OVERRIDE, id);
+    }
+
+    /// Makes neno-server read `id` as this machine's ID (test-only
+    /// override): two machine IDs on one sandbox are two machines sharing
+    /// a home directory.
+    pub fn set_machine_id(&self, id: &str) {
+        self.set_override(MACHINE_ID_OVERRIDE, id);
+    }
+
+    fn set_override(&self, name: &'static str, value: &str) {
+        let mut overrides = self.overrides.lock().unwrap();
+        overrides.retain(|(existing, _)| *existing != name);
+        overrides.push((name, value.into()));
+    }
+
+    /// Simulates a reboot of the Host: every process of every Session this
+    /// sandbox tracks (worker, shell and programs) is killed at once with
+    /// no warning, the runtime directory's sockets are gone, and
+    /// neno-server sees a new boot ID. Returns the new boot ID.
+    pub fn reboot(&self) -> String {
+        let mut doomed = Vec::new();
+        for session in self.sessions.lock().unwrap().iter() {
+            if let Some(worker) = worker_pid(session) {
+                doomed.push(worker);
+            }
+            if let Some(shell) = self.shell_pid_of(session) {
+                doomed.extend(session_members(shell));
+            }
+        }
+        for &pid in &doomed {
+            if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
+                // Some are gone already: their worker went first.
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+        wait_for("every process of the Sessions to die", || {
+            doomed.iter().all(|&pid| !is_running(pid)).then_some(())
+        });
+        let _ = fs::remove_dir_all(self.runtime_dir.join("neno"));
+        let uid = rustix::process::getuid().as_raw();
+        for session in self.sessions.lock().unwrap().iter() {
+            let _ = fs::remove_file(format!("/tmp/neno-{uid}/{session}.sock"));
+        }
+        let boot = self.boots.fetch_add(1, Ordering::Relaxed) + 1;
+        let boot_id = format!("boot-{boot}");
+        self.set_boot_id(&boot_id);
+        boot_id
+    }
+
+    /// The Session's state directory, on whichever machine has it.
+    pub fn session_dir(&self, session: &str) -> Option<PathBuf> {
+        let machines = fs::read_dir(self.state_home.join("neno/machines")).ok()?;
+        machines
+            .filter_map(Result::ok)
+            .map(|machine| machine.path().join("sessions").join(session))
+            .find(|dir| dir.is_dir())
+    }
+
+    /// The Session's record, `session.json`.
+    pub fn record(&self, session: &str) -> Option<serde_json::Value> {
+        let bytes = fs::read(self.session_dir(session)?.join("session.json")).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// The PID of the Session's shell, as its record names it.
+    pub fn shell_pid_of(&self, session: &str) -> Option<u32> {
+        self.record(session)?["shell"]["pid"]
+            .as_u64()
+            .map(|pid| pid as u32)
+    }
+
     /// The environment of a fresh SSH login to the sandbox.
     pub fn env(&self) -> Vec<(&'static str, OsString)> {
         let user = std::env::var("USER").unwrap_or_else(|_| "neno".to_owned());
-        vec![
+        let overrides = self.overrides.lock().unwrap().clone();
+        let mut env = vec![
             ("HOME", self.home.clone().into()),
             ("USER", user.clone().into()),
             ("LOGNAME", user.into()),
@@ -79,7 +170,9 @@ impl Sandbox {
             ("XDG_RUNTIME_DIR", self.runtime_dir.clone().into()),
             ("XDG_STATE_HOME", self.state_home.clone().into()),
             ("XDG_CACHE_HOME", self.cache_home.clone().into()),
-        ]
+        ];
+        env.extend(overrides);
+        env
     }
 
     /// Makes `shell` the login shell (`$SHELL`) of later logins; bash
@@ -185,18 +278,6 @@ impl Sandbox {
         self.server().args(args).output().unwrap()
     }
 
-    /// The state directory of one of this sandbox's Sessions.
-    pub fn session_dir(&self, session: &str) -> PathBuf {
-        let machines = self.state_home.join("neno/machines");
-        let machine = fs::read_dir(&machines)
-            .unwrap()
-            .next()
-            .expect("a machine directory")
-            .unwrap()
-            .path();
-        machine.join("sessions").join(session)
-    }
-
     /// What `session list` knows about the Session's prompt: the number of
     /// prompts reported so far, and the exit status the last one reported.
     pub fn prompt_report(&self, session: &str) -> Option<(u64, i64)> {
@@ -252,6 +333,30 @@ impl Drop for Sandbox {
         let _ = fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// The test-only variable that replaces the kernel's boot ID.
+pub const BOOT_ID_OVERRIDE: &str = "NENO_TEST_BOOT_ID";
+
+/// The test-only variable that replaces the machine ID.
+pub const MACHINE_ID_OVERRIDE: &str = "NENO_TEST_MACHINE_ID";
+
+/// Every live process in the session (`setsid`) led by `leader`, the
+/// leader included.
+pub fn session_members(leader: u32) -> Vec<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&pid| {
+            fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rfind(')').is_some_and(|end| {
+                    stat[end + 1..].split_whitespace().nth(3) == Some(&leader.to_string())
+                })
+            })
+        })
+        .collect()
 }
 
 /// Finds the `neno-server worker --session <session>` process.

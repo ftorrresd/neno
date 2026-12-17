@@ -6,7 +6,9 @@
 //! queries. And Control moves between two logins attached at once. And the
 //! Host's own bash, with neno's shell integration, starts up and draws its
 //! prompts as a plain login bash does, and reports them. And a Session's
-//! saved screen can be exported once its worker was killed.
+//! saved screen can be exported once its worker was killed. And after a
+//! simulated reboot, attaching Recovers a Session with its screen, working
+//! directory and history.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
 //! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
@@ -104,8 +106,13 @@ impl Ssh {
 
     /// Starts the debug attach command in a remote PTY.
     fn attach(&self, session: &str) -> RemoteAttach {
+        self.attach_with(SERVER, session)
+    }
+
+    /// Starts the debug attach command in a remote PTY, run as `server`.
+    fn attach_with(&self, server: &str, session: &str) -> RemoteAttach {
         let mut child = self
-            .command(true, &format!("{SERVER} session attach {session}"))
+            .command(true, &format!("{server} session attach {session}"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -720,4 +727,130 @@ fn exports_the_saved_screen_after_the_worker_dies_on_debian_11() {
 #[test]
 fn exports_the_saved_screen_after_the_worker_dies_on_centos_7() {
     check_export_after_the_worker_dies(Distro::CentOS7);
+}
+
+/// Kills a Session's worker and then its shell, as a reboot would, with no
+/// clean-up.
+fn kill_like_a_reboot(ssh: &Ssh, session: &str, shell: &str) {
+    ssh.run(&format!(
+        "record=$(echo ~/.local/state/neno/machines/*/sessions/{session}/session.json); \
+         worker=$(tr -d ' \\n' < $record | sed 's/.*\"worker\":{{\"pid\":\\([0-9]*\\).*/\\1/'); \
+         kill -9 $worker; \
+         while kill -0 $worker 2>/dev/null; do sleep 0.1; done; \
+         kill -9 -- -{shell} 2>/dev/null; \
+         while kill -0 {shell} 2>/dev/null; do sleep 0.1; done"
+    ));
+}
+
+/// After a simulated reboot (another boot ID), a Session is listed as
+/// Interrupted, and attaching Recovers it on the Host's own bash: the old
+/// screen under a banner, a fresh shell in the old working directory, the
+/// Session's command history on the Up arrow, and nothing run again.
+fn check_recovery_after_a_reboot(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let before = format!("NENO_TEST_BOOT_ID=boot-1 {SERVER}");
+    let after = format!("NENO_TEST_BOOT_ID=boot-2 {SERVER}");
+    let ssh = Ssh::connect(distro);
+    ssh.run("mkdir ~/work");
+    let session = ssh.run(&format!("{before} session create"));
+    let session = session.trim();
+    let mut attach = ssh.attach_with(&before, session);
+    let typed = "cd work && echo before-$((20+22)) | tee -a ../ran";
+    attach.type_bytes(format!("{typed}\r").as_bytes());
+    attach.wait_for_line("the output", |line| line == "before-42");
+    let shell = attach.shell_pid();
+    attach.detach();
+
+    kill_like_a_reboot(&ssh, session, &shell);
+    let listed: serde_json::Value =
+        serde_json::from_str(&ssh.run(&format!("{after} session list --json"))).unwrap();
+    assert_eq!(listed[0]["session_id"], session, "{listed}");
+    assert_eq!(listed[0]["state"], "interrupted", "{listed}");
+
+    let mut recovered = ssh.attach_with(&after, session);
+    recovered.wait_for_line("the banner", |line| line.contains("This machine restarted"));
+    recovered.wait_for_line("the working directory", |line| {
+        line.ends_with(&format!(
+            "Recovered with a new shell in /home/{TEST_USER}/work."
+        ))
+    });
+    recovered.wait_for_line("the history", |line| {
+        line.ends_with("Its command history is back. Nothing was run again.")
+    });
+    let screen = screen_without_banners(&recovered);
+    let output = screen
+        .lines()
+        .position(|line| line == "before-42")
+        .unwrap_or_else(|| panic!("the old screen is not back:\n{screen}"));
+    let banner = screen
+        .lines()
+        .position(|line| line.contains("This machine restarted"))
+        .unwrap();
+    assert!(output < banner, "{screen}");
+
+    assert_ne!(recovered.shell_pid(), shell);
+    recovered.type_bytes(b"echo cwd=$(pwd)\r");
+    recovered.wait_for_line("the working directory", |line| {
+        line == format!("cwd=/home/{TEST_USER}/work")
+    });
+    // Up four times: past `echo cwd=…` and two `echo shell-pid-…`, the
+    // command typed before the reboot.
+    recovered.type_bytes(b"\x1b[A\x1b[A\x1b[A\x1b[A");
+    recovered.wait_for_line("the old command on the Up arrow", |line| {
+        line.ends_with(typed)
+    });
+    recovered.type_bytes(b"\x15");
+    assert_eq!(ssh.run("cat ~/ran"), "before-42\n", "nothing ran again");
+    // The history read back is not written out again as new.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let history = loop {
+        let history = ssh.run("cat ~/.bash_history");
+        if history.lines().any(|line| line == "echo cwd=$(pwd)") {
+            break history;
+        }
+        assert!(Instant::now() < deadline, "{history}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(
+        history.lines().filter(|line| *line == typed).count(),
+        1,
+        "{history}"
+    );
+    recovered.detach();
+    let listed: serde_json::Value =
+        serde_json::from_str(&ssh.run(&format!("{after} session list --json"))).unwrap();
+    assert_eq!(listed[0]["state"], "running", "{listed}");
+}
+
+#[test]
+fn recovers_a_session_after_a_reboot_on_almalinux_8() {
+    check_recovery_after_a_reboot(Distro::AlmaLinux8);
+}
+
+#[test]
+fn recovers_a_session_after_a_reboot_on_almalinux_9() {
+    check_recovery_after_a_reboot(Distro::AlmaLinux9);
+}
+
+#[test]
+fn recovers_a_session_after_a_reboot_on_ubuntu_20_04() {
+    check_recovery_after_a_reboot(Distro::Ubuntu2004);
+}
+
+#[test]
+fn recovers_a_session_after_a_reboot_on_ubuntu_24_04() {
+    check_recovery_after_a_reboot(Distro::Ubuntu2404);
+}
+
+#[test]
+fn recovers_a_session_after_a_reboot_on_debian_11() {
+    check_recovery_after_a_reboot(Distro::Debian11);
+}
+
+#[test]
+fn recovers_a_session_after_a_reboot_on_centos_7() {
+    check_recovery_after_a_reboot(Distro::CentOS7);
 }

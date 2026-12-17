@@ -13,7 +13,6 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use common::zsh::{assert_same_state, dump_state};
@@ -88,7 +87,7 @@ fn zsh_starts_with_neno_s_zdotdir_and_reads_the_user_s_files_itself() {
         .find_map(|var| var.strip_prefix("ZDOTDIR="))
         .expect("zsh starts with ZDOTDIR set");
     assert!(
-        Path::new(zdotdir).starts_with(sandbox.session_dir(&session)),
+        Path::new(zdotdir).starts_with(sandbox.session_dir(&session).unwrap()),
         "ZDOTDIR={zdotdir} is not in the Session's private directory"
     );
 
@@ -207,7 +206,10 @@ fn each_prompt_tells_the_worker_how_the_last_command_ended_and_where_the_shell_i
 
 /// The Session's own zsh history file.
 fn session_history(sandbox: &Sandbox, session: &str) -> PathBuf {
-    sandbox.session_dir(session).join("shell/zsh_history")
+    sandbox
+        .session_dir(session)
+        .unwrap()
+        .join("shell/zsh_history")
 }
 
 /// Commands whose history depends on the user's options: a hidden one
@@ -406,46 +408,11 @@ fn the_session_s_own_history_is_deleted_when_the_session_ends() {
     assert!(!history.exists());
 }
 
-/// Recovers a Session whose worker and shell are gone, as the bridge does
-/// when a Client attaches: a fresh worker with `--recover` in the Session's
-/// directory, which starts a fresh login shell where the last one was.
-fn recover_worker(sandbox: &Sandbox, session: &str) {
-    let log = fs::OpenOptions::new()
-        .append(true)
-        .open(sandbox.session_dir(session).join("worker.log"))
-        .unwrap();
-    let mut worker = sandbox
-        .server()
-        .args([
-            "worker",
-            "--session",
-            session,
-            "--cols",
-            "80",
-            "--rows",
-            "24",
-            "--recover",
-        ])
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(log)
-        .spawn()
-        .unwrap();
-    let mut ready = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(worker.stdout.take().unwrap()),
-        &mut ready,
-    )
-    .unwrap();
-    assert_eq!(ready, "ready\n");
-    std::thread::spawn(move || worker.wait());
-}
-
 #[test]
 fn a_recovered_session_s_zsh_gets_the_session_s_history_and_directory_back() {
     let Some(zsh) = zsh() else { return };
-    let sandbox = zsh_sandbox(&zsh);
+    let sandbox = Sandbox::booted();
+    sandbox.set_shell(&zsh);
     write(
         &sandbox.home.join(".zshrc"),
         "PS1='$ '\nHISTFILE=~/.zsh_history\nSAVEHIST=100\nHISTSIZE=100\n",
@@ -453,24 +420,22 @@ fn a_recovered_session_s_zsh_gets_the_session_s_history_and_directory_back() {
     write(&sandbox.home.join(".zsh_history"), "from before\n");
     let session = sandbox.create_session();
     let mut attacher = sandbox.attach(&session);
-    let shell = attacher.shell_pid();
+    attacher.shell_pid();
     sandbox.run_commands(
         &session,
         &mut attacher,
         &["mkdir ~/work && cd ~/work", "echo one", "echo two"],
     );
     drop(attacher);
+    let history = session_history(&sandbox, &session);
+    let before = read(&history);
 
-    // A reboot: the worker and its shell are gone, the Session's files stay.
-    let worker = sandbox.worker_pid(&session).unwrap();
-    common::kill(worker, "KILL");
-    common::wait_for("the shell to end", || {
-        (!common::is_running(shell) && !common::is_running(worker)).then_some(())
-    });
-    let before = read(&session_history(&sandbox, &session));
-    recover_worker(&sandbox, &session);
-
+    // The debug attach Recovers the Session after the reboot.
+    sandbox.reboot();
     let mut attacher = sandbox.attach(&session);
+    attacher.wait_for_line("the Recovery banner", |line| {
+        line.ends_with("Its command history is back. Nothing was run again.")
+    });
     attacher.shell_pid();
     // The two commands before the one that just ran.
     attacher.type_bytes(b"fc -ln -3 -2 | tr '\\n' ,; echo\n");
@@ -480,7 +445,7 @@ fn a_recovered_session_s_zsh_gets_the_session_s_history_and_directory_back() {
     attacher.wait_for_line("the directory", |line| line == pwd);
     // Nothing went to either file twice.
     sandbox.run_commands(&session, &mut attacher, &["echo three"]);
-    let after = read(&session_history(&sandbox, &session));
+    let after = read(&history);
     let added = after.strip_prefix(&before).unwrap();
     assert!(
         !added.contains("echo one") && added.ends_with("echo three\n"),
@@ -514,7 +479,7 @@ fn sessions_have_a_neno_command_and_path_is_left_alone() {
     // checks it against zsh without neno).
     attacher.type_bytes(b"echo \"path=$PATH\"\n");
     let path = attacher.wait_for_line("PATH", |line| line.starts_with("path="));
-    let state = sandbox.session_dir(&session);
+    let state = sandbox.session_dir(&session).unwrap();
     assert!(
         !path.contains(state.to_str().unwrap()) && !path.contains(&release),
         "{path}"

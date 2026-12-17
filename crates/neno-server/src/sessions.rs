@@ -15,7 +15,8 @@
 //! every program in the Session, kills what is left after a grace period,
 //! deletes the Session's state and replies once the Session has Ended. An
 //! Interrupted Session has no shell left to end, so terminating it just
-//! deletes its saved state.
+//! deletes its saved state, under the Session's recovery lock (see
+//! [`crate::recover`]).
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -35,6 +36,7 @@ use neno_proto::{
 use crate::connect::{ConnectError, connect};
 use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord};
+use crate::recover;
 use crate::release::ReleaseIdentity;
 
 /// How long a worker may take to answer a request.
@@ -321,26 +323,52 @@ pub fn run_terminate(session: &str) -> ExitCode {
 /// is gone.
 pub fn terminate(layout: &Layout, session: &SessionId) -> Result<(), RequestError> {
     let dir = layout.session_dir(session);
-    let ended = WorkerClient::open(layout, session).and_then(|mut worker| {
-        worker.request(Body::Terminate(Terminate::default()), TERMINATE_TIMEOUT)
-    });
-    match ended {
-        Ok(Body::SessionEnded(_)) => Ok(()),
-        Ok(_) => Err(RequestError::Io(io::Error::other(
-            "the worker gave an unexpected reply",
-        ))),
-        Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
-            // Interrupted: only its saved state is left.
-            match fs::remove_dir_all(&dir) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    Err(RequestError::Io(error))
-                }
-                _ => Ok(()),
+    // A Session Recovered while we wait for its lock is ended through its
+    // new worker: once more round.
+    for _ in 0..3 {
+        let ended = WorkerClient::open(layout, session).and_then(|mut worker| {
+            worker.request(Body::Terminate(Terminate::default()), TERMINATE_TIMEOUT)
+        });
+        match ended {
+            Ok(Body::SessionEnded(_)) => return Ok(()),
+            Ok(_) => {
+                return Err(RequestError::Io(io::Error::other(
+                    "the worker gave an unexpected reply",
+                )));
             }
+            Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
+                if delete_interrupted(&dir)? {
+                    return Ok(());
+                }
+            }
+            // It Ended by itself while we asked.
+            Err(RequestError::Io(_)) if !dir.exists() => return Ok(()),
+            Err(error) => return Err(error),
         }
-        // It Ended by itself while we asked.
-        Err(RequestError::Io(_)) if !dir.exists() => Ok(()),
-        Err(error) => Err(error),
+    }
+    Err(RequestError::Io(io::Error::other(
+        "the Session kept being Recovered while it was being terminated",
+    )))
+}
+
+/// Deletes an Interrupted Session's saved state, its only remains, under
+/// its recovery lock, so a Recovery can't start a worker in it meanwhile.
+/// `false` if a Recovery started one before we got the lock.
+fn delete_interrupted(dir: &std::path::Path) -> Result<bool, RequestError> {
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let _lock = match recover::lock(dir) {
+        Ok(lock) => lock,
+        Err(error) if gone(&error) => return Ok(true),
+        Err(error) => return Err(RequestError::Io(error)),
+    };
+    match SessionRecord::read(dir) {
+        Ok(record) if record.worker.is_running() => return Ok(false),
+        Err(error) if gone(&error) => return Ok(true),
+        _ => {}
+    }
+    match fs::remove_dir_all(dir) {
+        Err(error) if !gone(&error) => Err(RequestError::Io(error)),
+        _ => Ok(true),
     }
 }
 
