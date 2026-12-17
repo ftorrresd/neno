@@ -365,3 +365,64 @@ fn an_interrupted_upload_is_never_activated_on_debian_11() {
         assert_installed(&fixture, &installed);
     });
 }
+
+#[test]
+fn a_corrupt_upload_is_never_activated_on_almalinux_8() {
+    let Some(fixture) = Fixture::start(Distro::AlmaLinux8, HostOptions::default()) else {
+        return;
+    };
+    // The manifest promises other bytes than the ones sent.
+    let promised = "0123456789abcdef".repeat(4);
+    let corrupt = ServerRelease::new(
+        fixture.release.release_id(),
+        fixture.release.binary().to_vec(),
+        &promised,
+    )
+    .unwrap();
+    runtime().block_on(async {
+        let connection = fixture.connect().await;
+        let error = ensure_installed(&connection, &corrupt, &InstallOptions::default())
+            .await
+            .expect_err("a corrupt upload");
+        match &error {
+            InstallError::DigestMismatch { expected, reported } => {
+                assert_eq!(expected, &promised);
+                assert_eq!(reported, &local_sha256(&neno_test_hosts::server_bin()));
+            }
+            other => panic!("expected DigestMismatch, got {other:?}"),
+        }
+        assert!(error.to_string().contains("corrupt"), "{error}");
+        assert_eq!(
+            fixture.sh(
+                TEST_USER,
+                &format!("ls -A {NENO}/releases {NENO}/staging; ls -A {NENO}")
+            ),
+            format!("{NENO}/releases:\n\n{NENO}/staging:\nreleases\nstaging"),
+            "nothing was activated or left behind"
+        );
+    });
+}
+
+#[test]
+fn a_damaged_release_is_replaced_on_ubuntu_20_04() {
+    let Some(fixture) = Fixture::start(Distro::Ubuntu2004, HostOptions::default()) else {
+        return;
+    };
+    runtime().block_on(async {
+        let connection = fixture.connect().await;
+        ensure_installed(&connection, &fixture.release, &InstallOptions::default())
+            .await
+            .expect("install");
+        // A disk error, or a careless edit.
+        fixture.sh(
+            TEST_USER,
+            &format!("printf x >> {}/neno-server", fixture.release_dir()),
+        );
+
+        let repaired = ensure_installed(&connection, &fixture.release, &InstallOptions::default())
+            .await
+            .expect("repair");
+        assert_eq!(repaired.outcome, InstallOutcome::Replaced);
+        assert_installed(&fixture, &repaired);
+    });
+}

@@ -120,11 +120,14 @@ if [ -e "$release" ] || [ -L "$release" ]; then
         identity "$release/neno-server"
         exit 0
     fi
-    # Damaged, or the Client found it wrong: move it out of the way.
+    # Damaged, or the Client found it wrong: move it out of the way at once,
+    # then delete it. Workers running it keep running; Linux keeps the file
+    # alive for them.
     if aside=$(mktemp -d "$root/staging/replaced.XXXXXXXX" 2>&1); then :; else
         write_failed "$root/staging" "$aside"
     fi
     if err=$(mv "$release" "$aside/" 2>&1); then say "replaced"; else write_failed "$release" "$err"; fi
+    rm -rf "$aside"
 fi
 
 if staged=$(mktemp -d "$root/staging/$id.XXXXXXXX" 2>&1); then stage=$staged; else
