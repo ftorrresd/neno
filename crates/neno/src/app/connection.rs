@@ -122,6 +122,8 @@ pub enum WindowRequest {
     /// Show the host picker (`host.choose`): another Host's window opens
     /// from it.
     ChooseHost,
+    /// Quit neno (`app.quit`), keeping every window in the Workspace.
+    Quit,
     /// The window changed the config file (the Theme picker kept a Theme):
     /// read it now, and give every window the result.
     ConfigSaved,
@@ -776,6 +778,7 @@ impl Connection {
             ids::CLIPBOARD_PASTE => self.paste(Clipboard::Standard, surface),
             ids::TAB_NEW => self.open_new_tab(surface),
             ids::HOST_CHOOSE => self.requests.push(WindowRequest::ChooseHost),
+            ids::APP_QUIT => self.requests.push(WindowRequest::Quit),
             ids::TAB_CLOSE => {
                 if let Some(active) = self.active {
                     return self.close_tab(active, surface);
