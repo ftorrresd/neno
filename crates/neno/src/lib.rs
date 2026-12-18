@@ -3,4 +3,5 @@
 //! one process per desktop login.
 
 pub mod app;
+mod dbus;
 pub mod instance;

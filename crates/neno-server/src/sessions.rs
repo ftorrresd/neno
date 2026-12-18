@@ -270,6 +270,11 @@ fn list_json(sessions: &[SessionSummary]) -> String {
                         "command": failed.command,
                         "exit_status": failed.exit_status,
                     })),
+                    "bell": alert.bell.is_some(),
+                    "notification": alert.notification.as_ref().map(|shown| serde_json::json!({
+                        "title": shown.title,
+                        "body": shown.body,
+                    })),
                 })).collect::<Vec<_>>(),
             })
         })

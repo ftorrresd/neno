@@ -41,7 +41,9 @@ use std::sync::OnceLock;
 
 use alloc::rust_allocator;
 use effects::Effects;
-pub use effects::{Appearance, CellSize, ClipboardContent, ClipboardLocation, ClipboardWrite};
+pub use effects::{
+    Appearance, Attention, CellSize, ClipboardContent, ClipboardLocation, ClipboardWrite,
+};
 pub use main_screen::Screen;
 pub use sync::SemanticDigest;
 

@@ -44,11 +44,12 @@ pub use frame::{
     frame_len, read_frame, write_frame,
 };
 pub use messages::{
-    Alert, Appearance, Attach, Attached, Body, CancelTransfer, ClipboardContent, ClipboardLocation,
-    ClipboardWrite, CommandFailed, CommandsRunning, Compression, ControlChanged, CreateSession,
-    DescribeSession, Detach, Detached, Diagnose, Diagnosis, Digest, Envelope, Error, ErrorCode,
-    FileAck, FileData, Finding, FindingSeverity, GetDigest, GetEnd, GetFile, GetReady, GetStorage,
-    Hello, IfExists, Input, Interruption, ListSessions, MAX_CLIENT_NAME_LEN, MAX_COMMANDS_LEN,
+    Alert, AlertBell, AlertNotification, Appearance, Attach, Attached, Body, CancelTransfer,
+    ClipboardContent, ClipboardLocation, ClipboardWrite, CommandFailed, CommandsRunning,
+    Compression, ControlChanged, CreateSession, DescribeSession, Detach, Detached, Diagnose,
+    Diagnosis, Digest, Envelope, Error, ErrorCode, FileAck, FileData, Finding, FindingSeverity,
+    GetDigest, GetEnd, GetFile, GetReady, GetStorage, Hello, IfExists, Input, Interruption,
+    ListSessions, MAX_ALERT_BODY_LEN, MAX_ALERT_TITLE_LEN, MAX_CLIENT_NAME_LEN, MAX_COMMANDS_LEN,
     MAX_FILE_DATA, MAX_RECIPE_NAME_LEN, MAX_SESSION_NAME_LEN, MoveSession, OpenRecipeSession,
     Output, Ping, Pong, PresentationFacts, PromptState, PutDone, PutEnd, PutFile, PutReady,
     RecipeLink, RecipeSessionOpened, ReleasesRemoved, RemoveUnusedReleases, RenameSession, Resize,

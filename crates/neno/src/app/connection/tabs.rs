@@ -54,6 +54,8 @@ enum Entry {
         /// Its row: its name, else its working directory.
         title: String,
         interrupted: bool,
+        /// It raised an Alert while detached.
+        alert: bool,
     },
     /// A new Session.
     New,
@@ -235,12 +237,14 @@ impl Connection {
         Next::Open
     }
 
-    /// Puts the Tabs in the title bar: their labels, and the active one.
+    /// Puts the Tabs in the title bar: their labels, Alert markers, and
+    /// the active one. The Tab the user is looking at loses its marker.
     pub(super) fn show_tabs(&mut self) {
+        self.clear_seen_alert();
         let items: Vec<TabItem> = self
             .tabs
             .iter()
-            .map(|tab| TabItem::new(tab.id, tab.label()))
+            .map(|tab| TabItem::new(tab.id, tab.label()).with_alert(tab.alert))
             .collect();
         let bar = self.view.ui().title_bar();
         let (same_tabs, same_active) = (bar.tabs() == items, bar.active() == self.active);
@@ -422,6 +426,7 @@ impl Connection {
                     .or_else(|| session.cwd.as_ref().map(|cwd| cwd.display().to_string()))
                     .unwrap_or_else(|| format!("Session {}", session.session_id)),
                 interrupted: session.state == SessionState::Interrupted,
+                alert: !session.alerts.is_empty(),
             })
             .collect()
     }
@@ -432,12 +437,17 @@ impl Connection {
             .map(|entry| match entry {
                 Entry::Note => PickerItem::new(note.unwrap_or_default()).disabled(true),
                 Entry::Session {
-                    title, interrupted, ..
-                } => PickerItem::new(title.as_str()).with_detail(if *interrupted {
-                    "interrupted"
-                } else {
-                    "detached"
-                }),
+                    title,
+                    interrupted,
+                    alert,
+                    ..
+                } => PickerItem::new(title.as_str())
+                    .with_detail(if *interrupted {
+                        "interrupted"
+                    } else {
+                        "detached"
+                    })
+                    .with_alert(*alert),
                 Entry::New => {
                     let item = PickerItem::new("New session");
                     match self.commands.bindings().shown_key(ids::TAB_NEW) {

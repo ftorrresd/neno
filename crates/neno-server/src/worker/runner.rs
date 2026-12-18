@@ -438,6 +438,7 @@ impl SessionState {
                         command,
                         exit_status,
                     }),
+                    ..Alert::default()
                 });
             }
             Step::GaveUp { prompted, commands } => {
