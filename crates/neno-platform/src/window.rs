@@ -155,6 +155,13 @@ impl Window {
         self.clipboard.push(Request::Read(clipboard));
     }
 
+    /// Asks for what a paste takes from the clipboard: its text
+    /// ([`crate::Event::ClipboardText`]), or, when it holds no text but an
+    /// image, the image as a PNG file ([`crate::Event::ClipboardImage`]).
+    pub fn read_paste(&mut self) {
+        self.clipboard.push(Request::Paste);
+    }
+
     /// Asks for a new surface size in physical pixels. The display server
     /// may adjust or refuse it (a maximised or tiled window keeps its
     /// size); a [`crate::Event::Resized`] follows with the size the window

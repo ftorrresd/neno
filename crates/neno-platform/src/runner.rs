@@ -77,6 +77,14 @@ pub enum Event {
         /// Its text.
         text: Option<String>,
     },
+    /// The image on the clipboard, as asked for with
+    /// [`crate::Window::read_paste`] when the clipboard holds no text: the
+    /// bytes of a PNG file of at most [`crate::MAX_CLIPBOARD_IMAGE`], or
+    /// why it wasn't taken.
+    ClipboardImage {
+        /// The PNG file.
+        image: Result<Vec<u8>, crate::ClipboardImageError>,
+    },
     /// Files were dragged onto the window and let go (from a file manager):
     /// the local files, in the order given, and where the pointer was
     /// (physical pixels from the window's top-left corner). `mods` are the

@@ -61,3 +61,7 @@ harness = false
 [[test]]
 name = "x11_drop"
 harness = false
+
+[[test]]
+name = "x11_image_paste"
+harness = false

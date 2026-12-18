@@ -5,7 +5,9 @@
 //! On X11 both must come back as written. On Wayland a write needs an
 //! input event first (the display server wants its serial), which a test
 //! can't make, so there it checks that reading answers and that the write
-//! waits instead of failing.
+//! waits instead of failing. A paste (`read_paste`, ticket 34) answers
+//! too: with the text on X11; on Wayland with whatever the clipboard holds
+//! (only its kind is printed).
 //!
 //! Skipped unless `NENO_DISPLAY_TESTS=1`. X11 under Xvfb:
 //! `Xvfb :93 -nolisten tcp & DISPLAY=:93 WAYLAND_DISPLAY= NENO_DISPLAY_TESTS=1 cargo test -p neno-platform --test clipboard`
@@ -24,6 +26,7 @@ fn main() {
         standard: format!("neno clipboard ✓ {pid}"),
         primary: format!("neno primary ✓ {pid}"),
         answers: Vec::new(),
+        pasted: None,
         timed_out: false,
     };
     if let Err(e) = neno_platform::run(test) {
@@ -35,6 +38,8 @@ struct Test {
     standard: String,
     primary: String,
     answers: Vec<(Clipboard, Option<String>)>,
+    /// The paste's answer.
+    pasted: Option<Event>,
     timed_out: bool,
 }
 
@@ -52,6 +57,7 @@ impl App for Test {
         window.set_clipboard(Clipboard::Primary, self.primary.clone());
         window.read_clipboard(Clipboard::Standard);
         window.read_clipboard(Clipboard::Primary);
+        window.read_paste();
         let waker = platform.waker();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(5));
@@ -60,11 +66,18 @@ impl App for Test {
     }
 
     fn event(&mut self, platform: &mut Platform<'_>, _: WindowId, event: Event) {
-        if let Event::ClipboardText { clipboard, text } = event {
-            self.answers.push((clipboard, text));
-            if self.answers.len() == 2 {
-                self.finish(platform);
+        match event {
+            // The two reads come first, then the paste.
+            Event::ClipboardText { clipboard, text } if self.answers.len() < 2 => {
+                self.answers.push((clipboard, text));
             }
+            Event::ClipboardText { .. } | Event::ClipboardImage { .. } => {
+                self.pasted = Some(event);
+            }
+            _ => return,
+        }
+        if self.answers.len() == 2 && self.pasted.is_some() {
+            self.finish(platform);
         }
     }
 
@@ -89,13 +102,29 @@ impl Test {
             "clipboard: {}: clipboard read {standard:?}, primary selection read {primary:?}",
             if wayland { "Wayland" } else { "X11" }
         );
+        let pasted = match &self.pasted {
+            Some(Event::ClipboardText { text: Some(_), .. }) => "text",
+            Some(Event::ClipboardText { text: None, .. }) => "nothing",
+            Some(Event::ClipboardImage { image: Ok(_) }) => "a PNG image",
+            Some(Event::ClipboardImage { image: Err(_) }) => "an image refused",
+            _ => "no answer",
+        };
+        println!("clipboard: a paste took {pasted}");
         assert!(
             !self.timed_out || standard.is_some(),
             "clipboard: reading the clipboard never answered"
         );
+        assert!(self.pasted.is_some(), "clipboard: a paste never answered");
         if !wayland {
             assert_eq!(standard, Some(Some(self.standard.clone())));
             assert_eq!(primary, Some(Some(self.primary.clone())));
+            assert_eq!(
+                self.pasted,
+                Some(Event::ClipboardText {
+                    clipboard: Clipboard::Standard,
+                    text: Some(self.standard.clone())
+                })
+            );
         }
         std::process::exit(0);
     }
