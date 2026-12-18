@@ -184,7 +184,8 @@ fn queued_size(envelope: &Envelope) -> usize {
 /// The sending side of a channel.
 pub(crate) enum Sender {
     Ssh(ChannelWriteHalf<Msg>),
-    Local(ChildStdin),
+    /// The program's stdin, until it is closed.
+    Local(Option<ChildStdin>),
 }
 
 impl Sender {
@@ -201,6 +202,7 @@ impl Sender {
                 }),
             Sender::Local(stdin) => {
                 let result = async {
+                    let stdin = stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
                     stdin.write_all(&frame).await?;
                     stdin.flush().await
                 }
@@ -212,6 +214,18 @@ impl Sender {
         }
     }
 
+    /// Tells the program nothing more is coming, keeping the channel open
+    /// for what it says as it exits (its end follows once it has exited).
+    pub(crate) async fn finish(&mut self) {
+        match self {
+            Sender::Ssh(half) => {
+                let _ = half.eof().await;
+            }
+            // Only closing the pipe tells the program.
+            Sender::Local(stdin) => drop(stdin.take()),
+        }
+    }
+
     /// Tells the bridge nothing more is coming.
     pub(crate) async fn close(&mut self) {
         match self {
@@ -219,9 +233,7 @@ impl Sender {
                 let _ = half.eof().await;
                 let _ = half.close().await;
             }
-            Sender::Local(stdin) => {
-                let _ = stdin.shutdown().await;
-            }
+            Sender::Local(stdin) => drop(stdin.take()),
         }
     }
 }
@@ -328,7 +340,7 @@ impl Launcher {
                     })?;
                 let stdin = child.stdin.take().expect("piped stdin");
                 tokio::spawn(read_local(child, queue));
-                Sender::Local(stdin)
+                Sender::Local(Some(stdin))
             }
         };
         Ok(Link {

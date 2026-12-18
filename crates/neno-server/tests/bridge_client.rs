@@ -276,6 +276,42 @@ async fn once_the_bridges_exit_only_the_session_workers_remain() {
     assert_eq!(server_processes(&sandbox), workers);
 }
 
+/// Closing a Bridge returns once its program has exited: until then the
+/// program keeps its Release in use, and a clean-up right after the close
+/// would keep a Release no Session uses (ADR 0009). The bridge here is a
+/// wrapper that takes a moment to exit after `neno-server` does.
+#[tokio::test]
+async fn closing_a_bridge_waits_for_its_program_to_exit() {
+    let sandbox = Sandbox::new();
+    let exited = sandbox.root.join("exited");
+    let wrapper = sandbox.root.join("slow-exit");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nPATH=/usr/bin:/bin\n{:?} \"$@\"\nsleep 0.5\ntouch {:?}\n",
+            std::fs::canonicalize(common::server_bin()).unwrap(),
+            exited
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &wrapper,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let Launcher::Local { env, .. } = launcher(&sandbox) else {
+        unreachable!()
+    };
+    let launcher = Launcher::Local {
+        program: wrapper,
+        env,
+    };
+    let bridge = Bridge::start(launcher, options("desk")).await.unwrap();
+    assert!(bridge.list_sessions().await.unwrap().is_empty());
+    bridge.close().await;
+    assert!(exited.exists(), "the bridge was still running");
+}
+
 /// A bridge started with the test-only override that leaves
 /// `capabilities` out of its Hello (and ignores their requests, as a
 /// Release without them would).

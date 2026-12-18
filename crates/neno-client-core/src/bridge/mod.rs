@@ -675,12 +675,18 @@ impl Bridge {
             .await
     }
 
-    /// Closes the control channel. Attached Sessions keep their channels;
-    /// the SSH connection closes when the last user lets go of it.
+    /// Closes the control channel, and returns once the bridge's program
+    /// has exited (or [`CLOSE_WAIT`] has passed): until then it keeps its
+    /// Release in use. Attached Sessions keep their channels; the SSH
+    /// connection closes when the last user lets go of it.
     pub async fn close(self) {
         drop(self.requests);
         let mut ended = self.ended;
-        let _ = tokio::time::timeout(Duration::from_secs(2), ended.wait_for(Option::is_some)).await;
+        let _ = tokio::time::timeout(
+            CLOSE_WAIT + Duration::from_secs(1),
+            ended.wait_for(Option::is_some),
+        )
+        .await;
     }
 
     async fn request(&self, what: &'static str, body: Body) -> Result<Body, BridgeError> {
@@ -746,6 +752,10 @@ pub(crate) fn body_name(body: &Body) -> String {
 /// failed, for what the bridge said as it went.
 const ENDING_WAIT: Duration = Duration::from_secs(5);
 
+/// How long closing the control channel waits for the bridge's program to
+/// exit.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
 type Pending = HashMap<u64, oneshot::Sender<Result<Body, BridgeError>>>;
 
 /// The control channel's task: sends requests with fresh IDs and routes
@@ -765,6 +775,19 @@ async fn serve_control(
         tokio::select! {
             request = requests.recv() => {
                 let Some(Request { body, reply }) = request else {
+                    // The bridge's program keeps its Release in use until
+                    // it exits: wait for that, so that a clean-up right
+                    // after the close can delete the Release (ADR 0009).
+                    sender.finish().await;
+                    let _ = tokio::time::timeout(CLOSE_WAIT, async {
+                        loop {
+                            match receiver.recv().await {
+                                Incoming::Frame(envelope) => reply_to(&mut pending, envelope),
+                                Incoming::Ended(_) => return,
+                            }
+                        }
+                    })
+                    .await;
                     sender.close().await;
                     break "the Client closed the bridge".to_owned();
                 };
