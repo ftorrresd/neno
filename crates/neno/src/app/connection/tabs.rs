@@ -487,9 +487,7 @@ impl Connection {
                 self.view.ui_mut().close_overlay();
                 surface.request_redraw();
                 match menu.entries.into_iter().nth(index) {
-                    Some(Entry::New) => {
-                        let _ = self.open_tab(Start::New, surface);
-                    }
+                    Some(Entry::New) => self.open_new_tab(surface),
                     Some(Entry::Session {
                         session_id, name, ..
                     }) => {

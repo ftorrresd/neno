@@ -16,6 +16,8 @@
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
 //! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
+//! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
+//!   coming back when neno starts.
 //! - `login.rs`: the Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
@@ -25,6 +27,7 @@
 mod login;
 mod palette;
 mod recipes;
+mod restore;
 mod tabs;
 mod title_bar;
 mod value_step;
@@ -43,6 +46,7 @@ use neno_client_core::bridge::AttachedSession;
 use neno_client_core::config::Host;
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::ssh::Prompter;
+use neno_client_core::workspace::SavedConnection;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
@@ -63,6 +67,7 @@ use super::view::{Source, View};
 use clipboard::ClipboardState;
 use login::{Asking, Waiting};
 use palette::Palette;
+use restore::Restore;
 use tabs::NewTabMenu;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
@@ -169,6 +174,8 @@ pub struct Connection {
     clipboard: ClipboardState,
     /// What the window asks of the app, until it takes it.
     requests: Vec<WindowRequest>,
+    /// The Tabs the Workspace restores, until the Host is reached.
+    restore: Option<Restore>,
     /// Whether the window has the keyboard focus: the user is looking at
     /// its active Tab.
     focused: bool,
@@ -242,6 +249,7 @@ impl Connection {
             field_paste: None,
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
+            restore: None,
             focused: true,
             drops: drops::DropState::default(),
             recipe_parts: Vec::new(),
@@ -260,6 +268,23 @@ impl Connection {
         surface.enable_ime(connection.view.first_cell());
         surface.request_redraw();
         connection.watch_state();
+        connection
+    }
+
+    /// Opens `host`'s window as the Workspace saved it (`saved`): once
+    /// the Host is reached, its Tabs attach their Sessions again (an
+    /// Interrupted one Recovers), and the Tab that was shown is shown.
+    /// Without Tabs to restore, it opens as [`Connection::open`] does.
+    pub fn restore(
+        core: &Core,
+        host: Host,
+        saved: &SavedConnection,
+        fonts: Fonts,
+        look: &Look,
+        surface: &mut dyn Surface,
+    ) -> Connection {
+        let mut connection = Connection::open(core, host, fonts, look, surface);
+        connection.restore = Restore::of(saved);
         connection
     }
 
@@ -505,6 +530,7 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::Restorable(result) => self.restore_tabs(result, surface),
                 Message::Dropped(done) => self.dropped(done, surface),
                 Message::RecipeSessions {
                     part,
