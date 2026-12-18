@@ -159,6 +159,10 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
         };
         let request_id = envelope.request_id;
         let Some(body) = envelope.body else { continue };
+        if hidden(&body) {
+            // As a Release that doesn't know the message: it decodes no body.
+            continue;
+        }
         let refusal = match (&peer, body) {
             (None, Body::Hello(hello)) => {
                 shared
@@ -287,14 +291,46 @@ fn read_raw_frame(input: &mut impl Read) -> Result<Option<(Vec<u8>, Envelope)>, 
     Ok(Some((frame, envelope)))
 }
 
+/// Test-only: a comma-separated list of capabilities the bridge leaves out
+/// of its `Hello`, ignoring the requests they cover as a Release without
+/// them would, so that tests can check that Clients go by the capabilities
+/// a bridge announces.
+pub const HIDDEN_CAPABILITIES_OVERRIDE: &str = "NENO_TEST_HIDE_CAPABILITIES";
+
+/// The capabilities [`HIDDEN_CAPABILITIES_OVERRIDE`] hides.
+fn hidden_capabilities() -> Vec<String> {
+    std::env::var(HIDDEN_CAPABILITIES_OVERRIDE)
+        .unwrap_or_default()
+        .split(',')
+        .filter(|capability| !capability.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `body` needs a capability [`HIDDEN_CAPABILITIES_OVERRIDE`] hides.
+fn hidden(body: &Body) -> bool {
+    use neno_proto::capability;
+    let needs = match body {
+        Body::GetStorage(_) => capability::STORAGE,
+        Body::Ping(_) => capability::PING,
+        Body::RemoveUnusedReleases(_) => capability::RELEASES,
+        Body::MoveSession(_) => capability::MOVE,
+        Body::Diagnose(_) => capability::DOCTOR,
+        _ => return false,
+    };
+    hidden_capabilities().iter().any(|hidden| hidden == needs)
+}
+
 /// What this bridge says about itself.
 fn own_hello() -> Hello {
     let release = ReleaseIdentity::current();
+    let hidden = hidden_capabilities();
     Hello {
         release_id: release.release_id.to_owned(),
         protocol_revision: PROTOCOL_REVISION,
         capabilities: neno_proto::capability::BRIDGE
             .iter()
+            .filter(|&&capability| !hidden.iter().any(|hidden| hidden == capability))
             .map(|&capability| capability.to_owned())
             .collect(),
         snapshot_format: release.snapshot_format.to_owned(),

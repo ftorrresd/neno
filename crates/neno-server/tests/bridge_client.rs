@@ -276,6 +276,74 @@ async fn once_the_bridges_exit_only_the_session_workers_remain() {
     assert_eq!(server_processes(&sandbox), workers);
 }
 
+/// A bridge started with the test-only override that leaves
+/// `capabilities` out of its Hello (and ignores their requests, as a
+/// Release without them would).
+async fn start_without(sandbox: &Sandbox, capabilities: &[&str]) -> Result<Bridge, BridgeError> {
+    let Launcher::Local { program, mut env } = launcher(sandbox) else {
+        unreachable!()
+    };
+    env.push((
+        "NENO_TEST_HIDE_CAPABILITIES".into(),
+        capabilities.join(",").into(),
+    ));
+    Bridge::start(Launcher::Local { program, env }, options("desk")).await
+}
+
+/// The Client goes by the capabilities the bridge announces: it never sends
+/// a request a bridge left out, and says what is missing instead.
+#[tokio::test]
+async fn features_a_bridge_leaves_out_of_its_hello_are_skipped() {
+    use neno_proto::capability;
+    let sandbox = Sandbox::new();
+    let quick = Duration::from_secs(3);
+    let hidden = [
+        capability::STORAGE,
+        capability::RELEASES,
+        capability::MOVE,
+        capability::DOCTOR,
+    ];
+    // Starting asks for storage only if the bridge offers it.
+    let bridge = tokio::time::timeout(quick, start_without(&sandbox, &hidden))
+        .await
+        .expect("no storage request")
+        .expect("start the bridge");
+    for capability in hidden {
+        assert!(!bridge.server().has(capability), "{capability}");
+    }
+    assert!(bridge.storage().is_none());
+    let removed = tokio::time::timeout(quick, bridge.remove_unused_releases())
+        .await
+        .expect("no clean-up request");
+    assert_eq!(removed.unwrap(), Vec::<String>::new());
+    fn unsupported<T>(result: Result<T, BridgeError>, wanted: &str) {
+        match result {
+            Err(BridgeError::Unsupported { missing, .. }) => assert_eq!(missing, [wanted]),
+            other => panic!("{wanted}: {:?}", other.map(|_| ())),
+        }
+    }
+    let id = create(&bridge, &sandbox).await;
+    unsupported(
+        tokio::time::timeout(quick, bridge.move_session(&id))
+            .await
+            .expect("no Move request"),
+        capability::MOVE,
+    );
+    unsupported(
+        tokio::time::timeout(quick, bridge.diagnose())
+            .await
+            .expect("no Diagnose request"),
+        capability::DOCTOR,
+    );
+    // Everything else still works.
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(&mut session, "echo still-$((6*7))", "still-42").await;
+
+    // Without Sessions or attaching there is nothing to use.
+    let refused = start_without(&sandbox, &[capability::SESSIONS]).await;
+    unsupported(refused, capability::SESSIONS);
+}
+
 #[tokio::test]
 async fn the_replica_agrees_with_the_worker_during_live_output() {
     let sandbox = Sandbox::new();
