@@ -23,12 +23,15 @@
 //!   keyboard-interactive rounds).
 //! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
 //!   paths typed into that Tab's Session (Drops).
+//! - `terminate.rs`: terminating a Tab's Session, and showing where the
+//!   config file is.
 
 mod login;
 mod palette;
 mod recipes;
 mod restore;
 mod tabs;
+mod terminate;
 mod title_bar;
 mod value_step;
 
@@ -38,6 +41,7 @@ mod drops;
 
 pub(crate) use drops::DropDone;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -69,6 +73,7 @@ use login::{Asking, Waiting};
 use palette::Palette;
 use restore::Restore;
 use tabs::NewTabMenu;
+use terminate::WindowDialog;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -153,6 +158,11 @@ pub struct Connection {
     theme_problem: Option<String>,
     /// The Tab whose Session the open rename dialog renames.
     renaming: Option<u64>,
+    /// The open dialog that isn't the rename dialog: Terminate's
+    /// confirmation, or the config file's location.
+    dialog: Option<WindowDialog>,
+    /// The config file, once the window is configured.
+    config_path: Option<PathBuf>,
     /// The open new-tab menu.
     menu: Option<NewTabMenu>,
     /// How many new-tab menus were opened (to drop a late Session list).
@@ -239,6 +249,8 @@ impl Connection {
             config_problem: None,
             theme_problem: None,
             renaming: None,
+            dialog: None,
+            config_path: None,
             menu: None,
             menus: 0,
             palette: None,
@@ -315,6 +327,7 @@ impl Connection {
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
         self.recipes = recipes::recipe_items(config.config());
+        self.config_path = Some(config.live().path().to_owned());
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
@@ -537,6 +550,12 @@ impl Connection {
                     sessions,
                     error,
                 } => self.recipe_sessions(part, sessions, error, surface),
+                Message::TerminateChecked {
+                    tab,
+                    session_id,
+                    result,
+                } => self.terminate_checked(tab, session_id, result, surface),
+                Message::Terminated { tab, result } => self.terminated(tab, result, surface),
             }
         }
         let next = self.read_sessions(surface);
@@ -632,6 +651,12 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
+            ids::SESSION_TERMINATE => {
+                if let Some(active) = self.active {
+                    self.terminate(active);
+                }
+            }
+            ids::CONFIG_SHOW_PATH => self.show_config_path(surface),
             other => {
                 if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
                     self.request_recipe(recipe);

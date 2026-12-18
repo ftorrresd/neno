@@ -142,6 +142,28 @@ fn each_prompt_tells_the_worker_how_the_last_command_ended_and_where_the_shell_i
     assert_eq!(status, 0);
 }
 
+#[test]
+fn the_worker_tells_whether_the_shell_waits_at_its_prompt_or_runs_a_program() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    attacher.shell_pid();
+    next_prompt(&sandbox, &session, 0);
+    let at_prompt =
+        |sandbox: &Sandbox| sandbox.listed(&session).unwrap()["prompt"]["at_prompt"].as_bool();
+    assert_eq!(at_prompt(&sandbox), Some(true));
+
+    attacher.type_bytes(b"sleep 60\n");
+    common::wait_for("the program to count", || {
+        (at_prompt(&sandbox) == Some(false)).then_some(())
+    });
+    // Back at the prompt once it is gone.
+    attacher.type_bytes(b"\x03");
+    common::wait_for("the prompt again", || {
+        (at_prompt(&sandbox) == Some(true)).then_some(())
+    });
+}
+
 fn run_commands(
     sandbox: &Sandbox,
     session: &str,
