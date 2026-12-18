@@ -103,6 +103,7 @@ fn attached(sync: SyncMethod, generation: u64, sequence: u64) -> Body {
         name: "build".to_owned(),
         control_token: 3,
         holder: String::new(),
+        recipe: None,
     })
 }
 
