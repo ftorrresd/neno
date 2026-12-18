@@ -174,6 +174,22 @@ pub type GhosttyTerminalClipboardWriteFn = unsafe extern "C" fn(
     write: *const GhosttyClipboardWrite,
 );
 
+pub type GhosttyTerminalBellFn =
+    unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void);
+pub type GhosttyTerminalDesktopNotificationFn = unsafe extern "C" fn(
+    terminal: GhosttyTerminal,
+    userdata: *mut c_void,
+    notification: *const GhosttyTerminalDesktopNotification,
+);
+
+/// `GhosttyTerminalDesktopNotification` (frozen layout, 32 bytes on
+/// 64-bit): borrowed for the callback's duration.
+#[repr(C)]
+pub struct GhosttyTerminalDesktopNotification {
+    pub title: GhosttyString,
+    pub body: GhosttyString,
+}
+
 /// `GhosttyClipboardLocation`.
 pub type GhosttyClipboardLocation = c_int;
 pub const GHOSTTY_CLIPBOARD_LOCATION_STANDARD: GhosttyClipboardLocation = 0;
@@ -222,6 +238,8 @@ pub type GhosttyTerminalOption = c_int;
 pub const GHOSTTY_TERMINAL_OPT_USERDATA: GhosttyTerminalOption = 1;
 /// `GhosttyTerminalWritePtyFn`.
 pub const GHOSTTY_TERMINAL_OPT_WRITE_PTY: GhosttyTerminalOption = 2;
+/// `GhosttyTerminalBellFn`.
+pub const GHOSTTY_TERMINAL_OPT_BELL: GhosttyTerminalOption = 3;
 /// `GhosttyTerminalSizeFn`.
 pub const GHOSTTY_TERMINAL_OPT_SIZE: GhosttyTerminalOption = 7;
 /// `GhosttyTerminalColorSchemeFn`.
@@ -232,6 +250,8 @@ pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: GhosttyTerminalOption = 27;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: GhosttyTerminalOption = 28;
 /// `size_t*`; SIZE_MAX means no line limit.
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: GhosttyTerminalOption = 29;
+/// `GhosttyTerminalDesktopNotificationFn`.
+pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: GhosttyTerminalOption = 30;
 /// `size_t*`; 0 turns tracking off.
 pub const GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES: GhosttyTerminalOption = 32;
 

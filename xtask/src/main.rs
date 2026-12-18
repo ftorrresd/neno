@@ -357,6 +357,7 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-client-core", "recipe_commands"),
     ("neno-client-core", "recipe_opening"),
     ("neno", "login_hosts"),
+    ("neno-client-core", "alerts"),
 ];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static

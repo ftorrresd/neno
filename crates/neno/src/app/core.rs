@@ -16,6 +16,8 @@ use neno_client_core::ssh::{ChangedHostKey, KnownHosts, Passwords, Prompter, Ssh
 
 use super::prompts::Prompt;
 
+use super::notify::{NoNotifier, Notifier};
+
 /// Wakes the event loop from the client core's threads (the platform's
 /// `Waker` in the app; anything in tests).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -177,6 +179,7 @@ pub struct Core {
     connector: Arc<Connector>,
     wake: Wake,
     link: LinkSettings,
+    notifier: Arc<dyn Notifier>,
 }
 
 impl Core {
@@ -196,6 +199,7 @@ impl Core {
                 reconnect: ReconnectPolicy::default(),
                 passwords: Passwords::client(),
             },
+            notifier: Arc::new(NoNotifier),
         })
     }
 
@@ -214,12 +218,20 @@ impl Core {
         self
     }
 
+    /// Sends windows' desktop notifications (for Alerts) to `notifier`;
+    /// without one, none are shown.
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Core {
+        self.notifier = notifier;
+        self
+    }
+
     pub(crate) fn handle(&self) -> CoreHandle {
         CoreHandle {
             runtime: self.runtime.handle().clone(),
             connector: self.connector.clone(),
             wake: self.wake.clone(),
             link: self.link.clone(),
+            notifier: self.notifier.clone(),
         }
     }
 }
@@ -232,6 +244,7 @@ pub(crate) struct CoreHandle {
     pub connector: Arc<Connector>,
     pub wake: Wake,
     pub link: LinkSettings,
+    pub notifier: Arc<dyn Notifier>,
 }
 
 /// What the client core sends a window.
