@@ -2,6 +2,7 @@
 
 mod attach;
 mod bridge;
+mod child;
 mod connect;
 mod create;
 mod doctor;

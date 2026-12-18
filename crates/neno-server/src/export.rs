@@ -15,8 +15,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use neno_vt::{Terminal, TerminalOptions};
 use serde::Deserialize;
@@ -36,6 +35,9 @@ const MAX_EXPORT_LEN: u64 = saved::snapshot::MAX_SNAPSHOT_LEN;
 /// The largest width or height taken from another Release's export, as
 /// for any Session.
 const MAX_CELLS: u16 = 4096;
+
+/// The most of the JSON an export prints that is read: a few hundred bytes.
+const MAX_EXPORT_INFO_LEN: usize = 64 * 1024;
 
 /// The prefix of the file another Release's export is written to, in the
 /// Session's directory while a worker Recovers it.
@@ -135,7 +137,7 @@ pub fn export_with(binary: &Path, session: &SessionId, dir: &Path) -> Result<Sav
 fn run_export(binary: &Path, session: &SessionId, file: &Path) -> Result<SavedScreen, String> {
     // The environment is the worker's own, which is the one Sessions are
     // created with: the same state directory and machine.
-    let mut child = Command::new(binary)
+    let child = Command::new(binary)
         .args(["session", "export", session.as_str(), "--output"])
         .arg(file)
         .stdin(Stdio::null())
@@ -143,27 +145,11 @@ fn run_export(binary: &Path, session: &SessionId, file: &Path) -> Result<SavedSc
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|error| format!("cannot run {}: {error}", binary.display()))?;
-    let deadline = Instant::now() + EXPORT_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("it took longer than {EXPORT_TIMEOUT:?}"));
-            }
-            Err(error) => return Err(error.to_string()),
-        }
-    };
+    let (status, printed) =
+        crate::child::wait_with_output(child, EXPORT_TIMEOUT, MAX_EXPORT_INFO_LEN)
+            .map_err(|error| error.to_string())?;
     if !status.success() {
         return Err(format!("it failed ({status})"));
-    }
-    let mut printed = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        stdout
-            .read_to_end(&mut printed)
-            .map_err(|error| error.to_string())?;
     }
     let exported: Exported = serde_json::from_slice(&printed)
         .map_err(|error| format!("it printed something else than JSON: {error}"))?;

@@ -14,10 +14,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{Context, Finding};
 
@@ -142,7 +141,7 @@ fn logind(
 /// Asks logind itself: `loginctl show-session` without a session shows
 /// the manager's properties.
 fn loginctl() -> Option<Settings> {
-    let mut child = ["/usr/bin/loginctl", "/bin/loginctl"]
+    let child = ["/usr/bin/loginctl", "/bin/loginctl"]
         .into_iter()
         .find(|path| Path::new(path).exists())
         .map(Command::new)?
@@ -161,20 +160,9 @@ fn loginctl() -> Option<Settings> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + LOGINCTL_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    let mut output = String::new();
-    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    let (status, output) =
+        crate::child::wait_with_output(child, LOGINCTL_TIMEOUT, 64 * 1024).ok()?;
+    let output = String::from_utf8_lossy(&output);
     if !status.success() {
         return None;
     }
