@@ -78,7 +78,7 @@ pub use approvals::RecipeApprovals;
 pub use client::{Client, Desktop, no_such_recipe};
 pub use commands::Commands;
 pub use config::AppConfig;
-pub use connection::{Closing, Connection, Next, RecipeAnswer, WindowRequest};
+pub use connection::{Closing, Connection, Next, PaletteHost, RecipeAnswer, WindowRequest};
 pub use core::{Connector, Core, Wake};
 pub use host_picker::{HostChoices, PickerNext, PickerWindow};
 pub use look::Look;

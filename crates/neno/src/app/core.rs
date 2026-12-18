@@ -310,6 +310,11 @@ pub(crate) enum Message {
         menu: u64,
         result: Result<Vec<SessionSummary>, String>,
     },
+    /// The Host's Sessions, for the command palette opened `palette`th.
+    PaletteSessions {
+        palette: u64,
+        result: Result<Vec<SessionSummary>, String>,
+    },
     /// A Drop finished copying (or failed): its path on the Host goes to
     /// the Session it was dropped on, if that is still safe.
     Dropped(super::connection::DropDone),

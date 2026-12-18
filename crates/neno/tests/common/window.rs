@@ -115,6 +115,11 @@ impl Window {
         Window::open_with(host, width, height, |core| core)
     }
 
+    /// A window on `host` (its settings), which is `local`.
+    pub fn open_at(local: LocalHost, host: Host, width: u32, height: u32) -> Window {
+        Window::open_at_with(local, host, width, height, |core| core)
+    }
+
     /// A window on `host`, with the client core `adjust` makes of the
     /// usual one (a reconnect policy, say).
     pub fn open_with(
@@ -123,7 +128,17 @@ impl Window {
         height: u32,
         adjust: impl FnOnce(Core) -> Core,
     ) -> Window {
-        let local = LocalHost::new();
+        Window::open_at_with(LocalHost::new(), host, width, height, adjust)
+    }
+
+    /// [`Window::open_with`] on `local`.
+    pub fn open_at_with(
+        local: LocalHost,
+        host: Host,
+        width: u32,
+        height: u32,
+        adjust: impl FnOnce(Core) -> Core,
+    ) -> Window {
         let launcher = local.launcher();
         let (tx, wakes) = channel();
         let connector = Connector::Local {

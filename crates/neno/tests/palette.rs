@@ -7,12 +7,13 @@ mod common;
 use std::time::Duration;
 
 use common::keys::{ctrl, ctrl_shift, press, release, typing};
+use common::local::LocalHost;
 use common::window::{TIMEOUT, Window};
-use neno::app::{AppConfig, RecentList};
+use neno::app::{AppConfig, PaletteHost, RecentList};
 use neno_client_core::bridge::{AttachOptions, Bridge, BridgeOptions, ClientIdentity};
-use neno_client_core::config::LiveConfig;
+use neno_client_core::config::{Host, LiveConfig};
 use neno_client_core::workspace::Workspace;
-use neno_commands::ItemKey;
+use neno_commands::{ItemKey, ItemKind};
 use neno_platform::Event;
 use neno_render::Frame;
 use neno_vt::{Key, KeyEvent, Mods};
@@ -441,12 +442,231 @@ fn the_palette_works_in_a_read_only_tab() {
     assert_eq!(palette(&window), None);
     window.wait_until("a second Tab", |w| tab_count(w) == 2);
     window.wait_for_prompt();
+    assert_eq!(tab_count(&window), 2, "the second Tab's Session started");
 
     runtime.block_on(async {
         let mut other = other;
         let _ = other.detach(Duration::from_secs(2)).await;
         bridge.close().await;
     });
+}
+
+/// The palette's rows as `group: title (detail)`.
+fn grouped(window: &Window) -> Vec<String> {
+    let picker = window.connection().ui().picker().expect("the palette");
+    picker
+        .items()
+        .iter()
+        .map(|item| {
+            let group = item.group.as_deref().unwrap_or("-");
+            match &item.detail {
+                Some(detail) => format!("{group}: {} ({detail})", item.title),
+                None => format!("{group}: {}", item.title),
+            }
+        })
+        .collect()
+}
+
+/// Moves the palette's highlight down to the row `group: title…` (as
+/// [`grouped`] shows it), then presses Enter.
+fn choose(window: &mut Window, row: &str) {
+    let index = grouped(window)
+        .iter()
+        .position(|r| r.starts_with(row))
+        .unwrap_or_else(|| panic!("no row {row} in {:?}", grouped(window)));
+    while highlighted_index(window) != index {
+        window.key(named(Key::ArrowDown, Mods::empty()));
+    }
+    window.key(press(Key::Enter, "", None));
+    assert_eq!(palette(window), None, "the palette closed");
+}
+
+fn highlighted_index(window: &Window) -> usize {
+    let picker = window.connection().ui().picker().expect("the palette");
+    picker.selected().expect("a row is highlighted")
+}
+
+/// The Tabs' labels.
+fn tab_labels(window: &Window) -> Vec<String> {
+    let bar = window.connection().ui().title_bar();
+    bar.tabs().iter().map(|tab| tab.title.clone()).collect()
+}
+
+/// The active Tab's place in the strip.
+fn active_tab(window: &Window) -> Option<usize> {
+    let bar = window.connection().ui().title_bar();
+    let active = bar.active()?;
+    bar.tabs().iter().position(|tab| tab.id == active)
+}
+
+/// Opens the palette and waits until it lists the Host's Sessions.
+fn open_palette_with_sessions(window: &mut Window, session: &str) {
+    open_palette(window);
+    let row = format!("Sessions: {session}");
+    window.wait_until("the Host's Sessions", |w| {
+        grouped(w).iter().any(|r| r.starts_with(&row))
+    });
+}
+
+#[test]
+fn choosing_a_session_attaches_it_in_a_new_tab_and_an_interrupted_one_is_recovered() {
+    let host = LocalHost::new();
+    host.create_session("build");
+    let logs = host.create_session("logs");
+    host.interrupt(&logs);
+    let recent = RecentList::in_memory();
+    let mut window = Window::open_at(host, Host::alias("lab"), 800, 500);
+    window.connection_mut().use_recent_list(recent.clone());
+    window.wait_for_prompt();
+
+    open_palette_with_sessions(&mut window, "logs");
+    let sessions: Vec<String> = grouped(&window)
+        .into_iter()
+        .filter(|r| r.starts_with("Sessions:"))
+        .collect();
+    let mut sorted = sessions.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        ["Sessions: build (detached)", "Sessions: logs (interrupted)"]
+    );
+    // Sessions match on their name.
+    window.type_text("bld");
+    assert!(
+        grouped(&window).contains(&"Sessions: build (detached)".to_owned()),
+        "{:?}",
+        grouped(&window)
+    );
+    assert!(!grouped(&window).iter().any(|r| r.contains("logs")));
+    choose(&mut window, "Sessions: build");
+    window.wait_until("a Tab on build", |w| tab_labels(w).len() == 2);
+    assert_eq!(tab_labels(&window)[1], "build");
+    assert_eq!(active_tab(&window), Some(1));
+    window.wait_for_prompt();
+    window.run("echo in-build-$((1+1))", "in-build-2");
+    assert!(
+        recent
+            .items()
+            .iter()
+            .any(|key| key.kind == ItemKind::Session),
+        "the palette remembers the Session it attached"
+    );
+
+    // build has a Tab now: only logs is offered, and choosing it Recovers it.
+    open_palette_with_sessions(&mut window, "logs");
+    assert!(
+        !grouped(&window)
+            .iter()
+            .any(|r| r.starts_with("Sessions: build"))
+    );
+    window.type_text("logs");
+    choose(&mut window, "Sessions: logs (interrupted)");
+    window.wait_until("a Tab on logs", |w| tab_labels(w).len() == 3);
+    assert_eq!(tab_labels(&window)[2], "logs");
+    window.wait_for_prompt();
+    window.run("echo recovered-$((2+2))", "recovered-4");
+    window.wait_until("logs to run again", |w| {
+        w.host
+            .sessions()
+            .iter()
+            .all(|s| s["state"] == "running" && s["attachers"] == 1)
+    });
+}
+
+#[test]
+fn choosing_a_tab_switches_to_it_and_tabs_match_on_name_or_terminal_title() {
+    let host = LocalHost::new();
+    host.create_session("build");
+    host.create_session("logs");
+    let mut window = Window::open_at(host, Host::alias("lab"), 800, 500);
+    window.wait_for_prompt();
+    for name in ["build", "logs"] {
+        open_palette_with_sessions(&mut window, name);
+        window.type_text(name);
+        choose(&mut window, &format!("Sessions: {name}"));
+        window.wait_until("the Session attached", |w| {
+            tab_labels(w).last().map(String::as_str) == Some(name)
+        });
+        window.wait_for_prompt();
+    }
+    assert_eq!(active_tab(&window), Some(2));
+
+    // By name. The Tab shown isn't offered.
+    open_palette(&mut window);
+    let tabs: Vec<String> = grouped(&window)
+        .into_iter()
+        .filter(|r| r.starts_with("Tabs:"))
+        .collect();
+    assert_eq!(tabs, ["Tabs: Session", "Tabs: build"]);
+    window.type_text("bui");
+    choose(&mut window, "Tabs: build");
+    assert_eq!(active_tab(&window), Some(1));
+
+    // By the terminal title its program set.
+    window.run(
+        "printf '\\033]2;compile watcher\\007'; echo set-$((3+4))",
+        "set-7",
+    );
+    open_palette(&mut window);
+    window.type_text("logs");
+    choose(&mut window, "Tabs: logs");
+    assert_eq!(active_tab(&window), Some(2));
+    open_palette(&mut window);
+    window.type_text("compile");
+    assert!(
+        grouped(&window).contains(&"Tabs: build (compile watcher)".to_owned()),
+        "{:?}",
+        grouped(&window)
+    );
+    choose(&mut window, "Tabs: build");
+    assert_eq!(active_tab(&window), Some(1));
+    // Typing reaches the Tab chosen.
+    window.run("echo back-in-$((5+5))", "back-in-10");
+}
+
+#[test]
+fn results_are_grouped_commands_tabs_sessions_then_hosts() {
+    let host = LocalHost::new();
+    host.create_session("build");
+    let mut window = Window::open_at(host, Host::alias("lab"), 800, 500);
+    window.connection_mut().set_hosts(vec![
+        PaletteHost::new(Host::alias("lab"), true),
+        PaletteHost::new(Host::alias("db"), false),
+        PaletteHost::new(
+            Host {
+                address: Some("web.example".to_owned()),
+                ..Host::alias("web")
+            },
+            true,
+        ),
+    ]);
+    window.wait_for_prompt();
+    // A second Tab, so that one is offered.
+    window.key(ctrl_shift('t'));
+    window.wait_until("a second Tab", |w| tab_count(w) == 2);
+    window.wait_for_prompt();
+    assert_eq!(tab_count(&window), 2, "the second Tab's Session started");
+
+    open_palette_with_sessions(&mut window, "build");
+    let rows = grouped(&window);
+    let mut groups: Vec<&str> = rows.iter().map(|r| r.split(':').next().unwrap()).collect();
+    groups.dedup();
+    assert_eq!(
+        groups,
+        ["Commands", "Tabs", "Sessions", "Hosts"],
+        "{rows:?}"
+    );
+    // The window's own Host isn't offered; a Host with a window says so.
+    let hosts: Vec<&String> = rows.iter().filter(|r| r.starts_with("Hosts:")).collect();
+    assert_eq!(hosts, ["Hosts: db", "Hosts: web (open)"]);
+
+    // Hosts match on their name or their address (alias).
+    window.type_text("web.ex");
+    assert!(
+        grouped(&window).contains(&"Hosts: web (open)".to_owned()),
+        "{:?}",
+        grouped(&window)
+    );
 }
 
 /// Compares the window's screen with `tests/golden/<name>.png` (`cargo
@@ -468,6 +688,27 @@ fn the_palettes_results_golden() {
     window.type_text("se");
     window.key(named(Key::ArrowDown, Mods::empty()));
     check_golden(&window, "palette_results");
+}
+
+#[test]
+fn the_palette_with_tabs_sessions_and_hosts_golden() {
+    let host = LocalHost::new();
+    host.create_session("build");
+    let mut window = Window::open_at(host, Host::alias("lab"), 720, 420);
+    window.connection_mut().set_hosts(vec![
+        PaletteHost::new(Host::alias("db"), false),
+        PaletteHost::new(Host::alias("web"), true),
+    ]);
+    window.wait_for_prompt();
+    window.key(ctrl_shift('t'));
+    window.wait_until("a second Tab", |w| tab_count(w) == 2);
+    window.wait_for_prompt();
+    assert_eq!(tab_count(&window), 2, "the second Tab's Session started");
+    open_palette_with_sessions(&mut window, "build");
+    // "b": a few commands, then the Session build and the Host db.
+    window.type_text("b");
+    window.draw();
+    check_golden(&window, "palette_tabs_sessions_hosts");
 }
 
 #[test]
@@ -494,12 +735,6 @@ fn step(window: &Window) -> Option<(String, String)> {
 fn query(window: &Window) -> String {
     let picker = window.connection().ui().picker().expect("the palette");
     picker.query().to_owned()
-}
-
-/// The Tabs' labels.
-fn tab_labels(window: &Window) -> Vec<String> {
-    let bar = window.connection().ui().title_bar();
-    bar.tabs().iter().map(|tab| tab.title.clone()).collect()
 }
 
 /// The names of the Host's Sessions, as any Client lists them.
