@@ -16,11 +16,15 @@ use std::time::{Duration, Instant};
 use common::keys::{ctrl_shift, press, typing};
 use common::local::{LocalHost, server_bin};
 use common::window::Window;
-use neno::app::{AppConfig, Client, Connector, Desktop, RecentList, Surface, WindowRequest};
+use neno::app::{
+    AppConfig, Client, Connector, Desktop, RecentList, RecipeApprovals, Surface, WindowRequest,
+};
 use neno::instance::Opening;
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::{Host, LiveConfig};
+use neno_client_core::workspace::Workspace;
 use neno_platform::{Event, WindowId, WindowOptions};
+use neno_render::ui::DialogFocus;
 use neno_render::ui::{NoticeHit, PointerButton, PointerEvent};
 use neno_render::{Damage, Fonts, Frame};
 use neno_vt::{Key, KeyEvent, Mods};
@@ -158,7 +162,8 @@ impl App {
         let client = Client::new(connector, hosts)
             .with_fonts(Fonts::embedded)
             .with_config(AppConfig::new(live))
-            .with_recent_list(RecentList::in_memory());
+            .with_recent_list(RecentList::in_memory())
+            .with_recipe_approvals(RecipeApprovals::load(home.path().join("workspace.json")));
         let mut client = setup(client);
         let (tx, wakes) = channel();
         let mut desktop = Headlesses::default();
@@ -350,6 +355,51 @@ impl App {
         }
     }
 
+    /// The Recipe whose approval `host`'s window asks for.
+    fn asked(&self, host: &str) -> Option<String> {
+        let connection = self.client.connection(self.client.host_window(host)?)?;
+        connection.approval_asked().map(str::to_owned)
+    }
+
+    /// Waits for `host`'s window to ask for a Recipe's approval, and
+    /// presses the dialog's button `label`.
+    fn answer(&mut self, host: &str, label: &str) {
+        self.wait_until("the approval dialog", |app| app.asked(host).is_some());
+        let id = self.window(host);
+        let index = self
+            .client
+            .connection(id)
+            .unwrap()
+            .ui()
+            .dialog()
+            .expect("a dialog")
+            .buttons()
+            .iter()
+            .position(|b| b.label == label)
+            .unwrap_or_else(|| panic!("no button {label:?}"));
+        for _ in 0..10 {
+            let dialog = self.client.connection(id).unwrap().ui().dialog().unwrap();
+            if dialog.focus() == Some(DialogFocus::Button(index)) {
+                break;
+            }
+            self.key(id, Key::Tab);
+        }
+        self.key(id, Key::Enter);
+    }
+
+    /// The approvals in the Workspace state file.
+    fn approvals(&self) -> Vec<(String, String)> {
+        let path = self.home.path().join("workspace.json");
+        match Workspace::load(&path) {
+            Ok(workspace) => workspace
+                .recipe_approvals
+                .into_iter()
+                .map(|a| (a.recipe, a.hash))
+                .collect(),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
     fn request(&mut self, opening: Opening) -> Option<WindowId> {
         let id = self.client.request(&mut self.desktop, opening);
         self.draw();
@@ -408,6 +458,8 @@ fn neno_recipe_opens_a_window_per_host_with_its_tabs_in_order() {
     assert!(app.client.picker_window().is_none(), "no host picker");
     assert_eq!(app.client.windows().count(), 2);
     let (web, lab) = (app.window("web"), app.window("lab"));
+    // "dev" has a command: opening it without.
+    app.answer("web", "Open without running");
     app.wait_until("the Tabs", |app| {
         app.tabs("web") == ["dev", "logs"] && app.tabs("lab") == ["db"]
     });
@@ -445,6 +497,7 @@ fn a_recipe_reaches_the_running_neno_and_adds_its_tabs_after_the_open_ones() {
     let focused = app.request(recipe("work"));
 
     assert_eq!(focused, Some(app.window("lab")));
+    app.answer("web", "Open without running");
     app.wait_until("the Tabs", |app| {
         app.tabs("web") == ["Session", "dev", "logs"] && app.tabs("lab") == ["db"]
     });
@@ -461,6 +514,7 @@ fn a_recipe_reaches_the_running_neno_and_adds_its_tabs_after_the_open_ones() {
 fn opening_a_recipe_again_duplicates_nothing_and_attaches_its_detached_sessions() {
     let mut app = App::start(&[], CONFIG);
     app.request(recipe("work"));
+    app.answer("web", "Open without running");
     app.wait_until("the Tabs", |app| {
         app.tabs("web") == ["dev", "logs"] && app.tabs("lab") == ["db"]
     });
@@ -520,6 +574,7 @@ fn an_unreachable_host_shows_why_while_the_others_open_and_closing_it_cancels_it
     app.mark("down", false);
 
     app.request(recipe("work"));
+    app.answer("web", "Open without running");
 
     app.wait_until("web's Tabs", |app| app.tabs("web") == ["dev", "logs"]);
     let lab = app.window("lab");
@@ -739,4 +794,296 @@ fn the_open_recipe_step_golden() {
         window.connection_mut().take_requests(),
         [WindowRequest::OpenRecipe("work".to_owned())]
     );
+}
+
+// Approval of a Recipe's commands (recipes ticket 06) -----------------------
+
+/// A Recipe whose Tabs run commands on two Hosts. `{suffix}` goes into the
+/// Tab names (new names: new Sessions), `{n}` into what the first command
+/// prints, `{dir}` is the second Tab's starting directory.
+fn build_config(suffix: &str, n: u32, dir: &str) -> String {
+    format!(
+        r#"
+[hosts.web]
+address = "web.example"
+
+[hosts.lab]
+
+[recipes.build]
+host = "web"
+
+[[recipes.build.tabs]]
+name = "dev{suffix}"
+commands = ["echo ran-$((40+{n}))"]
+
+[[recipes.build.tabs]]
+name = "db{suffix}"
+host = "lab"
+directory = "{dir}"
+commands = ["echo db-$((1+1))"]
+"#
+    )
+}
+
+/// Saves the config file and waits until the app reads it.
+fn reload(app: &mut App, text: &str) {
+    app.save_config(text);
+    let expected = LiveConfig::load_with_ssh_config(app.home.path().join("config.toml"), None);
+    let expected = expected.config().recipe("build").cloned();
+    app.wait_until("the reload", |app| {
+        app.client.config().and_then(|c| c.recipe("build").cloned()) == expected
+    });
+}
+
+fn approved_build_hash(app: &App) -> String {
+    let approvals = app.approvals();
+    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert_eq!(approvals[0].0, "build");
+    approvals[0].1.clone()
+}
+
+/// Pumps until `ready`, checking that no window asks meanwhile.
+fn wait_without_asking(app: &mut App, what: &str, ready: impl Fn(&App) -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !ready(app) {
+        for host in ["web", "lab"] {
+            assert_eq!(app.asked(host), None, "{host} asked");
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        app.pump(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn run_opens_the_recipe_with_its_commands_and_remembers_the_approval() {
+    let mut app = App::start(&[], &build_config("", 2, "/tmp"));
+    app.request(recipe("build"));
+    assert!(app.approvals().is_empty());
+
+    app.answer("web", "Run");
+
+    // One answer for the whole Recipe: lab's window doesn't ask (or
+    // stops asking).
+    app.wait_until("both Tabs", |app| {
+        app.tabs("web") == ["dev"] && app.tabs("lab") == ["db"]
+    });
+    app.wait_until("dev's command", |app| app.shown("web").contains("ran-42"));
+    app.wait_until("db's command", |app| app.shown("lab").contains("db-2"));
+    assert_eq!(app.asked("web"), None);
+    assert_eq!(app.asked("lab"), None);
+    let hash = approved_build_hash(&app);
+    assert_eq!(hash.len(), 64);
+    assert_eq!(app.sessions(), ["db (build/db)", "dev (build/dev)"]);
+}
+
+#[test]
+fn open_without_running_opens_the_tabs_and_types_nothing() {
+    let mut app = App::start(&[], &build_config("", 2, "/tmp"));
+    app.request(recipe("build"));
+
+    app.answer("lab", "Open without running");
+
+    app.wait_until("both Tabs", |app| {
+        app.tabs("web") == ["dev"] && app.tabs("lab") == ["db"]
+    });
+    app.wait_for_prompt("web");
+    app.wait_for_prompt("lab");
+    app.pump_for(Duration::from_millis(500));
+    assert!(!app.shown("web").contains("ran-"), "{}", app.shown("web"));
+    assert!(!app.shown("lab").contains("db-"));
+    assert_eq!(app.asked("web"), None);
+    assert!(app.approvals().is_empty(), "nothing approved");
+    assert_eq!(app.sessions(), ["db (build/db)", "dev (build/dev)"]);
+}
+
+#[test]
+fn cancel_opens_nothing() {
+    let mut app = App::start(&["web"], &build_config("", 2, "/tmp"));
+    app.wait_for_prompt("web");
+    app.request(recipe("build"));
+
+    app.answer("web", "Cancel");
+
+    // lab's window, opened for the Recipe, has nothing to show: it goes.
+    app.wait_until("lab's window closed", |app| {
+        app.client.host_window("lab").is_none()
+    });
+    app.pump_for(Duration::from_millis(500));
+    assert_eq!(app.tabs("web"), ["Session"]);
+    assert_eq!(app.asked("web"), None);
+    assert!(
+        app.client
+            .connection(app.window("web"))
+            .unwrap()
+            .recipes_waiting()
+            .is_empty()
+    );
+    assert_eq!(app.sessions(), ["-"], "only the Session that was open");
+    assert!(app.approvals().is_empty());
+}
+
+#[test]
+fn escape_cancels_too() {
+    let mut app = App::start(&["web"], &build_config("", 2, "/tmp"));
+    app.wait_for_prompt("web");
+    app.request(recipe("build"));
+    app.wait_until("the approval dialog", |app| app.asked("web").is_some());
+
+    app.key(app.window("web"), Key::Escape);
+
+    app.wait_until("lab's window closed", |app| {
+        app.client.host_window("lab").is_none()
+    });
+    assert_eq!(app.sessions(), ["-"], "only the Session that was open");
+}
+
+#[test]
+fn approved_content_never_asks_again_and_any_change_asks() {
+    let mut app = App::start(&[], &build_config("", 2, "/tmp"));
+    app.request(recipe("build"));
+    app.answer("web", "Run");
+    app.wait_until("dev's command", |app| app.shown("web").contains("ran-42"));
+    let first = approved_build_hash(&app);
+
+    // Other Tab names, the same content: new Sessions, which run their
+    // commands without asking.
+    reload(&mut app, &build_config("2", 2, "/tmp"));
+    app.request(recipe("build"));
+    wait_without_asking(&mut app, "the renamed Tabs", |app| {
+        app.tabs("web") == ["dev", "dev2"] && app.tabs("lab") == ["db", "db2"]
+    });
+    app.wait_until("dev2's command", |app| app.shown("web").contains("ran-42"));
+    assert_eq!(approved_build_hash(&app), first);
+
+    // Another command asks again.
+    reload(&mut app, &build_config("3", 3, "/tmp"));
+    app.request(recipe("build"));
+    app.answer("web", "Run");
+    app.wait_until("dev3's command", |app| app.shown("web").contains("ran-43"));
+    let second = approved_build_hash(&app);
+    assert_ne!(second, first);
+
+    // Another starting directory asks again.
+    reload(&mut app, &build_config("4", 3, "/"));
+    app.request(recipe("build"));
+    app.answer("lab", "Cancel");
+    app.pump_for(Duration::from_millis(500));
+    assert!(!app.tabs("web").contains(&"dev4".to_owned()));
+    assert_eq!(approved_build_hash(&app), second, "nothing new approved");
+
+    // Another Host asks again: the first Tab moves to lab.
+    let moved =
+        build_config("5", 3, "/").replacen("name = \"dev5\"", "name = \"dev5\"\nhost = \"lab\"", 1);
+    reload(&mut app, &moved);
+    app.request(recipe("build"));
+    app.wait_until("the approval dialog", |app| app.asked("lab").is_some());
+}
+
+#[test]
+fn an_approval_is_kept_on_this_computer_across_restarts() {
+    let first = App::start(&[], &build_config("", 2, "/tmp"));
+    let workspace = first.home.path().join("workspace.json");
+    let mut first = first;
+    first.request(recipe("build"));
+    first.answer("web", "Run");
+    first.wait_until("dev's command", |app| app.shown("web").contains("ran-42"));
+
+    // Another neno on this computer, on Hosts without the Sessions.
+    let path = workspace.clone();
+    let mut second = App::start_with(&[], &build_config("", 2, "/tmp"), move |client| {
+        client.with_recipe_approvals(RecipeApprovals::load(path))
+    });
+    second.request(recipe("build"));
+    wait_without_asking(&mut second, "the Tabs", |app| {
+        app.tabs("web") == ["dev"] && app.tabs("lab") == ["db"]
+    });
+    second.wait_until("dev's command", |app| app.shown("web").contains("ran-42"));
+    drop(first);
+}
+
+#[test]
+fn reopening_a_recipe_that_creates_no_session_asks_nothing_and_runs_nothing() {
+    let mut app = App::start(&[], &build_config("", 2, "/tmp"));
+    app.request(recipe("build"));
+    app.answer("web", "Open without running");
+    app.wait_until("both Tabs", |app| {
+        app.tabs("web") == ["dev"] && app.tabs("lab") == ["db"]
+    });
+    let web = app.window("web");
+    app.event(web, Event::Key(ctrl_shift('w')));
+    app.wait_until("dev's Tab closed", |app| {
+        app.client.host_window("web").is_none()
+    });
+
+    app.request(recipe("build"));
+
+    wait_without_asking(&mut app, "dev again", |app| {
+        app.client.host_window("web").is_some() && app.tabs("web") == ["dev"]
+    });
+    app.wait_for_prompt("web");
+    app.pump_for(Duration::from_millis(500));
+    assert_eq!(app.asked("web"), None);
+    assert_eq!(app.asked("lab"), None);
+    assert!(!app.shown("web").contains("ran-"));
+    assert_eq!(app.sessions(), ["db (build/db)", "dev (build/dev)"]);
+}
+
+#[test]
+fn the_approval_dialog_golden() {
+    let mut window = configured_window();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"
+[hosts.web]
+address = "web.example"
+
+[hosts.lab]
+
+[recipes.api]
+host = "web"
+
+[[recipes.api.tabs]]
+name = "server"
+directory = "~/src/api"
+commands = ["git pull --ff-only", "make run"]
+
+[[recipes.api.tabs]]
+name = "db"
+host = "lab"
+commands = ["psql api"]
+
+[[recipes.api.tabs]]
+name = "logs"
+"#,
+    )
+    .unwrap();
+    let live = LiveConfig::load_with_ssh_config(&path, None);
+    let recipe = Arc::new(live.config().recipe("api").unwrap().clone());
+    let plan = neno_client_core::recipes::RecipePlan::new(&recipe);
+
+    window
+        .connection_mut()
+        .open_recipe(1, &recipe, plan.host("web").unwrap(), None);
+    window.wait_until("the approval dialog", |window| {
+        window.connection().approval_asked() == Some("api")
+    });
+    window.draw();
+    check_golden(&window, "recipe_approval");
+
+    // "Open without running" is what Enter does.
+    window.key(enter());
+    assert_eq!(window.connection().approval_asked(), None);
+    let requests = window.connection_mut().take_requests();
+    assert_eq!(
+        requests,
+        [WindowRequest::RecipeAnswered {
+            opening: 1,
+            answer: neno::app::RecipeAnswer::OpenWithoutRunning,
+        }]
+    );
+    window.wait_until("the Recipe's Tabs", |window| {
+        window.connection().ui().title_bar().tabs().len() == 3
+    });
 }

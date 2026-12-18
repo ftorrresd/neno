@@ -578,9 +578,8 @@ fn approval_dialog(recipe: &Recipe) -> Dialog {
     }
     Dialog::new(format!("Run the commands of Recipe {}?", recipe.name))
         .with_body(
-            "Opening this Recipe creates Sessions that type these commands at their \
-             prompts. They come from your config file, which other programs can edit too: \
-             run them only if you expect them.",
+            "New Sessions type these commands at their prompts. Check them: other programs \
+             can edit your config file.",
         )
         .with_detail(detail)
         .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())

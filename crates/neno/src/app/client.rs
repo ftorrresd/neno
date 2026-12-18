@@ -403,6 +403,12 @@ impl Client {
         })
     }
 
+    /// The configuration in use: the config file's as last read, if the
+    /// Client has one.
+    pub fn config(&self) -> Option<&Arc<Config>> {
+        self.config.as_ref().map(AppConfig::config)
+    }
+
     /// The window of the Host named `name`.
     pub fn host_window(&self, name: &str) -> Option<WindowId> {
         self.hosts.get(name).copied()
