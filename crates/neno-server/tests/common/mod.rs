@@ -327,7 +327,24 @@ pub fn proc_list(pid: u32, file: &str) -> Vec<String> {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         let uid = rustix::process::getuid().as_raw();
-        for session in self.sessions.lock().unwrap().iter() {
+        // The Sessions the test created itself, and any it had a bridge or
+        // a Recipe create: every Session directory in the sandbox.
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Ok(machines) = fs::read_dir(self.state_home.join("neno/machines")) {
+            for machine in machines.filter_map(Result::ok) {
+                if let Ok(dirs) = fs::read_dir(machine.path().join("sessions")) {
+                    sessions.extend(
+                        dirs.filter_map(Result::ok)
+                            .filter_map(|dir| dir.file_name().into_string().ok()),
+                    );
+                }
+            }
+        }
+        for session in &sessions {
             if let Some(pid) = worker_pid(session) {
                 kill(pid, "KILL");
             }
@@ -337,7 +354,13 @@ impl Drop for Sandbox {
         // A test may have left the root read-only.
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700));
-        let _ = fs::remove_dir_all(&self.root);
+        // A worker killed just now may still be writing its last file.
+        for _ in 0..20 {
+            if fs::remove_dir_all(&self.root).is_ok() || !self.root.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
