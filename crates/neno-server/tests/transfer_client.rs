@@ -527,14 +527,14 @@ async fn cancelling_an_interrupted_upload_deletes_what_reached_the_host() {
         "the partial file stays for a resume"
     );
 
+    // Cancelled only once the queue has deleted it on the Host.
     up.cancel();
-    assert_eq!(up.status().state, TransferState::Cancelled);
-    let cleaned = tokio::time::timeout(TIMEOUT, async {
-        while !partials(&sandbox.home).is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert!(cleaned.is_ok(), "left: {:?}", partials(&sandbox.home));
+    assert_eq!(up.status().state, TransferState::Cancelling);
+    assert_eq!(settled(&mut up).await.state, TransferState::Cancelled);
+    assert!(
+        partials(&sandbox.home).is_empty(),
+        "{:?}",
+        partials(&sandbox.home)
+    );
     assert!(!sandbox.home.join("big.bin").exists());
 }

@@ -209,15 +209,25 @@ pub enum TransferState {
     },
     /// It failed; see the error.
     Failed(TransferError),
-    /// Cancelled; its partial file is deleted.
+    /// Cancelled; the queue is deleting the partial file an earlier
+    /// attempt left on the Host, and then it is
+    /// [`TransferState::Cancelled`].
+    Cancelling,
+    /// Cancelled; its partial files are deleted. Only when the Host could
+    /// not be reached may one stay there, until the Host deletes partial
+    /// files untouched for seven days.
     Cancelled,
 }
 
 impl TransferState {
     /// Whether nothing more happens to it unless asked: every state but
-    /// [`TransferState::Queued`] and [`TransferState::Running`].
+    /// [`TransferState::Queued`], [`TransferState::Running`] and
+    /// [`TransferState::Cancelling`].
     pub fn is_settled(&self) -> bool {
-        !matches!(self, TransferState::Queued | TransferState::Running)
+        !matches!(
+            self,
+            TransferState::Queued | TransferState::Running | TransferState::Cancelling
+        )
     }
 }
 
@@ -417,8 +427,12 @@ impl Transfers {
     }
 
     /// Cancels a Transfer: a queued one never starts, a running one stops,
-    /// and its partial file is deleted (on the Host as soon as the queue
-    /// can reach it). Finished Transfers stay finished.
+    /// and its partial files are deleted. It is
+    /// [`TransferState::Cancelled`] once they are: an upload that left a
+    /// partial file on the Host is [`TransferState::Cancelling`] until the
+    /// queue has deleted it there, which waits on the Host no longer than
+    /// [`TransferOptions::request_timeout`] at a time. Finished Transfers
+    /// stay finished.
     pub fn cancel(&self, id: TransferId) {
         self.shared.cancel(id);
     }
@@ -553,14 +567,18 @@ impl Shared {
                 TransferState::Queued
                 | TransferState::Interrupted { .. }
                 | TransferState::Failed(_) => {
-                    job.status
-                        .send_modify(|status| status.state = TransferState::Cancelled);
                     local_partial = job.memo.local_partial.take();
-                    if job.memo.remote_partial {
+                    let state = if job.memo.remote_partial {
                         job.discard = true;
-                    }
+                        TransferState::Cancelling
+                    } else {
+                        TransferState::Cancelled
+                    };
+                    job.status.send_modify(|status| status.state = state);
                 }
-                TransferState::Finished { .. } | TransferState::Cancelled => return,
+                TransferState::Finished { .. }
+                | TransferState::Cancelling
+                | TransferState::Cancelled => return,
             }
         }
         if let Some(path) = local_partial {

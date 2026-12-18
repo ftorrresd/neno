@@ -660,7 +660,7 @@ fn rank(state: &TransferState) -> u8 {
         TransferState::Running => 0,
         TransferState::Interrupted { .. } | TransferState::Failed(_) => 1,
         TransferState::Queued => 2,
-        TransferState::Finished { .. } | TransferState::Cancelled => 3,
+        TransferState::Finished { .. } | TransferState::Cancelling | TransferState::Cancelled => 3,
     }
 }
 
@@ -712,6 +712,7 @@ fn transfer_toast(id: u64, status: &TransferStatus, to: &str) -> Toast {
             Toast::new(id, format!("Couldn't {verb} {name}: {}", error.message()))
                 .with_action(RETRY, "Retry")
         }
+        TransferState::Cancelling => Toast::new(id, format!("{name}: cancelling")),
         TransferState::Cancelled => Toast::new(id, format!("{name}: cancelled")),
     }
 }

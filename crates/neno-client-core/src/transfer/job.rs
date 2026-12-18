@@ -116,10 +116,14 @@ pub(super) async fn run_queue(shared: Arc<Shared>) {
     // Whatever didn't finish is Interrupted, keeping what it copied.
     let queue = shared.lock();
     for job in &queue.jobs {
-        if !job.status.borrow().state.is_settled() {
+        let state = job.status.borrow().state.clone();
+        if !state.is_settled() {
             job.status.send_modify(|status| {
-                status.state = TransferState::Interrupted {
-                    reason: "the Transfer queue was closed".to_owned(),
+                status.state = match state {
+                    TransferState::Cancelling => TransferState::Cancelled,
+                    _ => TransferState::Interrupted {
+                        reason: "the Transfer queue was closed".to_owned(),
+                    },
                 };
             });
         }
@@ -139,10 +143,15 @@ fn take_next(
         queue.relaunch = false;
         *channel = None;
     }
-    let job = queue
-        .jobs
-        .iter_mut()
-        .find(|job| job.discard || matches!(job.status.borrow().state, TransferState::Queued))?;
+    // Cancelled uploads' partial files go first: their Transfers wait.
+    let next = match queue.jobs.iter().position(|job| job.discard) {
+        Some(index) => index,
+        None => queue
+            .jobs
+            .iter()
+            .position(|job| matches!(job.status.borrow().state, TransferState::Queued))?,
+    };
+    let job = &mut queue.jobs[next];
     let discard = job.discard;
     if !discard {
         job.status
@@ -174,7 +183,16 @@ fn settle(shared: &Shared, run: Run, outcome: Outcome) {
         return;
     };
     if run.discard {
-        job.memo.remote_partial = false;
+        // Deleted, or the Host is out of reach: it deletes partial files
+        // untouched for seven days itself.
+        if matches!(outcome, Outcome::Cancelled) {
+            job.memo.remote_partial = false;
+        }
+        job.status
+            .send_modify(|status| status.state = TransferState::Cancelled);
+        drop(queue);
+        shared.wake.notify_one();
+        shared.activity();
         return;
     }
     job.memo = run.memo;
@@ -189,9 +207,12 @@ fn settle(shared: &Shared, run: Run, outcome: Outcome) {
         Outcome::Cancelled => TransferState::Cancelled,
         Outcome::Interrupted(reason) => TransferState::Interrupted { reason },
     };
-    if matches!(state, TransferState::Cancelled) && job.memo.remote_partial {
+    let state = if matches!(state, TransferState::Cancelled) && job.memo.remote_partial {
         job.discard = true;
-    }
+        TransferState::Cancelling
+    } else {
+        state
+    };
     job.status.send_modify(|status| status.state = state);
     drop(queue);
     shared.wake.notify_one();
@@ -217,10 +238,19 @@ enum Event {
 
 impl Channel {
     async fn open(launcher: &Launcher, options: &TransferOptions) -> Result<Channel, Outcome> {
-        let link = launcher
-            .launch_program(Program::Transfer, options.storage_quota, None)
-            .await
-            .map_err(|error| Outcome::Interrupted(error.to_string()))?;
+        // A stuck SSH connection may never answer a channel request.
+        let launched = tokio::time::timeout(
+            options.request_timeout,
+            launcher.launch_program(Program::Transfer, options.storage_quota, None),
+        )
+        .await
+        .map_err(|_| {
+            Outcome::Interrupted(format!(
+                "the Host didn't open a transfer channel in {} s",
+                options.request_timeout.as_secs()
+            ))
+        })?;
+        let link = launched.map_err(|error| Outcome::Interrupted(error.to_string()))?;
         let mut channel = Channel {
             link,
             next_request: 1,
