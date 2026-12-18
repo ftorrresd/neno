@@ -51,7 +51,8 @@ impl Attached {
     }
 
     /// The next message `wanted` accepts, skipping the screen (the catch-up
-    /// after attaching and terminal output) and who holds Control.
+    /// after attaching and terminal output), who holds Control and where
+    /// the shell is.
     fn next(&mut self, wanted: impl Fn(&Body) -> bool) -> Body {
         loop {
             let envelope = read_frame(&mut self.stream)
@@ -64,7 +65,8 @@ impl Attached {
                     | Body::SnapshotBegin(_)
                     | Body::SnapshotChunk(_)
                     | Body::SnapshotEnd(_)
-                    | Body::ControlChanged(_),
+                    | Body::ControlChanged(_)
+                    | Body::WorkingDirectory(_),
                 ) => {}
                 Some(body) if wanted(&body) => return body,
                 other => panic!("unexpected message: {other:?}"),

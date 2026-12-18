@@ -37,6 +37,8 @@ pub(crate) struct Changes {
     /// The worker's answer to "Run Recipe commands again": `Ok` if the run
     /// started, else why not.
     pub ran_again: Option<Result<(), Error>>,
+    /// Files on the Host a program asked to download (`neno get`).
+    pub downloads: Vec<std::path::PathBuf>,
 }
 
 /// One Tab. Its Session is `None` while it is being started or attached.
@@ -247,6 +249,7 @@ impl Tab {
                 SessionEvent::Control { .. } | SessionEvent::Reconnecting { .. } => {
                     changes.control = true;
                 }
+                SessionEvent::DownloadRequested { paths } => changes.downloads.extend(paths),
                 // Other refusals (typing while read-only) have no view:
                 // the Control bar says why.
                 _ => {}

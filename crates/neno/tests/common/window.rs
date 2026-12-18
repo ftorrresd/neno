@@ -98,6 +98,8 @@ pub struct Window {
     pub host: LocalHost,
     /// The desktop notifications the window sent.
     pub notifications: Arc<Notifications>,
+    /// Where the window's downloads go (its "Downloads folder").
+    pub downloads: tempfile::TempDir,
     _core: Core,
     wakes: Receiver<()>,
     pub surface: Headless,
@@ -174,7 +176,13 @@ impl Window {
         .expect("start the client core");
         let core = adjust(core);
         let notifications = Arc::new(Notifications::default());
-        let core = core.with_notifier(notifications.clone());
+        let downloads = tempfile::Builder::new()
+            .prefix("neno-downloads")
+            .tempdir()
+            .unwrap();
+        let core = core
+            .with_notifier(notifications.clone())
+            .with_downloads_dir(downloads.path().to_owned());
         let mut surface = Headless::new(width, height);
         let connection = Connection::open(
             &core,
@@ -186,6 +194,7 @@ impl Window {
         let mut window = Window {
             host: local,
             notifications,
+            downloads,
             _core: core,
             wakes,
             surface,
@@ -214,6 +223,16 @@ impl Window {
         let connection = self.connection.as_mut().expect("open");
         connection.configure(config, &mut self.surface);
         self.draw();
+    }
+
+    /// Files let go over the window at `(x, y)` with Shift held.
+    pub fn shift_drop(&mut self, x: f64, y: f64, paths: Vec<std::path::PathBuf>) {
+        self.event(Event::FilesDropped {
+            x,
+            y,
+            paths,
+            mods: neno_vt::Mods::SHIFT,
+        });
     }
 
     /// Presses and releases a key.

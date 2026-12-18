@@ -152,7 +152,7 @@ __neno_preexec() {
 # The `neno` command. It runs the Session's own Release of neno-server, so
 # PATH needs no change. The user's files may define their own `neno`.
 neno() {
-    "$__neno_server" neno "$@"
+    NENO_SESSION_DIR=$__neno_session_dir "$__neno_server" neno "$@"
 }
 
 __neno_started= __neno_hist_stat=() __neno_hist_added=() __neno_hist_run=()

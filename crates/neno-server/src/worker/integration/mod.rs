@@ -160,9 +160,9 @@ struct ZshHistory {
 pub fn prepare(session_dir: &Path, shell: &Path) -> Option<(Injection, Integration)> {
     let name = shell.file_name()?;
     let prepared = if name == "bash" {
-        prepare_bash(&session_dir.join(DIR))
+        prepare_bash(session_dir, &session_dir.join(DIR))
     } else if name == "zsh" {
-        prepare_zsh(&session_dir.join(DIR))
+        prepare_zsh(session_dir, &session_dir.join(DIR))
     } else {
         return None;
     };
@@ -191,7 +191,7 @@ fn open_fifo(path: &Path) -> io::Result<pipe::Receiver> {
         .open_receiver(path)
 }
 
-fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
+fn prepare_bash(session_dir: &Path, dir: &Path) -> io::Result<(Injection, Integration)> {
     ensure_private_dir(dir)?;
     let reports = dir.join(REPORTS);
     let receiver = open_fifo(&reports)?;
@@ -212,6 +212,7 @@ fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
     let mut text = b"# Written by neno-server for this Session.\n".to_vec();
     assign(&mut text, "__neno_reports", reports.as_os_str());
     assign(&mut text, "__neno_history", history.as_os_str());
+    assign(&mut text, "__neno_session_dir", session_dir.as_os_str());
     assign(
         &mut text,
         "__neno_server",
@@ -235,7 +236,7 @@ fn prepare_bash(dir: &Path) -> io::Result<(Injection, Integration)> {
 /// zsh reads `$ZDOTDIR/.zshenv` right after the system's zshenv, and looks
 /// `ZDOTDIR` up again for each later start-up file. So `ZDOTDIR` names a
 /// directory holding only neno's `.zshenv`, which unsets it again.
-fn prepare_zsh(dir: &Path) -> io::Result<(Injection, Integration)> {
+fn prepare_zsh(session_dir: &Path, dir: &Path) -> io::Result<(Injection, Integration)> {
     ensure_private_dir(dir)?;
     let zdotdir = dir.join(ZDOTDIR);
     ensure_private_dir(&zdotdir)?;
@@ -248,6 +249,7 @@ fn prepare_zsh(dir: &Path) -> io::Result<(Injection, Integration)> {
     assign(&mut text, "__neno_reports", reports.as_os_str());
     assign(&mut text, "__neno_entries", entries.as_os_str());
     assign(&mut text, "__neno_history", history.as_os_str());
+    assign(&mut text, "__neno_session_dir", session_dir.as_os_str());
     assign(
         &mut text,
         "__neno_server",
@@ -601,11 +603,12 @@ impl SessionState {
             at_prompt: false,
         });
         self.prompt_for_runner(report.exit_status);
-        if let Some(cwd) = report.cwd.filter(|cwd| cwd.is_absolute())
-            && self.record.cwd.as_ref() != Some(&cwd)
-        {
-            self.record.cwd = Some(cwd);
-            self.save_record();
+        if let Some(cwd) = report.cwd.filter(|cwd| cwd.is_absolute()) {
+            self.shell_reported_cwd(&cwd);
+            if self.record.cwd.as_ref() != Some(&cwd) {
+                self.record.cwd = Some(cwd);
+                self.save_record();
+            }
         }
     }
 }

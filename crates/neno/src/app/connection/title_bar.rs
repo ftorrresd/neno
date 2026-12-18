@@ -98,7 +98,10 @@ impl Connection {
             UiAction::Picker(outcome) => self.menu_outcome(outcome, surface),
             UiAction::BannerDismissed(id) => self.remove_banner(id, surface),
             UiAction::ToastDismissed(id) => {
-                self.view.ui_mut().toasts_mut().dismiss(id);
+                if !self.transfer_toast_dismissed(id) {
+                    self.view.ui_mut().toasts_mut().dismiss(id);
+                }
+                self.sync_transfers(surface);
             }
             UiAction::BannerAction {
                 id: TAB_BANNER,
@@ -112,11 +115,13 @@ impl Connection {
                 id: login::CONNECTION_BANNER,
                 action,
             } => self.connection_banner_action(action, surface),
-            // Toasts with buttons come with later tickets (Transfers).
             UiAction::BannerAction { id, action } => {
                 self.drop_banner_action(id, action, surface);
             }
-            UiAction::ToastAction { .. } => {}
+            UiAction::ToastAction { id, action } => {
+                self.transfer_toast_action(id, action);
+                self.sync_transfers(surface);
+            }
         }
         surface.request_redraw();
         Next::Open

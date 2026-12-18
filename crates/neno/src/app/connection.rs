@@ -30,6 +30,8 @@
 //!   paths typed into that Tab's Session (Drops).
 //! - `terminate.rs`: terminating a Tab's Session, and showing where the
 //!   config file is.
+//! - `transfers.rs`: Transfers (Shift+drop, `neno get`, Upload… and
+//!   Download…), their progress toasts and the overwrite question.
 
 mod login;
 mod palette;
@@ -46,8 +48,10 @@ mod value_step;
 mod alerts;
 mod clipboard;
 mod drops;
+mod transfers;
 
 pub(crate) use drops::DropDone;
+pub(crate) use transfers::Queued;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -250,6 +254,8 @@ pub struct Connection {
     recipe_book: Vec<Recipe>,
     /// The run-again dialog on screen.
     run_again: Option<run_again::RunAgain>,
+    /// Transfers, their progress view and overwrite questions.
+    transfers: transfers::TransferView,
 }
 
 impl Connection {
@@ -270,6 +276,7 @@ impl Connection {
             let _runtime = core.runtime.enter();
             Arc::new(core.connector.open(&host, prompter.clone(), &core.link))
         };
+        let downloads = core.downloads.clone();
         let mut view = View::new(
             fonts,
             look,
@@ -333,6 +340,7 @@ impl Connection {
             recipes: Vec::new(),
             recipe_book: Vec::new(),
             run_again: None,
+            transfers: transfers::TransferView::new(downloads),
             host,
         };
         connection
@@ -545,9 +553,13 @@ impl Connection {
                 }
                 Next::Open
             }
+            // With Shift, a Transfer into the shell's directory; else
+            // Drops.
+            Event::FilesDropped { x, y, paths, mods } if mods.contains(neno_vt::Mods::SHIFT) => {
+                self.files_shift_dropped(x, y, paths, surface);
+                Next::Open
+            }
             Event::FilesDropped { x, y, paths, .. } => {
-                // Shift+drop (a Transfer into the Session's directory) is
-                // ticket 35's; until then it Drops too.
                 self.files_dropped(x, y, paths, surface);
                 Next::Open
             }
@@ -556,6 +568,7 @@ impl Connection {
         };
         self.sync_tab_bar(surface);
         self.sync_palette(surface);
+        self.sync_transfers(surface);
         self.sync_ime(surface);
         next
     }
@@ -659,6 +672,7 @@ impl Connection {
                     part,
                     runs_commands,
                 } => self.recipe_checked(part, runs_commands, surface),
+                Message::TransferQueued(result) => self.transfer_queued(result, surface),
             }
         }
         let next = self.read_sessions(surface);
@@ -668,6 +682,7 @@ impl Connection {
         self.sync_tab_bar(surface);
         // The commands that apply may have changed.
         self.sync_palette(surface);
+        self.sync_transfers(surface);
         // A Tab that went may have taken its rename dialog with it.
         self.sync_ime(surface);
         next
@@ -885,6 +900,7 @@ impl Connection {
         let mut clipboard_writes = Vec::new();
         let mut alerts = Vec::new();
         let mut ran_again = Vec::new();
+        let mut downloads = Vec::new();
         for tab in &mut self.tabs {
             let mut changes = tab.read_events(deadline, &self.colors);
             if let Some(result) = changes.ran_again.take() {
@@ -893,6 +909,7 @@ impl Connection {
             if !changes.alerts.is_empty() {
                 alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
             }
+            downloads.append(&mut changes.downloads);
             if !changes.clipboard.is_empty() {
                 clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
             }
@@ -918,6 +935,9 @@ impl Connection {
         }
         for (tab, result) in ran_again {
             self.ran_again(tab, result, surface);
+        }
+        if !downloads.is_empty() {
+            self.download_requested(downloads, surface);
         }
         if more {
             // Read the rest after the next frame.

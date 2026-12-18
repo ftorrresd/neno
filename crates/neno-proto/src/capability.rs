@@ -45,6 +45,12 @@ pub const MOVE: &str = "move";
 /// (`PutFile.drop_folder`), so a folder can be Dropped whole. A bridge and
 /// a transfer channel announce it.
 pub const DROP_FOLDERS: &str = "drop-folders";
+/// Said by an attacher (a Client attaching a Session): it takes
+/// `DownloadRequest` events, so `neno get` may ask it to download files.
+pub const DOWNLOAD_REQUESTS: &str = "download-requests";
+
+/// Everything an attacher of this Release takes.
+pub const ATTACHER: &[&str] = &[DOWNLOAD_REQUESTS];
 
 /// Everything a bridge of this Release offers.
 pub const BRIDGE: &[&str] = &[

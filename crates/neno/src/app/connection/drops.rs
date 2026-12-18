@@ -33,7 +33,7 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, TitleBarHit};
 use neno_vt::encode_paste;
 use tokio::sync::OnceCell;
 
-use super::super::core::{HostLink, Message};
+use super::super::core::{HostLink, Message, Wake};
 use super::super::surface::Surface;
 use super::{Connection, Link};
 
@@ -98,8 +98,8 @@ pub(super) struct DropQuestion {
 /// The window's Drop state.
 #[derive(Default)]
 pub(super) struct DropState {
-    /// The Host's Transfer queue, made at the first Drop.
-    queue: DropQueue,
+    /// The Host's Transfer queue, made at the first Drop or Transfer.
+    pub queue: DropQueue,
     /// The open Drop question.
     pub question: Option<DropQuestion>,
     /// Paths shown in banners, by banner, for their copy button.
@@ -110,8 +110,8 @@ pub(super) struct DropState {
 /// core: the launcher of the Release new Sessions use, on the window's
 /// Connection), together with whether its `neno-server` Drops folders.
 /// After the Connection reconnects, the queue moves to the new link and
-/// resumes what was Interrupted. Transfers in the GUI (ticket 35) should
-/// share it.
+/// resumes what was Interrupted. Transfers (ticket 35) share it: it wakes
+/// the window whenever a Transfer's status changes.
 #[derive(Clone, Default)]
 pub(crate) struct DropQueue(Arc<OnceCell<Queue>>);
 
@@ -123,13 +123,17 @@ struct Queue {
 
 impl DropQueue {
     /// The queue, made on first use, on the Connection's current link.
-    pub async fn get(&self, link: &HostLink) -> Result<(&Transfers, bool), String> {
+    pub async fn get(&self, link: &HostLink, wake: Wake) -> Result<(&Transfers, bool), String> {
         let (launcher, folders) = link.transfer_launcher().await?;
         let queue = self
             .0
             .get_or_init(|| async {
+                let options = TransferOptions {
+                    on_activity: Some(Arc::new(move || wake())),
+                    ..TransferOptions::default()
+                };
                 Queue {
-                    transfers: Transfers::new(launcher.clone(), TransferOptions::default()),
+                    transfers: Transfers::new(launcher.clone(), options),
                     launcher: Mutex::new(launcher.clone()),
                 }
             })
@@ -142,6 +146,11 @@ impl DropQueue {
             }
         }
         Ok((&queue.transfers, folders))
+    }
+
+    /// The queue, if it was made.
+    pub fn made(&self) -> Option<&Transfers> {
+        self.0.get().map(|queue| &queue.transfers)
     }
 }
 
@@ -368,7 +377,7 @@ impl Connection {
         // A question replaces whatever dialog or menu was open.
         self.renaming = None;
         self.menu = None;
-        self.dialog = None;
+        self.displace_window_dialog();
         self.view.ui_mut().close_overlay();
         self.view.ui_mut().open_dialog(dialog);
         self.drops.question = Some(DropQuestion { target, items });
@@ -387,6 +396,7 @@ impl Connection {
         let link = link.clone();
         let queue = self.drops.queue.clone();
         let inbox = self.inbox.clone();
+        let wake = self.inbox.wake();
         self.core.runtime.spawn(async move {
             let post = |name: String, result| {
                 inbox.post(Message::Dropped(DropDone {
@@ -395,7 +405,7 @@ impl Connection {
                     result,
                 }));
             };
-            let (transfers, folders) = match queue.get(&link).await {
+            let (transfers, folders) = match queue.get(&link, wake).await {
                 Ok(queue) => queue,
                 Err(error) => {
                     for item in items {

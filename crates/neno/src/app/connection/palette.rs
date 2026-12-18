@@ -48,9 +48,16 @@ use super::{Connection, Link, Next, WindowRequest};
 pub(super) fn serves_step(id: &CommandId) -> bool {
     matches!(
         id.as_str(),
-        ids::SESSION_RENAME | ids::RECIPE_CHOOSE | ids::THEME_CHOOSE
+        ids::SESSION_RENAME
+            | ids::RECIPE_CHOOSE
+            | ids::THEME_CHOOSE
+            | ids::TRANSFER_UPLOAD
+            | ids::TRANSFER_DOWNLOAD
     )
 }
+
+/// Upload…'s second step: the file to upload.
+const UPLOAD_FILE: &str = "File to upload (on this computer)";
 
 /// The search field's placeholder.
 const PLACEHOLDER: &str = "Search commands";
@@ -129,7 +136,7 @@ impl Connection {
         }
         // It replaces any other dialog or menu.
         self.renaming = None;
-        self.dialog = None;
+        self.displace_window_dialog();
         self.menu = None;
         self.show_results("", None, surface);
     }
@@ -186,6 +193,9 @@ impl Connection {
         else {
             return;
         };
+        if id.as_str() == ids::TRANSFER_UPLOAD {
+            self.transfers.upload_to = None;
+        }
         let Some((prompt, form)) = self.step_form(&id, &value_step) else {
             return;
         };
@@ -231,6 +241,15 @@ impl Connection {
                     preview: false,
                 },
             )),
+            // A path on the Host, starting at the shell's directory.
+            (ids::TRANSFER_UPLOAD | ids::TRANSFER_DOWNLOAD, ValueStep::Text { prompt, .. }) => {
+                Some((
+                    prompt.clone(),
+                    StepForm::Text {
+                        initial: self.upload_prefill(),
+                    },
+                ))
+            }
             _ => None,
         }
     }
@@ -257,6 +276,24 @@ impl Connection {
                     Err(format!("There is no Recipe called {value}."))
                 }
             }
+            ids::TRANSFER_DOWNLOAD => self.download_from_palette(value),
+            // Where on the Host, then which file: the second step
+            // replaces the first.
+            ids::TRANSFER_UPLOAD if self.transfers.upload_to.is_none() => {
+                self.upload_destination_chosen(value)?;
+                let (next, picker) = Step::new(
+                    step.command.clone(),
+                    UPLOAD_FILE,
+                    StepForm::Text {
+                        initial: "~/".to_owned(),
+                    },
+                    None,
+                    step.tab,
+                );
+                self.show_step(next, picker, surface);
+                Ok(())
+            }
+            ids::TRANSFER_UPLOAD => self.upload_file_chosen(value),
             _ => Ok(()),
         }
     }
@@ -271,8 +308,10 @@ impl Connection {
     /// The step was left without a value (Esc, or the box closed): undo
     /// what its moves did.
     fn step_left(&mut self, step: &Step, surface: &mut dyn Surface) {
-        if step.command.as_str() == ids::THEME_CHOOSE {
-            self.theme_left(surface);
+        match step.command.as_str() {
+            ids::THEME_CHOOSE => self.theme_left(surface),
+            ids::TRANSFER_UPLOAD => self.transfers.upload_to = None,
+            _ => {}
         }
     }
 

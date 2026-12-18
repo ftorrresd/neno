@@ -70,6 +70,8 @@ impl Connection {
         match state {
             ConnectionState::Connected => {
                 self.remove_connection_banner(surface);
+                // Transfers the lost link interrupted go on.
+                self.resume_transfers();
                 if !matches!(self.link, Link::Connected(_)) {
                     for warning in connected_warnings(self.remote.connection()) {
                         eprintln!("neno: {}: {warning}", self.host.name);
@@ -291,7 +293,7 @@ impl Connection {
         self.renaming = None;
         self.menu = None;
         self.palette = None;
-        self.dialog = None;
+        self.displace_window_dialog();
         self.view.ui_mut().close_overlay();
         self.view.ui_mut().open_dialog(dialog);
         self.asking = Some(asking);

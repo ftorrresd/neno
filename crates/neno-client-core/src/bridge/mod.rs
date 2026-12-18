@@ -712,7 +712,10 @@ pub(crate) fn client_hello() -> Hello {
     Hello {
         release_id: env!("NENO_CLIENT_RELEASE_ID").to_owned(),
         protocol_revision: PROTOCOL_REVISION,
-        capabilities: Vec::new(),
+        capabilities: neno_proto::capability::ATTACHER
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect(),
         snapshot_format: neno_vt::snapshot_format().to_owned(),
     }
 }

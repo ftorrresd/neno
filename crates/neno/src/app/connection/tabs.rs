@@ -299,7 +299,7 @@ impl Connection {
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
         self.menu = None;
         self.close_palette(surface);
-        self.dialog = None;
+        self.displace_window_dialog();
         self.renaming = Some(id);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -326,8 +326,12 @@ impl Connection {
 
     /// The open dialog was cancelled (Escape): as its cancel button.
     pub(super) fn dialog_cancelled(&mut self, surface: &mut dyn Surface) {
-        // Declining an Update is an answer too.
-        if matches!(self.dialog, Some(WindowDialog::Release(_))) {
+        // Declining an Update is an answer too, and so is not copying a
+        // Transfer over an existing file.
+        if matches!(
+            self.dialog,
+            Some(WindowDialog::Release(_) | WindowDialog::Overwrite(_))
+        ) {
             self.window_dialog_pressed("", surface);
         } else {
             self.close_dialog(surface);
@@ -343,9 +347,14 @@ impl Connection {
         }
         self.renaming = None;
         self.drops.question = None;
-        self.dialog = None;
+        let closed = self.dialog.take();
         self.view.ui_mut().close_overlay();
         surface.request_redraw();
+        // An overwrite question closed without an answer: the file isn't
+        // copied.
+        if let Some(WindowDialog::Overwrite(transfer)) = closed {
+            self.transfer_question_answered(transfer, "", surface);
+        }
     }
 
     /// Renames the Tab's Session to what the rename dialog says. The Tab
@@ -418,7 +427,7 @@ impl Connection {
         picker.set_selected(entries.len() - 1);
         self.renaming = None;
         self.close_palette(surface);
-        self.dialog = None;
+        self.displace_window_dialog();
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()

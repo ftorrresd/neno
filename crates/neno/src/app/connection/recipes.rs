@@ -371,7 +371,7 @@ impl Connection {
         };
         let dialog = approval_dialog(&part.recipe);
         self.approving = Some((part.number, dialog.title().to_owned()));
-        self.dialog = None;
+        self.displace_window_dialog();
         self.drops.question = None;
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();

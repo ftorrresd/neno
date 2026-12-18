@@ -33,6 +33,9 @@ pub(super) enum WindowDialog {
     ConfigPath(PathBuf),
     /// An Update, a Move or lost Sessions (`releases.rs`).
     Release(super::releases::Asking),
+    /// Whether to replace a Transfer's existing destination
+    /// (`transfers.rs`).
+    Overwrite(neno_client_core::transfer::TransferId),
 }
 
 impl Connection {
@@ -190,6 +193,7 @@ impl Connection {
         self.menu = None;
         self.close_palette(surface);
         self.drops.question = None;
+        self.displace_window_dialog();
         self.dialog = Some(purpose);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -208,6 +212,9 @@ impl Connection {
             }
             (Some(WindowDialog::Release(asking)), button) => {
                 self.release_dialog_pressed(asking, button, surface);
+            }
+            (Some(WindowDialog::Overwrite(transfer)), button) => {
+                self.transfer_question_answered(transfer, button, surface);
             }
             _ => {}
         }

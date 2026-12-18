@@ -2,6 +2,7 @@
 //! own, where SSH, installing, bridges and Sessions' channels run, and the
 //! inboxes through which their results come back to the event loop.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use neno_client_core::bridge::{
@@ -264,6 +265,7 @@ pub struct Core {
     wake: Wake,
     link: LinkSettings,
     notifier: Arc<dyn Notifier>,
+    downloads: Option<PathBuf>,
 }
 
 impl Core {
@@ -284,6 +286,7 @@ impl Core {
                 passwords: Passwords::client(),
             },
             notifier: Arc::new(NoNotifier),
+            downloads: None,
         })
     }
 
@@ -309,6 +312,13 @@ impl Core {
         self
     }
 
+    /// Downloads (`neno get`, Download…) go into `dir` instead of the
+    /// computer's Downloads folder.
+    pub fn with_downloads_dir(mut self, dir: PathBuf) -> Core {
+        self.downloads = Some(dir);
+        self
+    }
+
     pub(crate) fn handle(&self) -> CoreHandle {
         CoreHandle {
             runtime: self.runtime.handle().clone(),
@@ -316,6 +326,7 @@ impl Core {
             wake: self.wake.clone(),
             link: self.link.clone(),
             notifier: self.notifier.clone(),
+            downloads: self.downloads.clone(),
         }
     }
 }
@@ -329,6 +340,8 @@ pub(crate) struct CoreHandle {
     pub wake: Wake,
     pub link: LinkSettings,
     pub notifier: Arc<dyn Notifier>,
+    /// Where downloads go, if not the Downloads folder.
+    pub downloads: Option<PathBuf>,
 }
 
 /// What the client core sends a window.
@@ -388,6 +401,9 @@ pub(crate) enum Message {
         tab: u64,
         result: Result<(), String>,
     },
+    /// A Transfer was queued, or the Host's Transfer queue couldn't be
+    /// made.
+    TransferQueued(Result<super::connection::Queued, String>),
 }
 
 /// One window's messages from the client core. Posting wakes the event

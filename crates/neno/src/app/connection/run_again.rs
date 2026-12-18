@@ -78,7 +78,7 @@ impl Connection {
             tab_name,
             hash,
         });
-        self.dialog = None;
+        self.displace_window_dialog();
         self.drops.question = None;
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();

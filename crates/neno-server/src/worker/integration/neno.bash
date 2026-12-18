@@ -45,9 +45,10 @@ __neno_prompt() {
 }
 
 # The `neno` command. It runs the Session's own Release of neno-server, so
-# PATH needs no change. The login files may define their own `neno`.
+# PATH needs no change; NENO_SESSION_DIR tells it where its Session is.
+# The login files may define their own `neno`.
 neno() {
-    "$__neno_server" neno "$@"
+    NENO_SESSION_DIR=$__neno_session_dir "$__neno_server" neno "$@"
 }
 
 # Back to bash's normal mode. Starting in POSIX mode also turned on
