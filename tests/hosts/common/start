@@ -1,6 +1,7 @@
 #!/bin/sh
-# Container entry point: sshd in the foreground, logging to stderr. At
-# DEBUG3 it says why it refused a login (the PAM results, say), which a
-# failed test prints (neno-test-hosts' Host::logs).
+# Container entry point: sshd in the foreground, logging to stderr, which a
+# failed test prints (neno-test-hosts' Host::logs). VERBOSE says why it
+# refused a login; a debug level would also write into the stderr of the
+# commands run over SSH.
 mkdir -p /run/sshd
-exec /usr/sbin/sshd -D -e -o LogLevel=DEBUG3
+exec /usr/sbin/sshd -D -e -o LogLevel=VERBOSE

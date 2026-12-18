@@ -105,6 +105,9 @@ impl Distro {
     }
 }
 
+/// How many times a Host image build is tried.
+const BUILD_TRIES: u64 = 3;
+
 /// Returns the image reference for `distro`, building the image if this
 /// machine doesn't have it yet.
 pub fn ensure_image(distro: Distro) -> io::Result<String> {
@@ -118,20 +121,31 @@ pub fn ensure_image(distro: Distro) -> io::Result<String> {
         return Ok(reference);
     }
     let containerfile = hosts.join(distro.name()).join("Containerfile");
-    let status = Command::new("podman")
-        .arg("build")
-        .arg("--tag")
-        .arg(&reference)
-        .arg("--file")
-        .arg(&containerfile)
-        .arg(&hosts)
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "building {reference} failed: {status}"
-        )));
+    // A build downloads packages and archives: a network hiccup (a TLS
+    // handshake timeout on GitHub's runners, say) fails it. The layers
+    // built so far are cached, so another try starts where it stopped.
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let status = Command::new("podman")
+            .arg("build")
+            .arg("--tag")
+            .arg(&reference)
+            .arg("--file")
+            .arg(&containerfile)
+            .arg(&hosts)
+            .status()?;
+        if status.success() {
+            return Ok(reference);
+        }
+        if tries == BUILD_TRIES {
+            return Err(io::Error::other(format!(
+                "building {reference} failed {tries} times, last: {status}"
+            )));
+        }
+        eprintln!("building {reference} failed ({status}); trying again");
+        std::thread::sleep(std::time::Duration::from_secs(5 * tries));
     }
-    Ok(reference)
 }
 
 fn hosts_dir() -> PathBuf {
@@ -213,7 +227,7 @@ impl Host {
         if options.root_setup.is_some() || !options.sshd_args.is_empty() {
             // The image's own entry point, after the setup, with the options.
             script = format!(
-                "{}\nmkdir -p /run/sshd && exec /usr/sbin/sshd -D -e -o LogLevel=DEBUG3 \"$@\"",
+                "{}\nmkdir -p /run/sshd && exec /usr/sbin/sshd -D -e -o LogLevel=VERBOSE \"$@\"",
                 options.root_setup.as_deref().unwrap_or(":")
             );
             args.extend(["sh", "-c", &script, "sshd"]);
@@ -372,7 +386,7 @@ chmod 600 "$home/.ssh/authorized_keys""#;
     }
 
     /// The container's output so far: sshd's log (`sshd -D -e`, at
-    /// `LogLevel DEBUG3`).
+    /// `LogLevel VERBOSE`).
     pub fn logs(&self) -> io::Result<String> {
         let output = podman(&["logs", &self.id])?;
         Ok(format!(
@@ -508,9 +522,9 @@ fn checked_stdout(output: Output, what: &str) -> io::Result<String> {
     }
 }
 
-/// sshd's log at DEBUG3 without its noise: every line that isn't a debug
-/// line, and the debug lines about PAM, authentication and fatal errors;
-/// at most the last 300.
+/// sshd's log without debug noise (a Host started with more `LogLevel`
+/// says more): every line that isn't a debug line, and the debug lines
+/// about PAM, authentication and fatal errors; at most the last 300.
 fn sshd_log_summary(log: &str) -> String {
     const KEEP: [&str; 6] = ["PAM", "auth", "fatal", "denied", "refused", "error"];
     let lines = log
