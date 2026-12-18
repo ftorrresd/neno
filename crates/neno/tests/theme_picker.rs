@@ -1,4 +1,4 @@
-//! The Theme picker (themes ticket 06), on a headless window (Seam 2: what
+//! The Theme picker, on a headless window (Seam 2: what
 //! the window draws from its keys, the config file on disk, and what the
 //! Session's worker was told), against a Host on this computer.
 

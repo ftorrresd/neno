@@ -959,7 +959,7 @@ fn bold_is_bright_draws_bold_text_in_bright_colours_golden() {
 
 /// A deliberately low-contrast Theme (grey on grey) applied to a window:
 /// the title bar and its Tab come out readable, their text adjusted to
-/// 4.5:1 (themes ticket 02).
+/// 4.5:1.
 #[test]
 fn a_low_contrast_theme_gets_readable_chrome_golden() {
     let mut window = chart_window("");

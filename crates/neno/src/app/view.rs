@@ -218,7 +218,7 @@ impl View {
             width: area.width,
             height: area.height,
             focused: self.focused,
-            // A steady cursor: blinking needs a timer (ticket 22), and an
+            // A steady cursor: blinking needs a timer, and an
             // idle window must not wake.
             cursor_blink_on: true,
         };

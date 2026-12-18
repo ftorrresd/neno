@@ -128,7 +128,7 @@ fn attaching_a_session_whose_worker_died_replaces_its_stale_socket() {
     });
     assert!(common::is_socket(&sandbox.socket_path(&session)));
 
-    // Attaching Recovers the Session (ticket 09): a new worker listens
+    // Attaching Recovers the Session: a new worker listens
     // where the dead one did.
     let output = sandbox
         .server()

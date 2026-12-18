@@ -87,7 +87,7 @@ impl Connection {
     /// that can't be reached at start keeps its Tabs to restore until its
     /// Connection gets through.
     ///
-    /// An Update to decide about is asked first (ticket 30), except in a
+    /// An Update to decide about is asked first, except in a
     /// window opened for a Recipe, whose Tabs start at once.
     pub(super) fn reached(&mut self, surface: &mut dyn Surface) {
         if self.has_recipe_parts() {

@@ -1,4 +1,4 @@
-//! Transfers in the window (ticket 35): files copied on request between
+//! Transfers in the window: files copied on request between
 //! this computer and the Host, in either direction, with their progress
 //! shown and a way to cancel.
 //!

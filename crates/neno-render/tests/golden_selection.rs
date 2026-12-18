@@ -1,4 +1,4 @@
-//! Golden images of selected text (spec, Seam 2; ticket 24): a terminal is
+//! Golden images of selected text (spec, Seam 2): a terminal is
 //! fed bytes, text is selected with the pointer gestures a window uses, and
 //! the frame must match the PNG under `tests/golden/`. Selected cells swap
 //! their text and background colours, also in colour and inverse text.

@@ -1,4 +1,4 @@
-//! Opening Recipes from the app (recipes ticket 05: Tabs only, no
+//! Opening Recipes from the app (Tabs only, no
 //! commands run), on a desktop without a display (Seam 2: what the
 //! windows show and do, from their keys, the palette and `neno --recipe`
 //! requests), against Hosts on this computer: `neno-server bridge` started
@@ -801,7 +801,7 @@ fn the_open_recipe_step_golden() {
     );
 }
 
-// Approval of a Recipe's commands (recipes ticket 06) -----------------------
+// Approval of a Recipe's commands -----------------------
 
 /// A Recipe whose Tabs run commands on two Hosts. `{suffix}` goes into the
 /// Tab names (new names: new Sessions), `{n}` into what the first command

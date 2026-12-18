@@ -1,11 +1,11 @@
-//! Clipboard smoke test (spec, Seam 3; ticket 24): a window puts text on
+//! Clipboard smoke test (spec, Seam 3): a window puts text on
 //! the clipboard and the primary selection and reads it back through the
 //! display server.
 //!
 //! On X11 both must come back as written. On Wayland a write needs an
 //! input event first (the display server wants its serial), which a test
 //! can't make, so there it checks that reading answers and that the write
-//! waits instead of failing. A paste (`read_paste`, ticket 34) answers
+//! waits instead of failing. A paste (`read_paste`) answers
 //! too: with the text on X11; on Wayland with whatever the clipboard holds
 //! (only its kind is printed).
 //!

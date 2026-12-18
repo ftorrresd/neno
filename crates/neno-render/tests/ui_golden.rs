@@ -109,7 +109,7 @@ fn title_bar_maximized_and_unfocused() {
     check("ui_title_bar_unfocused_tokyo_night", &frame);
 }
 
-/// The title bar in the states a Host's window goes through (ticket 25),
+/// The title bar in the states a Host's window goes through,
 /// stacked: no Tabs yet (connecting, or the first Session failed); one
 /// Tab with the new-tab button hovered; two Tabs with the inactive one
 /// hovered and the new-tab menu button pressed; maximised with the close
@@ -509,7 +509,7 @@ fn window_frame(theme: &Theme, ui: &mut WindowUi, (width, height): (u32, u32)) -
 
 /// A Host's window with three Tabs and the new-tab menu open under its
 /// button: the Host's detached and Interrupted Sessions above "New
-/// session" (ticket 25).
+/// session".
 #[test]
 fn a_whole_window_with_the_new_tab_menu_open() {
     for name in [DARK, LIGHT] {
@@ -541,7 +541,7 @@ fn a_whole_window_with_the_new_tab_menu_open() {
 }
 
 /// A Host's window renaming a Tab's Session: the dialog the app opens on a
-/// double-click (ticket 25).
+/// double-click.
 #[test]
 fn a_whole_window_renaming_a_session() {
     let theme = theme(LIGHT);
@@ -609,7 +609,7 @@ fn murky() -> Theme {
     .theme
 }
 
-/// The whole window's chrome in one picture per Theme (themes ticket 02):
+/// The whole window's chrome in one picture per Theme:
 /// the title bar and tab strip with the active Tab joining the terminal, an
 /// Alerted Tab in the Theme's yellow, a hovered and a read-only Tab, the
 /// read-only Control bar in the Theme's blue, and the command palette with

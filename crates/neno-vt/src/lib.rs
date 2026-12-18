@@ -24,7 +24,7 @@ mod mouse;
 mod render_state;
 mod terminal_setup;
 
-// Selection and paste for the Client (ticket 24).
+// Selection and paste for the Client.
 mod ffi_selection;
 mod selection;
 

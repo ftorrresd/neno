@@ -1,4 +1,4 @@
-//! Drops by drag and drop (ticket 33): files dragged onto a Tab are copied
+//! Drops by drag and drop: files dragged onto a Tab are copied
 //! into its Session's private Drops folder on the Host, and their paths are
 //! typed into the Session, so a coding agent running there can read them.
 //!
@@ -115,7 +115,7 @@ pub(super) struct DropState {
 /// core: the launcher of the Release new Sessions use, on the window's
 /// Connection), together with whether its `neno-server` Drops folders.
 /// After the Connection reconnects, the queue moves to the new link and
-/// resumes what was Interrupted. Transfers (ticket 35) share it: it wakes
+/// resumes what was Interrupted. Transfers share it: it wakes
 /// the window whenever a Transfer's status changes.
 #[derive(Clone, Default)]
 pub(crate) struct DropQueue(Arc<OnceCell<Queue>>);

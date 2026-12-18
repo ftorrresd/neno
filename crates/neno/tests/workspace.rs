@@ -1,4 +1,4 @@
-//! The Workspace (ticket 28): the Host windows and the Sessions their Tabs
+//! The Workspace: the Host windows and the Sessions their Tabs
 //! show come back when neno starts, and Interrupted Sessions are Recovered
 //! only when a Tab attaches them. Seam 2: the app on a desktop without a
 //! display, against a Host on this computer (`neno-server bridge` started

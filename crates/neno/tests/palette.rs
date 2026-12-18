@@ -1,4 +1,4 @@
-//! The command palette (command-palette ticket 02), on a headless window
+//! The command palette, on a headless window
 //! (Seam 2: what the window shows and does, from its keys and text
 //! events), against a Host on this computer.
 
@@ -718,7 +718,7 @@ fn the_palette_while_the_host_is_not_connected_golden() {
     check_golden(&window, "palette_host_not_connected");
 }
 
-// Value steps (command-palette ticket 04) --------------------------------
+// Value steps --------------------------------
 
 fn enter() -> KeyEvent {
     press(Key::Enter, "\r", None)

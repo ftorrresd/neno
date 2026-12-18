@@ -1,4 +1,4 @@
-//! `cargo xtask ci display`: the platform smoke tests (ticket 42) on real
+//! `cargo xtask ci display`: the platform smoke tests on real
 //! display servers, in the AlmaLinux 9 display image
 //! (`tools/images/display-almalinux-9`): Xvfb for X11, Weston for Wayland.
 //!

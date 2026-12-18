@@ -1,5 +1,5 @@
 //! Selecting text with the pointer, copying it out, and encoding pasted
-//! text: what a Client does with its replica terminal (ticket 24).
+//! text: what a Client does with its replica terminal.
 
 use std::time::Duration;
 

@@ -3,7 +3,7 @@
 //! corner, with the modifiers held.
 //!
 //! Selection and the widget kit use them as they are; mouse reports to
-//! programs (ticket 23) also take the wheel's own [`ScrollDelta`].
+//! programs also take the wheel's own [`ScrollDelta`].
 
 use std::time::Instant;
 

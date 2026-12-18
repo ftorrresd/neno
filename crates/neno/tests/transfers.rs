@@ -1,4 +1,4 @@
-//! Transfers in the window (ticket 35), on a headless window (Seam 2: what
+//! Transfers in the window, on a headless window (Seam 2: what
 //! the window shows and does, from its events) against a Host on this
 //! computer: Shift+drop into the shell's directory, `neno get` into the
 //! Downloads folder, Upload… and Download… in the palette, the progress

@@ -1,4 +1,4 @@
-//! X11 image paste smoke test (spec, Seam 3; ticket 34): a paste
+//! X11 image paste smoke test (spec, Seam 3): a paste
 //! ([`neno_platform::Window::read_paste`]) takes the clipboard's text when
 //! it has some, else its PNG image ([`Event::ClipboardImage`]); an image
 //! in another format, or data that isn't a PNG file, is refused. A private
