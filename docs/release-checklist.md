@@ -7,7 +7,8 @@ records the results in `docs/releases/<release-id>.md`.
 ## What is already automated
 
 `cargo xtask ci display` (CI job `display`) runs neno-platform's display
-tests in the AlmaLinux 9 display image (`tools/images/display-almalinux-9`):
+tests, and neno's own against a container Host, in the AlmaLinux 9 display
+image (`tools/images/display-almalinux-9`):
 
 | Test | Display server | Covers |
 |---|---|---|
@@ -17,6 +18,7 @@ tests in the AlmaLinux 9 display image (`tools/images/display-almalinux-9`):
 | `wayland_smoke` | Weston (X11 backend) in its own Xvfb, XTEST, wl-clipboard, a winit drag source | a German layout, a dead key and a compose sequence, text pasted from and copied to another Wayland client, a PNG pasted, files dropped by another Wayland client |
 | `clipboard` | Xvfb | clipboard and primary selection round trips |
 | `display` | Xvfb and headless Weston | a window opens, presents a frame, stays idle |
+| neno's `display` (`--test neno-display`) | Xvfb and headless Weston, a container Host | the app's window on a live Session: typing, a resize, no redraws while idle; `neno --connect` with an ssh-agent, a config reload, killing it leaves the Session |
 
 `cargo xtask smoke DIR` (part of `ci release`) runs the packaged Client under
 Xvfb and headless Weston and records every library it loads.
