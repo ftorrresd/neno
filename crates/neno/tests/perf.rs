@@ -447,14 +447,19 @@ fn cold_start(results: &Results, xvfb: &Xvfb) {
     )
     .unwrap();
     let conn = xvfb.connect();
+    let log = home.path().join("neno.log");
     let once = || -> f64 {
         let start = Instant::now();
         let mut child = neno(xvfb, home.path(), &["--connect", "offline"])
+            .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .expect("start neno");
         while !drawn(&conn) {
             if let Some(status) = child.try_wait().unwrap() {
-                panic!("neno exited before its first frame: {status}");
+                panic!(
+                    "neno exited before its first frame: {status}\n{}",
+                    std::fs::read_to_string(&log).unwrap_or_default()
+                );
             }
             assert!(start.elapsed() < TIMEOUT, "neno never drew a frame");
             std::thread::sleep(Duration::from_millis(1));

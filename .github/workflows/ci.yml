@@ -122,7 +122,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/toolchains
-      - run: sudo apt-get install -y --no-install-recommends xvfb
+      # Xvfb, and the X11 libraries neno dlopens that the runner lacks
+      # (`neno --doctor` lists them; without libxkbcommon-x11 neno panics).
+      - run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends xvfb
+          libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcb1 libxi6 libxfixes3
       - run: cargo xtask ci perf
       - uses: actions/upload-artifact@v4
         if: always()
