@@ -11,7 +11,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use neno_client_core::config::{Host, Reload};
+use neno_client_core::config::{Config, Host, Reload};
+use neno_client_core::recipes::RecipePlan;
 use neno_client_core::ssh::SshConfig;
 use neno_platform::{App, Event, Platform, WindowId, WindowOptions};
 use neno_render::Fonts;
@@ -82,6 +83,8 @@ pub struct Client {
     recent: Option<RecentList>,
     fonts: fn() -> Fonts,
     at_start: Vec<Host>,
+    /// The Recipe the command line asked for (`neno --recipe`).
+    recipe_at_start: Option<String>,
     core: Option<Core>,
     windows: HashMap<WindowId, AppWindow>,
     /// Each Host's window, by the Host's name.
@@ -109,6 +112,7 @@ impl Client {
             recent: None,
             fonts: Fonts::with_system_fonts,
             at_start: hosts,
+            recipe_at_start: None,
             core: None,
             windows: HashMap::new(),
             hosts: HashMap::new(),
@@ -118,6 +122,13 @@ impl Client {
             requests: Arc::new(Mutex::new(Vec::new())),
             notifier: Arc::new(DesktopNotifications::new()),
         }
+    }
+
+    /// Opens the Recipe `name` when it starts (`neno --recipe NAME`),
+    /// instead of the host picker. No Recipe opens unless asked for.
+    pub fn with_recipe(mut self, name: impl Into<String>) -> Client {
+        self.recipe_at_start = Some(name.into());
+        self
     }
 
     /// Sends Alerts' desktop notifications to `notifier` instead of the
@@ -207,7 +218,13 @@ impl Client {
             }
         }
         let hosts = std::mem::take(&mut self.at_start);
-        if hosts.is_empty() {
+        let recipe = self.recipe_at_start.take();
+        if let Some(name) = &recipe
+            && let Err(error) = self.open_recipe(desktop, name, None)
+        {
+            eprintln!("neno: {error}");
+        }
+        if hosts.is_empty() && self.windows.is_empty() {
             self.choose_host(desktop, None);
         }
         for host in hosts {
@@ -220,6 +237,15 @@ impl Client {
     /// asked for: a Host's window, or the host picker. Returns the window.
     pub fn request(&mut self, desktop: &mut dyn Desktop, opening: Opening) -> Option<WindowId> {
         let token = opening.activation_token;
+        if let Some(name) = opening.recipe {
+            return match self.open_recipe(desktop, &name, token) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    eprintln!("neno: {error}");
+                    None
+                }
+            };
+        }
         match opening.host {
             Some(name) => {
                 let host = self.host_named(&name);
@@ -262,6 +288,43 @@ impl Client {
         Some(id)
     }
 
+    /// Opens the Recipe called `name` (ADR 0017): opens or focuses the
+    /// window of each Host it uses, and hands each window its part, which
+    /// opens its Tabs once that Host is connected. The window of the Tab
+    /// to focus comes forward last (with `activation_token`); it is
+    /// returned. An unknown name is an error that lists the Recipes.
+    pub fn open_recipe(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        name: &str,
+        activation_token: Option<String>,
+    ) -> Result<WindowId, String> {
+        let config = self.config.as_ref().map(|config| &**config.config());
+        let Some(recipe) = config.and_then(|config| config.recipe(name)) else {
+            return Err(no_such_recipe(name, config));
+        };
+        let plan = RecipePlan::new(recipe);
+        // The focused Tab's Host last, so that its window ends up in front.
+        let mut parts: Vec<_> = plan.hosts.iter().collect();
+        parts.sort_by_key(|part| part.host == plan.focus.host);
+        let mut focused = None;
+        for part in parts {
+            let focus = (part.host == plan.focus.host).then_some(plan.focus.tab.as_str());
+            let token = focus.and(activation_token.clone());
+            let host = self.host_named(&part.host);
+            let Some(id) = self.open_host(desktop, host, token) else {
+                continue;
+            };
+            if let Some(AppWindow::Host(connection)) = self.windows.get_mut(&id) {
+                connection.open_recipe(&plan.recipe, part, focus);
+            }
+            if focus.is_some() {
+                focused = Some(id);
+            }
+        }
+        focused.ok_or_else(|| format!("no window could open for Recipe {name}"))
+    }
+
     /// Shows the host picker: brings its window forward, or opens one.
     pub fn choose_host(
         &mut self,
@@ -301,6 +364,14 @@ impl Client {
     /// A Host window's Connection.
     pub fn connection(&self, window: WindowId) -> Option<&Connection> {
         match self.windows.get(&window) {
+            Some(AppWindow::Host(connection)) => Some(connection),
+            _ => None,
+        }
+    }
+
+    /// A Host window's Connection, to drive it (tests).
+    pub fn connection_mut(&mut self, window: WindowId) -> Option<&mut Connection> {
+        match self.windows.get_mut(&window) {
             Some(AppWindow::Host(connection)) => Some(connection),
             _ => None,
         }
@@ -447,6 +518,11 @@ impl Client {
                 WindowRequest::ChooseHost => {
                     self.choose_host(desktop, None);
                 }
+                WindowRequest::OpenRecipe(name) => {
+                    if let Err(error) = self.open_recipe(desktop, &name, None) {
+                        eprintln!("neno: {error}");
+                    }
+                }
             }
         }
     }
@@ -567,6 +643,22 @@ impl Client {
             self.instance = None;
             desktop.exit();
         }
+    }
+}
+
+/// Why `neno --recipe NAME` can't open `name`: the Recipes `config` has
+/// (none without a config file).
+pub fn no_such_recipe(name: &str, config: Option<&Config>) -> String {
+    let names: Vec<&str> = config
+        .map(|config| config.recipes.iter().map(|r| r.name.as_str()).collect())
+        .unwrap_or_default();
+    if names.is_empty() {
+        format!("there is no Recipe called {name}: the config file has no Recipes")
+    } else {
+        format!(
+            "there is no Recipe called {name}. The Recipes are: {}",
+            names.join(", ")
+        )
     }
 }
 

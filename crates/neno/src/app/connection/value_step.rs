@@ -25,13 +25,6 @@ pub(super) struct StepItem {
     pub detail: Option<String>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "list steps come with the Theme and Recipe pickers"
-    )
-)]
 impl StepItem {
     pub fn new(title: impl Into<String>, value: impl Into<String>) -> StepItem {
         StepItem {
@@ -46,13 +39,6 @@ impl StepItem {
 pub(super) enum StepForm {
     /// A text field starting with `initial`.
     Text { initial: String },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "list steps come with the Theme and Recipe pickers"
-        )
-    )]
     /// A list of `items`, `current` highlighted. With `preview`, every
     /// move of the highlight reports the item ([`StepOutcome::Moved`]).
     List {
