@@ -39,6 +39,7 @@ fn every_action_of_the_specs_is_a_command_with_a_stable_id_and_title() {
         ("tab.next", "Next tab"),
         ("tab.previous", "Previous tab"),
         ("host.choose", "Open host picker"),
+        ("app.quit", "Quit neno"),
         ("clipboard.copy", "Copy"),
         ("clipboard.paste", "Paste"),
         ("session.rename", "Rename session"),
@@ -111,6 +112,7 @@ fn default_keys_are_the_mvp_shortcuts_plus_ctrl_shift_p_for_the_palette() {
         ("tab.next", "Ctrl+PageDown"),
         ("tab.previous", "Ctrl+PageUp"),
         ("host.choose", "Ctrl+Shift+N"),
+        ("app.quit", "Ctrl+Shift+Q"),
         ("clipboard.copy", "Ctrl+Shift+C"),
         ("clipboard.paste", "Ctrl+Shift+V"),
     ];
