@@ -302,7 +302,13 @@
 //!   [`Terminate`] with a `session_id`; about its Releases:
 //!   [`RemoveUnusedReleases`] and [`MoveSession`]; and what may keep neno
 //!   from working there: [`Diagnose`]. Requests are answered in any order,
-//!   each by its `request_id`.
+//!   each by its `request_id`. A bridge serves at most 16 at once and
+//!   refuses more with [`ErrorCode::Busy`]. Each has a deadline on both
+//!   sides: the Client gives up on a reply after its request timeout, and
+//!   the bridge bounds what it waits for (a worker's reply, a new worker
+//!   becoming ready, a child process). No request can be cancelled: one
+//!   the Client gave up on still runs to its end on the Host (a Session
+//!   it created stays), and its late reply is dropped.
 //! - **A terminal channel** starts with [`Attach`]. The bridge finds the
 //!   Session's worker, Recovering the Session first if it is Interrupted,
 //!   and from then on the channel carries that worker's connection as it is:

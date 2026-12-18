@@ -692,11 +692,18 @@ impl Bridge {
                 .clone()
                 .unwrap_or_else(|| "the bridge is gone".to_owned()),
         };
-        self.requests
-            .send(Request { body, reply })
-            .await
-            .map_err(|_| closed())?;
-        match tokio::time::timeout(self.options.request_timeout, answer).await {
+        // The deadline covers the wait for room in the queue, too.
+        let deadline = tokio::time::Instant::now() + self.options.request_timeout;
+        match tokio::time::timeout_at(deadline, self.requests.send(Request { body, reply })).await {
+            Err(_) => {
+                return Err(BridgeError::Timeout {
+                    what,
+                    after: self.options.request_timeout,
+                });
+            }
+            Ok(sent) => sent.map_err(|_| closed())?,
+        }
+        match tokio::time::timeout_at(deadline, answer).await {
             Err(_) => Err(BridgeError::Timeout {
                 what,
                 after: self.options.request_timeout,
