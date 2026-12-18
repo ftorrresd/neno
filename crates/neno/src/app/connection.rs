@@ -19,6 +19,7 @@
 mod palette;
 mod tabs;
 mod title_bar;
+mod value_step;
 
 mod alerts;
 mod clipboard;
@@ -521,10 +522,15 @@ impl Connection {
         if command.availability(&self.command_context()) != Availability::Enabled {
             return Next::Open;
         }
-        // Each command's ticket runs it here: the palette's value steps
-        // (command-palette 04), Control (29), Update and Move (30),
-        // Terminate and the config file's location (31), Transfers (35),
-        // Themes (themes 06) and Recipes (recipes 05 and 07).
+        // A command that needs a value asks for it in the palette's box
+        // (`palette.rs` says how a command's ticket serves its step).
+        if command.value_step().is_some() && palette::serves_step(id) {
+            self.open_step(id.clone(), None, surface);
+            return Next::Open;
+        }
+        // Each command's ticket runs it here: Control (29), Update and Move
+        // (30), Terminate and the config file's location (31), Transfers
+        // (35), Themes (themes 06) and Recipes (recipes 05 and 07).
         match id.as_str() {
             ids::PALETTE_OPEN => self.toggle_palette(surface),
             ids::CLIPBOARD_COPY => self.copy(surface),
@@ -538,11 +544,6 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
-            ids::SESSION_RENAME => {
-                if let Some(active) = self.active {
-                    self.start_rename(active, surface);
-                }
-            }
             _ => {}
         }
         Next::Open
@@ -556,7 +557,10 @@ impl Connection {
             host_connected: matches!(self.link, Link::Connected(_)),
             // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
             // in the rest.
-            tab: self.active_tab().map(|_| TabContext::default()),
+            tab: self.active_tab().map(|tab| TabContext {
+                session_name: tab.name().map(str::to_owned),
+                ..TabContext::default()
+            }),
         }
     }
 

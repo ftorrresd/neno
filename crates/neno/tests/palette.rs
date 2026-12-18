@@ -710,3 +710,143 @@ fn the_palette_while_the_host_is_not_connected_golden() {
     open_palette(&mut window);
     check_golden(&window, "palette_host_not_connected");
 }
+
+// Value steps (command-palette ticket 04) --------------------------------
+
+fn enter() -> KeyEvent {
+    press(Key::Enter, "\r", None)
+}
+
+/// The box's prompt line and its field's text while it asks for a value,
+/// or `None` while it shows results or is closed.
+fn step(window: &Window) -> Option<(String, String)> {
+    let picker = window.connection().ui().picker()?;
+    Some((picker.prompt()?.to_owned(), picker.query().to_owned()))
+}
+
+/// The query of the box's search field.
+fn query(window: &Window) -> String {
+    let picker = window.connection().ui().picker().expect("the palette");
+    picker.query().to_owned()
+}
+
+/// The names of the Host's Sessions, as any Client lists them.
+fn names_on_host(window: &Window) -> Vec<String> {
+    window
+        .host
+        .sessions()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+#[test]
+fn rename_session_asks_in_the_same_box_from_the_current_name_and_renames_it_on_the_host() {
+    let mut window = Window::open(800, 500);
+    window.wait_for_prompt();
+
+    open_palette(&mut window);
+    window.type_text("rename sess");
+    window.key(enter());
+    // The step replaces the results in the same box: no dialog.
+    assert_eq!(step(&window), Some(("Session name".into(), String::new())));
+    assert!(titles(&window).is_empty());
+    assert!(window.connection().ui().dialog().is_none());
+
+    window.type_text("build");
+    window.key(enter());
+    assert_eq!(palette(&window), None, "Enter confirms and closes the box");
+    window.wait_until("the new name", |w| tab_labels(w) == ["build"]);
+    // The name is kept on the Host, so other Clients list it.
+    assert_eq!(names_on_host(&window), ["build"]);
+
+    // Again: the current name is filled in, to edit.
+    open_palette(&mut window);
+    window.type_text("rename sess");
+    window.key(enter());
+    assert_eq!(step(&window), Some(("Session name".into(), "build".into())));
+    window.type_text("-2");
+    window.key(enter());
+    window.wait_until("the edited name", |w| tab_labels(w) == ["build-2"]);
+    assert_eq!(names_on_host(&window), ["build-2"]);
+
+    // Nothing typed into the box reached the shell.
+    window.run("echo typed-$((2+3))", "typed-5");
+    assert!(!window.shown().contains("build"), "{}", window.shown());
+}
+
+#[test]
+fn a_name_the_host_cannot_keep_leaves_the_step_open_saying_why() {
+    let mut window = Window::open(800, 500);
+    window.wait_for_prompt();
+
+    open_palette(&mut window);
+    window.type_text("rename sess");
+    window.key(enter());
+    window.type_text(&"n".repeat(300));
+    window.key(enter());
+    let (prompt, text) = step(&window).expect("the step stays open");
+    assert_eq!(prompt, "Session name — A name is at most 256 bytes long.");
+    assert_eq!(text.len(), 300, "the field keeps what was typed");
+    window.key(escape());
+    window.key(escape());
+    assert_eq!(palette(&window), None);
+    assert_eq!(names_on_host(&window), [""]);
+}
+
+#[test]
+fn esc_in_a_value_step_goes_back_to_the_results() {
+    let mut window = Window::open(800, 500);
+    window.wait_for_prompt();
+
+    open_palette(&mut window);
+    window.type_text("renam");
+    window.key(enter());
+    assert!(step(&window).is_some(), "the rename step");
+    window.type_text("never");
+
+    window.key(escape());
+    assert_eq!(step(&window), None, "back at the results");
+    assert_eq!(query(&window), "renam", "with the query as it was");
+    assert_eq!(highlighted(&window), "Rename session");
+    // And from the results, Esc closes the box.
+    window.key(escape());
+    assert_eq!(palette(&window), None);
+
+    window.pump(Duration::from_millis(200));
+    assert_eq!(names_on_host(&window), [""]);
+    window.run("echo typed-$((2+3))", "typed-5");
+    assert!(!window.shown().contains("never"), "{}", window.shown());
+}
+
+#[test]
+fn the_rename_key_opens_the_box_at_its_step() {
+    let mut window = Window::open(800, 500);
+    let dir = tempfile::tempdir().unwrap();
+    window.configure(&config(&dir, "[keys]\n\"session.rename\" = \"F2\"\n"));
+    window.wait_for_prompt();
+    let f2 = || press(Key::F2, "", None);
+
+    window.key(f2());
+    assert_eq!(step(&window), Some(("Session name".into(), String::new())));
+    // No results to go back to: Esc closes the box.
+    window.key(escape());
+    assert_eq!(palette(&window), None);
+
+    window.key(f2());
+    window.type_text("deploy");
+    window.key(enter());
+    window.wait_until("the new name", |w| tab_labels(w) == ["deploy"]);
+    assert_eq!(names_on_host(&window), ["deploy"]);
+}
+
+#[test]
+fn the_rename_step_golden() {
+    let mut window = Window::open(720, 420);
+    window.wait_for_prompt();
+    open_palette(&mut window);
+    window.type_text("rename");
+    window.key(enter());
+    window.type_text("build");
+    check_golden(&window, "palette_rename_step");
+}

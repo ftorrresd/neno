@@ -259,8 +259,9 @@ impl Connection {
 
     // Renaming --------------------------------------------------------------
 
-    /// Asks for a new name for a Tab's Session (a double-click on the Tab,
-    /// or the rename command).
+    /// Asks for a new name for a Tab's Session in a dialog (a
+    /// double-click on the Tab; the rename command asks in the palette's
+    /// box instead).
     pub(super) fn start_rename(&mut self, id: u64, surface: &mut dyn Surface) {
         let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
             return;
@@ -280,7 +281,7 @@ impl Connection {
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
         self.menu = None;
-        self.palette = None;
+        self.close_palette(surface);
         self.renaming = Some(id);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -309,31 +310,37 @@ impl Connection {
             .dialog()
             .and_then(|dialog| dialog.field_text(0))
             .unwrap_or_default()
-            .trim()
             .to_owned();
-        let error = if name.len() > MAX_SESSION_NAME_LEN {
-            Some(format!(
-                "A name is at most {MAX_SESSION_NAME_LEN} bytes long."
-            ))
-        } else {
-            match self
-                .tabs
-                .iter_mut()
-                .find(|t| t.id == id)
-                .and_then(Tab::attached)
-            {
-                Some(session) => session.rename(&name).err().map(|e| e.to_string()),
-                None => Some("The Session isn't attached now.".to_owned()),
-            }
-        };
-        match error {
-            Some(error) => {
+        match self.rename_session(id, &name) {
+            Err(error) => {
                 if let Some(dialog) = self.view.ui_mut().dialog_mut() {
                     dialog.set_error(Some(error));
                 }
                 surface.request_redraw();
             }
-            None => self.close_dialog(surface),
+            Ok(()) => self.close_dialog(surface),
+        }
+    }
+
+    /// Renames the Tab's Session on the Host, so every Client shows the
+    /// name; an empty name shows the terminal's title instead. The Tab
+    /// shows the new name when the Host confirms it. The error says why
+    /// it can't, for the user.
+    pub(super) fn rename_session(&mut self, id: u64, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.len() > MAX_SESSION_NAME_LEN {
+            return Err(format!(
+                "A name is at most {MAX_SESSION_NAME_LEN} bytes long."
+            ));
+        }
+        match self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .and_then(Tab::attached)
+        {
+            Some(session) => session.rename(name).map_err(|e| e.to_string()),
+            None => Err("The Session isn't attached now.".to_owned()),
         }
     }
 
@@ -363,7 +370,7 @@ impl Connection {
         picker.set_items(self.menu_items(&entries, Some("Looking for detached sessions…")));
         picker.set_selected(entries.len() - 1);
         self.renaming = None;
-        self.palette = None;
+        self.close_palette(surface);
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()
