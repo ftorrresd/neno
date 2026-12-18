@@ -211,6 +211,16 @@ fn run_recipe_commands_again_needs_a_recipe_tab_with_control() {
     };
     assert_eq!(again.availability(&ctx), Availability::Enabled);
 
+    let disconnected = Context {
+        host_connected: false,
+        tab: Some(recipe_tab.clone()),
+    };
+    assert_eq!(
+        again.availability(&disconnected),
+        Availability::Disabled(DisabledReason::HostNotConnected),
+        "shown, but disabled while the Host is disconnected"
+    );
+
     recipe_tab.read_only = true;
     let ctx = Context {
         host_connected: true,
