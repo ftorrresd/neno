@@ -20,4 +20,4 @@
 - Unverified: primary selection on Wayland (Weston 8 has no primary-selection protocol) and `title_bar` (maximising needs a window manager): checklist items C1 and S3.
 - "Each release records the checklist's results": `docs/release-checklist.md` has the items (incl. those M23–M36, M27, M30, R08, T05 and T06 left for real desktops); `cargo xtask checklist new <id>` writes `docs/releases/<id>.md`, and `cargo xtask checklist check` / `cargo test -p xtask` fail while a recorded Release has an item without a result. No Release has been through it yet, so the box stays unticked until the first one is recorded.
 - Resolved: merged into integration/all-specs in fee43d7 (branch ticket/M42); acceptance criteria traced in .scratch/validation/trace-mvp-29-42.md.
-- Manual by design: the box stays unticked until the first Release records `docs/release-checklist.md` in `docs/releases/`. fix/validation (3b4792d) added item E5.
+- Manual by design: the box stays unticked until the first Release records `docs/release-checklist.md` in `docs/releases/`. Validation fixes (50728dc, 3b4792d) added item E5.

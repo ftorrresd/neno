@@ -27,4 +27,4 @@
 - Resolved: merged into integration/all-specs in c82bed9 (branch ticket/M21); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
 - Validation (564e0fc): `neno-platform --test dependencies::winit_is_neno_platforms_alone_pinned_and_without_adwaita` (fe9c3b3) and `renderer::tests::text_drawn_again_comes_from_the_glyph_cache` (b1c196a).
 - Walkthrough (89ff9bc, ade247e): the whole frame is presented after an X11 Expose, a resize, a scale or focus change; display test `x11_expose`.
-- fix/validation (2376dfe): `cargo xtask ci display` also runs `neno --test display`, which no CI job ran before.
+- Validation fixes (50728dc, 2376dfe): `cargo xtask ci display` also runs `neno --test display`, which no CI job ran before.

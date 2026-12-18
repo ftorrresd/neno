@@ -29,4 +29,4 @@
 - P01, merged with M22: `Connection::configure` also applies the config file's `[font]` (`Connection::set_font`), so a saved font change now reaches open windows (M22's deviation); `Client` takes the new `Look` for windows opened later. Test: `a_saved_font_applies_to_an_open_window` (Seam 2).
 - Resolved: merged into integration/all-specs in 2f56ede (branch ticket/P01); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
 - Validation (564e0fc, fddeaa5): `config_cli::config_check_suggests_the_new_id_for_an_old_one` goes through `neno config check`; vacuous until a built-in command has an alias.
-- fix/validation (12f219c): a `[keys]` ID with more dots than a split mask has bits crashed debug builds (fuzz `config`); paths split only at the first 8 dots, with `fuzz/regressions/config/keys-id-with-more-dots-than-a-mask-has-bits`.
+- Validation fixes (50728dc, 12f219c): a `[keys]` ID with more dots than a split mask has bits crashed debug builds (fuzz `config`); paths split only at the first 8 dots, with `fuzz/regressions/config/keys-id-with-more-dots-than-a-mask-has-bits`.

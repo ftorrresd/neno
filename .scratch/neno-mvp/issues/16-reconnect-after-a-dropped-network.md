@@ -25,4 +25,4 @@
 - Transfers are not resumed by the Connection; M35 should call `Transfers::reconnect` when it is Connected again.
 - Resolved: merged into integration/all-specs in bc5fc07 (branch ticket/M16); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
 - Fix pass 81f67d5 (merged in 11c5e9e): attaching again or reconnecting gives up with the reason (Failed) after repeated failures instead of retrying for ever; `reconnect::a_session_that_keeps_failing_to_attach_again_gives_up_with_the_reason`, `a_session_whose_bridge_cannot_start_gives_up_with_the_reason`.
-- fix/validation (0a9660c): a bridge that fails before its Hello is reported with its own error output, not "Broken pipe" (the `reconnect` flake).
+- Validation fixes (50728dc, 0a9660c): a bridge that fails before its Hello is reported with its own error output, not "Broken pipe" (the `reconnect` flake).
