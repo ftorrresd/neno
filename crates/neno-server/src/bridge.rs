@@ -64,6 +64,10 @@ use crate::release::ReleaseIdentity;
 use crate::sessions::{self, Interruption, RequestError, SessionSummary, State};
 use crate::{drops, recipe, recover, releases, storage, worker};
 
+/// The most control requests a channel serves at once, each on a thread of
+/// its own; more are refused with [`ErrorCode::Busy`].
+const MAX_REQUESTS_IN_FLIGHT: usize = 16;
+
 /// How long a worker may take to answer the bridge's `Hello`.
 const WORKER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -205,6 +209,20 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
             ) => {
                 control = true;
                 running.retain(|handle| !handle.is_finished());
+                if running.len() >= MAX_REQUESTS_IN_FLIGHT {
+                    shared.output.send(
+                        &ProtocolError::new(
+                            ErrorCode::Busy,
+                            request_id,
+                            format!(
+                                "the bridge is already serving {MAX_REQUESTS_IN_FLIGHT} requests: \
+                                 try again once one has finished"
+                            ),
+                        )
+                        .to_envelope(),
+                    );
+                    continue;
+                }
                 let shared = shared.clone();
                 running.push(thread::spawn(move || {
                     let reply = match handle(&shared, request_id, body) {
