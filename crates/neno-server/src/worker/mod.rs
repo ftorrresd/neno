@@ -6,7 +6,8 @@
 //!
 //! Start-up, in order:
 //!
-//! 1. Detach, before any runtime or thread exists: `setsid()` (the worker is
+//! 1. Detach, before any runtime or thread exists (checked: the worker
+//!    refuses to start otherwise): `setsid()` (the worker is
 //!    not a process group leader, because [`crate::create`] spawns it as an
 //!    ordinary child), then close every inherited descriptor above 2. Its
 //!    creator already pointed stdin at `/dev/null` and stderr at the
@@ -192,10 +193,25 @@ fn read_commands() -> io::Result<Vec<String>> {
     Ok(commands)
 }
 
-/// Leaves the creator's session and closes what it leaked to us.
+/// Leaves the creator's session and closes what it leaked to us. Refuses
+/// once a thread has started: a thread may hold a lock or a descriptor the
+/// detached worker would never see released.
 fn detach() -> io::Result<()> {
+    only_thread()?;
     rustix::process::setsid()?;
     close_inherited_fds()
+}
+
+/// Fails unless the calling thread is the process's only one.
+fn only_thread() -> io::Result<()> {
+    let threads = fs::read_dir("/proc/self/task")?.count();
+    if threads == 1 {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "the worker must detach before any thread starts, and {threads} run"
+        )))
+    }
 }
 
 /// Closes every descriptor above 2, such as an SSH channel's pipes a shell
@@ -971,5 +987,24 @@ impl SessionState {
         // A program that asked for in-band size reports (mode 2048) gets one.
         self.pass_on_effects();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detaching_is_refused_once_a_thread_runs() {
+        // The test harness runs this test on a thread of its own.
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || wait.recv());
+        let error = only_thread().unwrap_err();
+        assert!(
+            error.to_string().contains("before any thread starts"),
+            "{error}"
+        );
+        drop(stop);
+        let _ = other.join();
     }
 }
