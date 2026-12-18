@@ -20,7 +20,7 @@ use neno::app::{
     AppConfig, Client, Connector, Desktop, RecentList, RecipeApprovals, Surface, WindowRequest,
 };
 use neno::instance::Opening;
-use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
+use neno_client_core::bridge::{AttachOptions, Bridge, BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::{Host, LiveConfig};
 use neno_client_core::workspace::Workspace;
 use neno_platform::{Event, WindowId, WindowOptions};
@@ -365,6 +365,11 @@ impl App {
     /// presses the dialog's button `label`.
     fn answer(&mut self, host: &str, label: &str) {
         self.wait_until("the approval dialog", |app| app.asked(host).is_some());
+        self.press_button(host, label);
+    }
+
+    /// Presses the button `label` of the dialog `host`'s window shows.
+    fn press_button(&mut self, host: &str, label: &str) {
         let id = self.window(host);
         let index = self
             .client
@@ -1086,4 +1091,255 @@ name = "logs"
     window.wait_until("the Recipe's Tabs", |window| {
         window.connection().ui().title_bar().tabs().len() == 3
     });
+}
+
+// "Run Recipe commands again" (recipes 07).
+
+const RUN_AGAIN: &str = "Run Recipe commands again";
+
+/// The titles the palette of `host`'s window lists for an empty query (it
+/// opens the palette and closes it again).
+fn palette_titles(app: &mut App, host: &str) -> Vec<String> {
+    let id = app.window(host);
+    app.event(id, Event::Key(ctrl_shift('p')));
+    let titles = app
+        .client
+        .connection(id)
+        .unwrap()
+        .ui()
+        .picker()
+        .expect("the palette")
+        .items()
+        .iter()
+        .map(|item| item.title.clone())
+        .collect();
+    app.key(id, Key::Escape);
+    titles
+}
+
+/// Runs "Run Recipe commands again" from the palette of `host`'s window.
+fn run_again(app: &mut App, host: &str) {
+    let id = app.window(host);
+    app.event(id, Event::Key(ctrl_shift('p')));
+    app.type_text(id, "run recipe commands again");
+    let first = app
+        .client
+        .connection(id)
+        .unwrap()
+        .ui()
+        .picker()
+        .unwrap()
+        .items()[0]
+        .title
+        .clone();
+    assert_eq!(first, RUN_AGAIN);
+    app.key(id, Key::Enter);
+}
+
+/// The Recipe whose run-again dialog `host`'s window shows.
+fn run_again_asked(app: &App, host: &str) -> Option<String> {
+    let connection = app.client.connection(app.window(host))?;
+    connection.run_again_asked().map(str::to_owned)
+}
+
+fn banners(app: &App, host: &str) -> Vec<String> {
+    app.client
+        .connection(app.window(host))
+        .unwrap()
+        .ui()
+        .banners()
+        .iter()
+        .map(|banner| banner.text.clone())
+        .collect()
+}
+
+fn ctrl_key(key: Key) -> KeyEvent {
+    let mut event = press(key, "", None);
+    event.mods = Mods::CTRL;
+    event
+}
+
+/// How often `text` is on `host`'s screen.
+fn count(app: &App, host: &str, text: &str) -> usize {
+    app.shown(host).matches(text).count()
+}
+
+/// web's Tabs of the Recipe `build` opened without running anything, the
+/// dev Tab shown, next to a Session of no Recipe.
+fn opened_without_running(config: &str) -> App {
+    let mut app = App::start(&["web"], config);
+    app.wait_for_prompt("web");
+    app.request(recipe("build"));
+    app.answer("web", "Open without running");
+    app.wait_until("the Recipe's Tabs", |app| {
+        app.tabs("web") == ["Session", "dev"] && app.tabs("lab") == ["db"]
+    });
+    assert_eq!(app.active("web").as_deref(), Some("dev"));
+    app.wait_for_prompt("web");
+    app
+}
+
+#[test]
+fn run_again_applies_only_in_a_tab_whose_recipe_and_tab_are_still_configured() {
+    let mut app = opened_without_running(&build_config("", 2, "/tmp"));
+    assert!(palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+
+    // Not in a Tab no Recipe created.
+    let web = app.window("web");
+    app.event(web, Event::Key(ctrl_key(Key::PageUp)));
+    assert_eq!(app.active("web").as_deref(), Some("Session"));
+    assert!(!palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+    app.event(web, Event::Key(ctrl_key(Key::PageDown)));
+    assert_eq!(app.active("web").as_deref(), Some("dev"));
+    assert!(palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+
+    // Not once the Recipe's Tab is gone from the config file.
+    reload(&mut app, &build_config("2", 2, "/tmp"));
+    assert!(!palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+    // Nor once the Recipe is.
+    let no_recipe = build_config("", 2, "/tmp");
+    let no_recipe = &no_recipe[..no_recipe.find("[recipes.build]").unwrap()];
+    reload(&mut app, no_recipe);
+    assert!(!palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+    // It is back with the Recipe.
+    reload(&mut app, &build_config("", 2, "/tmp"));
+    assert!(palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+}
+
+#[test]
+fn run_again_needs_control() {
+    let mut app = opened_without_running(&build_config("", 2, "/tmp"));
+    let dev = app
+        .host
+        .sessions()
+        .into_iter()
+        .find(|s| s["recipe"]["tab"] == "dev")
+        .expect("dev's Session")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Another computer attaches, which takes Control.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let launcher = app.host.launcher();
+    let other = runtime.block_on(async {
+        let options = BridgeOptions {
+            client: ClientIdentity::new("laptop"),
+            request_timeout: TIMEOUT,
+            ..BridgeOptions::default()
+        };
+        let bridge = Bridge::start(launcher, options).await.unwrap();
+        let session = bridge
+            .attach(
+                &dev,
+                AttachOptions {
+                    cols: 80,
+                    rows: 24,
+                    ..AttachOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        (bridge, session)
+    });
+    let deadline = Instant::now() + TIMEOUT;
+    while palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()) {
+        assert!(Instant::now() < deadline, "still offered while read-only");
+        app.pump(Duration::from_millis(50));
+    }
+    drop(other);
+}
+
+#[test]
+fn run_again_asks_first_and_runs_the_tabs_current_commands() {
+    let mut app = opened_without_running(&build_config("", 2, "/tmp"));
+    let web = app.window("web");
+
+    // Never approved: it asks, and Cancel runs nothing.
+    run_again(&mut app, "web");
+    app.wait_until("the run-again dialog", |app| {
+        run_again_asked(app, "web").is_some()
+    });
+    assert_eq!(run_again_asked(&app, "web").as_deref(), Some("build"));
+    let dialog = app.client.connection(web).unwrap().ui().dialog().unwrap();
+    let detail = dialog.detail().unwrap_or_default().to_owned();
+    assert!(
+        detail.contains("dev on web, in the home directory"),
+        "{detail}"
+    );
+    assert!(detail.contains("$ echo ran-$((40+2))"), "{detail}");
+    assert!(detail.contains("db on lab, in /tmp"), "{detail}");
+    app.press_button("web", "Cancel");
+    assert_eq!(run_again_asked(&app, "web"), None);
+    app.pump_for(Duration::from_millis(500));
+    assert_eq!(count(&app, "web", "ran-42"), 0);
+    assert!(app.approvals().is_empty());
+
+    // Run types them, and remembers the approval.
+    run_again(&mut app, "web");
+    app.wait_until("the run-again dialog", |app| {
+        run_again_asked(app, "web").is_some()
+    });
+    app.press_button("web", "Run");
+    app.wait_until("dev's command", |app| count(app, "web", "ran-42") == 1);
+    let first = approved_build_hash(&app);
+    // Only in this Tab's Session.
+    assert!(!app.shown("lab").contains("db-2"));
+
+    // Approved: running again doesn't ask.
+    run_again(&mut app, "web");
+    let deadline = Instant::now() + TIMEOUT;
+    while count(&app, "web", "ran-42") < 2 {
+        assert_eq!(run_again_asked(&app, "web"), None);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the second run"
+        );
+        app.pump(Duration::from_millis(50));
+    }
+
+    // The Tab's commands as the config file has them now: changed
+    // commands ask again.
+    reload(&mut app, &build_config("", 3, "/tmp"));
+    run_again(&mut app, "web");
+    app.wait_until("the run-again dialog", |app| {
+        run_again_asked(app, "web").is_some()
+    });
+    // Enter is Cancel.
+    app.key(web, Key::Enter);
+    assert_eq!(run_again_asked(&app, "web"), None);
+    run_again(&mut app, "web");
+    app.wait_until("the run-again dialog", |app| {
+        run_again_asked(app, "web").is_some()
+    });
+    app.press_button("web", "Run");
+    app.wait_until("the new command", |app| count(app, "web", "ran-43") == 1);
+    assert_ne!(approved_build_hash(&app), first);
+}
+
+#[test]
+fn a_run_in_progress_is_reported_not_queued() {
+    let config = build_config("", 2, "/tmp").replacen(
+        r#"commands = ["echo ran-$((40+2))"]"#,
+        r#"commands = ["echo ran-$((40+2))", "sleep 600"]"#,
+        1,
+    );
+    let mut app = App::start(&[], &config);
+    app.request(recipe("build"));
+    app.answer("web", "Run");
+    app.wait_until("dev's commands", |app| {
+        count(app, "web", "ran-42") == 1 && app.shown("web").contains("sleep 600")
+    });
+
+    // Approved, so it doesn't ask; the worker refuses, and the window says
+    // why.
+    run_again(&mut app, "web");
+    app.wait_until("the banner", |app| {
+        banners(app, "web")
+            .iter()
+            .any(|b| b.contains("still running"))
+    });
+    assert_eq!(run_again_asked(&app, "web"), None);
+    app.pump_for(Duration::from_millis(500));
+    assert_eq!(count(&app, "web", "ran-42"), 1, "nothing queued");
 }

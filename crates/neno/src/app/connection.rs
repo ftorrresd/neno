@@ -25,6 +25,7 @@
 mod login;
 mod palette;
 mod recipes;
+mod run_again;
 mod tabs;
 mod title_bar;
 mod value_step;
@@ -40,7 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::AttachedSession;
-use neno_client_core::config::Host;
+use neno_client_core::config::{Host, Recipe};
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::ssh::Prompter;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
@@ -193,6 +194,10 @@ pub struct Connection {
     close_requested: bool,
     /// What "Open recipe…" lists: the config file's Recipes.
     recipes: Vec<value_step::StepItem>,
+    /// The config file's Recipes, for "Run Recipe commands again".
+    recipe_book: Vec<Recipe>,
+    /// The run-again dialog on screen.
+    run_again: Option<run_again::RunAgain>,
 }
 
 impl Connection {
@@ -264,6 +269,8 @@ impl Connection {
             approving: None,
             close_requested: false,
             recipes: Vec::new(),
+            recipe_book: Vec::new(),
+            run_again: None,
             host,
         };
         connection
@@ -307,6 +314,7 @@ impl Connection {
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
         self.recipes = recipes::recipe_items(config.config());
+        self.recipe_book = config.config().recipes.clone();
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
@@ -629,6 +637,7 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
+            ids::RECIPE_RUN_AGAIN => self.run_recipe_again(surface),
             other => {
                 if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
                     self.request_recipe(recipe);
@@ -644,10 +653,13 @@ impl Connection {
     fn command_context(&self) -> Context {
         Context {
             host_connected: self.state == ConnectionState::Connected,
-            // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
-            // in the rest.
+            // Moves (30) fill in the rest.
             tab: self.active_tab().map(|tab| TabContext {
                 session_name: tab.name().map(str::to_owned),
+                read_only: tab
+                    .session()
+                    .is_some_and(|session| session.is_attached() && !session.in_control()),
+                recipe_tab: self.recipe_tab().is_some(),
                 ..TabContext::default()
             }),
         }
@@ -745,8 +757,12 @@ impl Connection {
         let mut lost = Vec::new();
         let mut clipboard_writes = Vec::new();
         let mut alerts = Vec::new();
+        let mut ran_again = Vec::new();
         for tab in &mut self.tabs {
             let mut changes = tab.read_events(deadline, &self.colors);
+            if let Some(result) = changes.ran_again.take() {
+                ran_again.push((tab.id, result));
+            }
             if !changes.alerts.is_empty() {
                 alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
             }
@@ -771,6 +787,9 @@ impl Connection {
         }
         for (tab, alerts) in alerts {
             labels |= self.alerted(tab, &alerts);
+        }
+        for (tab, result) in ran_again {
+            self.ran_again(tab, result, surface);
         }
         if more {
             // Read the rest after the next frame.

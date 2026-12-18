@@ -559,6 +559,20 @@ impl Connection {
 /// The approval dialog for `recipe`'s commands: every Tab's Host, starting
 /// directory and commands.
 fn approval_dialog(recipe: &Recipe) -> Dialog {
+    Dialog::new(format!("Run the commands of Recipe {}?", recipe.name))
+        .with_body(
+            "New Sessions type these commands at their prompts. Check them: other programs \
+             can edit your config file.",
+        )
+        .with_detail(recipe_listing(recipe))
+        .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
+        .with_button(DialogButton::new(OPEN_WITHOUT_RUNNING, "Open without running").as_default())
+        .with_button(DialogButton::new(RUN, "Run"))
+}
+
+/// What an approval covers, for its dialog: every Tab of `recipe` with its
+/// Host, starting directory and commands.
+pub(super) fn recipe_listing(recipe: &Recipe) -> String {
     let mut detail = String::new();
     for tab in &recipe.tabs {
         if !detail.is_empty() {
@@ -576,13 +590,5 @@ fn approval_dialog(recipe: &Recipe) -> Dialog {
             detail.push_str(&format!("\n    $ {command}"));
         }
     }
-    Dialog::new(format!("Run the commands of Recipe {}?", recipe.name))
-        .with_body(
-            "New Sessions type these commands at their prompts. Check them: other programs \
-             can edit your config file.",
-        )
-        .with_detail(detail)
-        .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
-        .with_button(DialogButton::new(OPEN_WITHOUT_RUNNING, "Open without running").as_default())
-        .with_button(DialogButton::new(RUN, "Run"))
+    detail
 }
