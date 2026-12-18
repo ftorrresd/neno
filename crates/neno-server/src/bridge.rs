@@ -280,6 +280,7 @@ fn own_hello() -> Hello {
             .map(|&capability| capability.to_owned())
             .collect(),
         snapshot_format: release.snapshot_format.to_owned(),
+        build_sha256: String::new(),
     }
 }
 
@@ -586,7 +587,7 @@ fn open_session(
             .ok_or_else(|| io::Error::other("the worker closed the connection"))
     };
     match greet(&mut stream).map(|reply| reply.body) {
-        Ok(Some(Body::Hello(_))) => {}
+        Ok(Some(Body::Hello(hello))) => check_build(&hello, &session, request_id)?,
         Ok(Some(Body::Error(error))) => {
             return Err(ProtocolError::new(error.code(), request_id, error.message));
         }
@@ -602,6 +603,26 @@ fn open_session(
         .write_all(attach_frame)
         .map_err(|error| internal(request_id, &error))?;
     Ok(stream)
+}
+
+/// Refuses a worker of another build that carries this bridge's Release ID
+/// (a rebuilt or replaced binary): its wire format may differ, and piping
+/// to it would leave the Client reconnecting for ever.
+fn check_build(hello: &Hello, session: &SessionId, request_id: u64) -> Result<(), ProtocolError> {
+    let own = crate::release::build_sha256();
+    if own.is_empty() || hello.build_sha256 == own {
+        return Ok(());
+    }
+    Err(ProtocolError::new(
+        ErrorCode::OtherBuild,
+        request_id,
+        format!(
+            "Session {session} runs a different neno-server build with the same Release ID ({}): \
+             this neno can't attach it. Terminate it from the Host (`neno-server session \
+             terminate {session}`) or use the neno that started it",
+            hello.release_id
+        ),
+    ))
 }
 
 /// Refuses a running Session of another Release: that Release's bridge

@@ -717,6 +717,7 @@ pub(crate) fn client_hello() -> Hello {
             .map(|c| (*c).to_owned())
             .collect(),
         snapshot_format: neno_vt::snapshot_format().to_owned(),
+        build_sha256: String::new(),
     }
 }
 

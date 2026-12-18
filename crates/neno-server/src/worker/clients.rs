@@ -711,5 +711,6 @@ fn hello() -> Hello {
         protocol_revision: PROTOCOL_REVISION,
         capabilities: Vec::new(),
         snapshot_format: neno_vt::snapshot_format().to_owned(),
+        build_sha256: crate::release::build_sha256().to_owned(),
     }
 }

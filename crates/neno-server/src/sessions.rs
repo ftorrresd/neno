@@ -551,5 +551,6 @@ fn hello() -> Hello {
         protocol_revision: PROTOCOL_REVISION,
         capabilities: Vec::new(),
         snapshot_format: release.snapshot_format.to_owned(),
+        build_sha256: String::new(),
     }
 }

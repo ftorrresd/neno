@@ -72,6 +72,7 @@
 //! message Hello {
 //!   string release_id = 1; uint32 protocol_revision = 2;
 //!   repeated string capabilities = 3; string snapshot_format = 4;
+//!   string build_sha256 = 5;
 //! }
 //! message Attach {
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
@@ -315,7 +316,11 @@
 //! ([`ErrorCode::OtherRelease`]); an Interrupted Session it Recovers onto its
 //! own Release, so Clients attach Interrupted Sessions through the bridge
 //! of the newest Release installed. A running Session moves to a newer
-//! Release only when asked ([`MoveSession`]).
+//! Release only when asked ([`MoveSession`]). Two builds may carry one
+//! Release ID (a rebuild, or another Client's binary under that ID): a
+//! worker's `Hello` names its build (`build_sha256`), and the bridge refuses
+//! to pipe to a worker of another build ([`ErrorCode::OtherBuild`]), which
+//! attaching again won't change.
 //!
 //! # Transfers
 //!
@@ -684,6 +689,14 @@ pub enum ErrorCode {
     /// No attacher in Control can take the request: nothing is attached,
     /// or the Client in Control is too old for it (`neno get`).
     NoClient = 160,
+    /// The Session's worker runs another `neno-server` build that carries
+    /// the same Release ID as the bridge (a rebuilt or replaced binary):
+    /// the two may not speak the same wire format, so the bridge refuses
+    /// to pipe to it. Attaching again won't help.
+    OtherBuild = 180,
+    /// The bridge has as many control requests in flight as it serves at
+    /// once: try again after one finished.
+    Busy = 181,
 }
 
 /// The first message each side sends.
@@ -701,6 +714,12 @@ pub struct Hello {
     /// The libghostty-vt snapshot format the sender reads and writes.
     #[prost(string, tag = "4")]
     pub snapshot_format: String,
+    /// The SHA-256 of the sender's `neno-server` executable, when the
+    /// sender is a worker: two builds may carry the same Release ID, and a
+    /// bridge pipes only to a worker of its own build. Empty from older
+    /// Releases and from Clients.
+    #[prost(string, tag = "5")]
+    pub build_sha256: String,
 }
 
 /// Start showing a Session.

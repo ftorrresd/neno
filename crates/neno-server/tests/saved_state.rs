@@ -144,6 +144,7 @@ impl Client {
             protocol_revision: PROTOCOL_REVISION,
             capabilities: Vec::new(),
             snapshot_format: String::new(),
+            build_sha256: String::new(),
         }));
         match client.request(Body::Attach(Attach {
             session_id: session.to_owned(),

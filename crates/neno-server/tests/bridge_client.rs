@@ -610,3 +610,27 @@ async fn attaching_a_session_that_does_not_exist_is_refused() {
     // The control channel is unaffected.
     assert!(bridge.list_sessions().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_session_of_another_build_with_the_same_release_id_is_refused() {
+    let sandbox = Sandbox::new();
+    // A worker started from another binary that carries this Release ID.
+    let session = sandbox.create_session_with(|command| {
+        command.env("NENO_TEST_BUILD_SHA256", "another-build");
+    });
+    let bridge = start(&sandbox).await;
+    match bridge.attach(&session, sized(80, 24)).await {
+        Err(error) => {
+            assert_eq!(error.code(), Some(neno_proto::ErrorCode::OtherBuild));
+            let message = error.to_string();
+            assert!(
+                message.contains("different neno-server build with the same Release ID"),
+                "{message}"
+            );
+        }
+        Ok(_) => panic!("piped to a worker of another build"),
+    }
+    // A Session of this build still attaches.
+    let ours = create(&bridge, &sandbox).await;
+    bridge.attach(&ours, sized(80, 24)).await.expect("attach");
+}

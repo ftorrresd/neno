@@ -345,7 +345,7 @@ async fn probe_release(
 ) -> Result<HostProbe, InstallError> {
     let probe = probe(connection, release.release_id(), options).await?;
     match &probe.release {
-        Some(report) => verify(report, release, &probe.root)?,
+        Some(report) => verify_theirs(report, release, &probe.root)?,
         None => {
             return Err(InstallError::Protocol {
                 step: Step::Probe,
@@ -526,6 +526,24 @@ fn verify(report: &ReleaseReport, release: &ServerRelease, root: &str) -> Result
     Ok(())
 }
 
+/// [`verify`] for a copy another Client installed: a different digest
+/// there is that Client's build of the same Release ID, not a corrupt
+/// upload of ours.
+fn verify_theirs(
+    report: &ReleaseReport,
+    release: &ServerRelease,
+    root: &str,
+) -> Result<(), InstallError> {
+    verify(report, release, root).map_err(|error| match error {
+        InstallError::DigestMismatch { expected, reported } => InstallError::OtherBuild {
+            release_id: release.release_id().to_owned(),
+            expected,
+            reported,
+        },
+        error => error,
+    })
+}
+
 fn check_exec(exec: &ExecCheck, root: &str) -> Result<(), InstallError> {
     match exec {
         ExecCheck::Allowed => Ok(()),
@@ -646,5 +664,36 @@ impl<'a> Lines<'a> {
                 detail: format!("unknown error {other:?}"),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(sha256: &str, release_id: &str) -> ReleaseReport {
+        ReleaseReport {
+            fields: vec![
+                ("release-id".to_owned(), release_id.to_owned()),
+                ("sha256".to_owned(), sha256.to_owned()),
+            ],
+            other: Vec::new(),
+            exit_status: Some(0),
+            exec: None,
+        }
+    }
+
+    #[test]
+    fn another_clients_build_of_the_release_is_not_called_corrupt() {
+        let release = ServerRelease::from_binary("1.0.0", b"ours".to_vec()).unwrap();
+        let theirs = report(&"ab".repeat(32), "1.0.0");
+        let error = verify_theirs(&theirs, &release, "/home/u/.local/share/neno").unwrap_err();
+        let message = error.to_string();
+        assert!(matches!(error, InstallError::OtherBuild { .. }), "{error:?}");
+        assert!(!message.contains("corrupt"), "{message}");
+        assert!(message.contains("another build of neno-server 1.0.0"), "{message}");
+        // Our own copy that comes back different is still a corrupt upload.
+        let error = verify(&theirs, &release, "/home/u/.local/share/neno").unwrap_err();
+        assert!(matches!(error, InstallError::DigestMismatch { .. }), "{error:?}");
     }
 }

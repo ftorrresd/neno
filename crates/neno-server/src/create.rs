@@ -31,9 +31,9 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// else, such as `SSH_AUTH_SOCK` or the Client's locale, stays behind. The
 /// test-only boot ID and machine ID overrides go along, so a worker sees
 /// the same machine as its creator; the worker gives its shell none of
-/// these but the first four. So does the test-only prompt timeout of the
-/// command runner.
-const WORKER_ENV: [&str; 11] = [
+/// these but the first four. So do the test-only prompt timeout of the
+/// command runner and build identity.
+const WORKER_ENV: [&str; 12] = [
     "HOME",
     "USER",
     "LOGNAME",
@@ -45,6 +45,7 @@ const WORKER_ENV: [&str; 11] = [
     crate::identity::BOOT_ID_OVERRIDE,
     crate::layout::MACHINE_ID_OVERRIDE,
     crate::worker::PROMPT_TIMEOUT_OVERRIDE,
+    crate::release::BUILD_OVERRIDE,
 ];
 
 /// The new Session's size, name and limits, and what a Recipe's Tab gives

@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
@@ -69,4 +70,23 @@ pub fn own_sha256() -> io::Result<String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// Overrides [`build_sha256`], for tests that need a worker of another
+/// build with the same Release ID.
+pub const BUILD_OVERRIDE: &str = "NENO_TEST_BUILD_SHA256";
+
+/// This build's identity: the SHA-256 of the executable this process
+/// started from ([`own_sha256`]), worked out once. Two builds may carry the
+/// same Release ID (a developer rebuild, or another Client's upload of a
+/// different binary under that ID); a bridge pipes only to a worker whose
+/// build is its own. Empty if the executable can't be read.
+pub fn build_sha256() -> &'static str {
+    static BUILD: OnceLock<String> = OnceLock::new();
+    BUILD.get_or_init(|| {
+        std::env::var(BUILD_OVERRIDE)
+            .ok()
+            .filter(|digest| !digest.is_empty())
+            .unwrap_or_else(|| own_sha256().unwrap_or_default())
+    })
 }
