@@ -42,6 +42,8 @@ miniz_oxide = "0.9"
 [dev-dependencies]
 neno-test-hosts = { path = "../neno-test-hosts" }
 tempfile = "3"
+# The perf test watches for the first frame over X11 (pure Rust).
+x11rb = "0.14"
 
 [lints]
 workspace = true
@@ -51,4 +53,10 @@ workspace = true
 # NENO_CONTAINER_TESTS=1.
 [[test]]
 name = "display"
+harness = false
+
+# The performance budgets (`cargo xtask ci perf`): starts its own Xvfb and
+# a container Host. Skipped unless NENO_PERF_TESTS=1.
+[[test]]
+name = "perf"
 harness = false

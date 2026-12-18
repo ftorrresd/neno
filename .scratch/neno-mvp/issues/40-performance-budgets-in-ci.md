@@ -8,7 +8,14 @@
 
 **Status:** ready-for-agent
 
-- [ ] Benchmarks cover every row of the MVP spec's budget table: cold start, idle memory, idle CPU, binary sizes, input-to-PTY overhead and attach time.
-- [ ] The reference machine and the measurement method are documented.
-- [ ] CI reports each result against its budget.
-- [ ] A failed budget is documented together with its measurements, never silently relaxed.
+- [x] Benchmarks cover every row of the MVP spec's budget table: cold start, idle memory, idle CPU, binary sizes, input-to-PTY overhead and attach time.
+- [x] The reference machine and the measurement method are documented.
+- [x] CI reports each result against its budget.
+- [x] A failed budget is documented together with its measurements, never silently relaxed.
+
+## Comments
+
+- The CI job `perf` (`cargo xtask ci perf`) was run locally only (WSL2, shared machine at load ~7); never on GitHub's runner, so no result from the reference machine is recorded yet.
+- `attach` is measured over a podman link on 127.0.0.1, not a real LAN; a LAN adds its round trips.
+- `input-to-pty` is measured as the keystroke → echo round trip through a local bridge (an upper bound of the input's way in), not with a timestamp taken at the PTY.
+- Binary sizes are of `cargo build --release` builds on the machine running the job (the Client embedding the stripped server through `NENO_EMBED_SERVER`, compressed as M39's build.rs does), stripped with `strip --strip-all`, not of the artifacts `cargo xtask package` builds in the AlmaLinux 9 builder image; both use the same release profile and embedding.
