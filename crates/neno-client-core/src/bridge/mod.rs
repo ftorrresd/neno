@@ -742,6 +742,12 @@ pub(crate) fn body_name(body: &Body) -> String {
         .to_owned()
 }
 
+/// How long the control channel waits for its end after a write to it
+/// failed, for what the bridge said as it went.
+const ENDING_WAIT: Duration = Duration::from_secs(5);
+
+type Pending = HashMap<u64, oneshot::Sender<Result<Body, BridgeError>>>;
+
 /// The control channel's task: sends requests with fresh IDs and routes
 /// replies back to them.
 async fn serve_control(
@@ -753,7 +759,7 @@ async fn serve_control(
         mut sender,
         mut receiver,
     } = link;
-    let mut pending: HashMap<u64, oneshot::Sender<Result<Body, BridgeError>>> = HashMap::new();
+    let mut pending: Pending = HashMap::new();
     let mut next_id: u64 = 1;
     let reason = loop {
         tokio::select! {
@@ -764,32 +770,71 @@ async fn serve_control(
                 };
                 let request_id = next_id;
                 next_id += 1;
-                match sender.send(&Envelope::request(request_id, body)).await {
-                    Ok(()) => { pending.insert(request_id, reply); }
-                    Err(error) => { let _ = reply.send(Err(error)); }
+                pending.insert(request_id, reply);
+                if let Err(error) = sender.send(&Envelope::request(request_id, body)).await {
+                    // The bridge is gone (a bridge that fails at once can
+                    // exit before its Hello is written): why it went is in
+                    // the channel's end, which comes next.
+                    break wait_for_the_end(&mut receiver, &mut pending, error).await;
                 }
             }
             incoming = receiver.recv() => match incoming {
-                Incoming::Frame(envelope) => {
-                    // Events on the control channel: none yet.
-                    let Some(reply) = pending.remove(&envelope.request_id) else { continue };
-                    let result = match envelope.body {
-                        Some(Body::Error(error)) => Err(BridgeError::Refused(error)),
-                        Some(body) => Ok(body),
-                        None => Err(BridgeError::Protocol("an empty reply".into())),
-                    };
-                    let _ = reply.send(result);
-                }
-                Incoming::Ended(ending) => {
-                    for (_, reply) in pending.drain() {
-                        let _ = reply.send(Err(ending.error()));
-                    }
-                    break ending.error().to_string();
-                }
+                Incoming::Frame(envelope) => reply_to(&mut pending, envelope),
+                Incoming::Ended(ending) => break end(&mut pending, || ending.error()),
             },
         }
     };
     let _ = ended.send(Some(reason));
+}
+
+/// After a write failed: the channel's end, or `error` if it doesn't come.
+async fn wait_for_the_end(
+    receiver: &mut link::Receiver,
+    pending: &mut Pending,
+    error: BridgeError,
+) -> String {
+    let waited = tokio::time::timeout(ENDING_WAIT, async {
+        loop {
+            match receiver.recv().await {
+                Incoming::Frame(envelope) => reply_to(pending, envelope),
+                Incoming::Ended(ending) => return ending,
+            }
+        }
+    })
+    .await;
+    match waited {
+        Ok(ending) => end(pending, || ending.error()),
+        Err(_) => {
+            let reason = match error {
+                BridgeError::Closed { reason } => reason,
+                other => other.to_string(),
+            };
+            end(pending, || BridgeError::Closed {
+                reason: reason.clone(),
+            })
+        }
+    }
+}
+
+fn reply_to(pending: &mut Pending, envelope: Envelope) {
+    // Events on the control channel: none yet.
+    let Some(reply) = pending.remove(&envelope.request_id) else {
+        return;
+    };
+    let result = match envelope.body {
+        Some(Body::Error(error)) => Err(BridgeError::Refused(error)),
+        Some(body) => Ok(body),
+        None => Err(BridgeError::Protocol("an empty reply".into())),
+    };
+    let _ = reply.send(result);
+}
+
+/// Fails every pending request with `error`; why the channel ended.
+fn end(pending: &mut Pending, error: impl Fn() -> BridgeError) -> String {
+    for (_, reply) in pending.drain() {
+        let _ = reply.send(Err(error()));
+    }
+    error().to_string()
 }
 
 /// What a bridge is asked to create.

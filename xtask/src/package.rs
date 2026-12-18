@@ -141,7 +141,8 @@ pub fn build_tests(
         zig: &zig,
         target_dir: target_dir.to_owned(),
         release_id: &format!("{}-dev", env!("CARGO_PKG_VERSION")),
-        licenses: workspace_root().join("licenses"),
+        // Tests need no release's LICENSES file (an empty NENO_LICENSES).
+        licenses: PathBuf::new(),
     };
     let mut args = vec![
         "CARGO_PROFILE_DEV_DEBUG=line-tables-only",
@@ -623,11 +624,11 @@ impl Image {
     /// `podman run` of `args` in this image as the calling user, without a
     /// network, with `mounts` bound at the same paths or as given.
     pub fn command(&self, mounts: &[Mount], args: &[&str]) -> Command {
-        self.command_on(false, mounts, args)
+        self.command_on(Network::None, mounts, args)
     }
 
-    /// [`Image::command`], with the network if `network` is set.
-    pub fn command_on(&self, network: bool, mounts: &[Mount], args: &[&str]) -> Command {
+    /// [`Image::command`] on the given network.
+    pub fn command_on(&self, network: Network, mounts: &[Mount], args: &[&str]) -> Command {
         let mut command = Command::new("podman");
         command.args([
             "run",
@@ -635,8 +636,14 @@ impl Image {
             "--userns=keep-id",
             "--security-opt=label=disable",
         ]);
-        if !network {
-            command.arg("--network=none");
+        match network {
+            Network::None => {
+                command.arg("--network=none");
+            }
+            Network::Own => {}
+            Network::Host => {
+                command.arg("--network=host");
+            }
         }
         for mount in mounts {
             // --mount, not -v: -v misreads some paths (`.../0.17.1:ro`).
@@ -650,6 +657,16 @@ impl Image {
         command.arg(&self.tag).args(args);
         command
     }
+}
+
+/// The network a container gets.
+pub enum Network {
+    /// None at all.
+    None,
+    /// Its own, which reaches the internet.
+    Own,
+    /// The machine's: it reaches ports published on `127.0.0.1`.
+    Host,
 }
 
 /// A directory bound into a container.
@@ -694,6 +711,7 @@ struct Build<'a> {
     zig: &'a Path,
     target_dir: PathBuf,
     release_id: &'a str,
+    /// The release's LICENSES file, or empty for none.
     licenses: PathBuf,
 }
 
@@ -769,7 +787,7 @@ impl Build<'_> {
         // The network only reaches build scripts: Cargo is `--frozen`, and
         // neno-vt's build script fetches libghostty-vt (SHA-256 checked)
         // when ~/.cache/neno doesn't have it yet.
-        Ok(self.image.command_on(true, &mounts, &shell))
+        Ok(self.image.command_on(Network::Own, &mounts, &shell))
     }
 
     /// `cargo build --release` of `package` for `target`, embedding

@@ -95,11 +95,12 @@ commands:
                                    docs/performance.md); --sizes-only measures
                                    just the binary sizes
   ci release [--release-id ID]     package, check-release and smoke a release
-  ci display [--test NAME]...      the platform smoke tests (neno-platform's display
-                                   tests, or those named): keys, layouts, compose,
-                                   IME, clipboard text and images, file drops under
-                                   Xvfb and Weston, built in the builder image and
-                                   run in the AlmaLinux 9 display image (podman)
+  ci display [--test NAME]...      the display tests (or those named): neno-platform's
+                                   smoke tests (keys, layouts, compose, IME, clipboard
+                                   text and images, file drops) and neno's window on
+                                   a container Host (neno-display), under Xvfb and
+                                   Weston, built in the builder image and run in the
+                                   AlmaLinux 9 display image (podman)
   ci walkthrough [--distro NAME]... [--screens DIR]
                                    the live walkthrough: a release neno with the
                                    server embedded, on a private Xvfb against
@@ -387,7 +388,8 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-server", "doctor_hosts"),
     ("neno-client-core", "diagnostics"),
     ("neno", "doctor_hosts"),
-    // Also needs a display (NENO_DISPLAY_TESTS=1); skipped without one.
+    // Also needs a display (NENO_DISPLAY_TESTS=1), so `ci hosts` skips it:
+    // `ci display` runs it (`display::NENO_DISPLAY_TEST`).
     ("neno", "display"),
     ("neno-server", "hosts_zsh"),
     ("neno-client-core", "recipe_commands"),

@@ -81,10 +81,11 @@ jobs:
           path: server
       - run: cargo xtask ci compat --server-bin server/neno-server --distro ${{ matrix.distro }}
 
-  # The platform smoke tests (ticket 42): keys, layouts, compose, IME,
-  # clipboard text and images and file drops on Xvfb and Weston, built in the
-  # AlmaLinux 9 builder image and run in the display image (podman). What
-  # they can't cover is in docs/release-checklist.md.
+  # The display tests: the platform smoke tests (keys, layouts, compose, IME,
+  # clipboard text and images and file drops) and neno's window on a live
+  # Session on a container Host, on Xvfb and Weston, built in the AlmaLinux
+  # 9 builder image and run in the display image (podman). What they can't
+  # cover is in docs/release-checklist.md.
   display:
     runs-on: ubuntu-24.04
     steps:

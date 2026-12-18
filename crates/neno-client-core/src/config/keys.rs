@@ -247,18 +247,25 @@ impl Entry {
     }
 }
 
+/// How many of an ID's dots [`paths`] tries splitting at (2⁸ paths).
+const SPLIT_DOTS: usize = 8;
+
 /// Every way the dotted `id` can be written under `[keys]`: quoted whole
 /// (`"recipe.open.api"`) first, then split at some of its dots
-/// (`recipe."open.api"`, …, `recipe.open.api`).
+/// (`recipe."open.api"`, …, `recipe.open.api`). Only the first
+/// [`SPLIT_DOTS`] dots are tried as splits; later ones stay quoted.
 fn paths(id: &str) -> Vec<Vec<Segment>> {
     let parts: Vec<&str> = id.split('.').collect();
-    let splits = 1usize << (parts.len() - 1).min(8);
+    let splits = 1usize << (parts.len() - 1).min(SPLIT_DOTS);
     let mut paths: Vec<Vec<Segment>> = (0..splits)
         .map(|mask| {
             let mut path = vec![keys_segment()];
             let mut current = parts[0].to_owned();
             for (index, part) in parts.iter().enumerate().skip(1) {
-                if mask & (1 << (index - 1)) != 0 {
+                // The ID comes from the file: a dot past the ones tried
+                // must not become a shift past the mask's width.
+                let dot = index - 1;
+                if dot < SPLIT_DOTS && mask & (1 << dot) != 0 {
                     path.push(Segment::Key(std::mem::take(&mut current)));
                     current.push_str(part);
                 } else {
@@ -542,6 +549,19 @@ mod tests {
             errors[0].message,
             "keys.\"tab.create\": tab.create is in [keys] already, at line 2"
         );
+    }
+
+    #[test]
+    fn an_id_with_more_dots_than_bits_in_a_mask_is_checked_without_panicking() {
+        // Found by the `config` fuzz target: 66 dots shifted by 64.
+        let id = format!("a{}", ".b".repeat(70));
+
+        let found = paths(&id);
+
+        assert_eq!(found.len(), 1 << SPLIT_DOTS);
+        assert_eq!(found[0], vec![keys_segment(), Segment::Key(id.clone())]);
+        let text = format!("[keys]\n\"{id}\" = \"Alt+T\"\n");
+        assert!(!problems(&text, &Registry::builtin()).is_empty());
     }
 
     #[test]
