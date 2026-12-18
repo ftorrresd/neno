@@ -166,9 +166,12 @@ pub fn run(args: WorkerArgs) -> ExitCode {
         if let Err(error) = report("ready") {
             log(format_args!("cannot report readiness: {error}"));
         }
-        // Now, while the file it started from is surely the one this
-        // process runs: an installer may replace it later.
-        crate::release::build_sha256();
+        // Worked out aside, so the first attach doesn't wait for it (it
+        // reads /proc/self/exe, the file this process started from even
+        // if an installer replaced it since).
+        std::thread::spawn(|| {
+            crate::release::build_sha256();
+        });
         worker.run().await
     });
     std::process::exit(if code == ExitCode::SUCCESS { 0 } else { 1 });
