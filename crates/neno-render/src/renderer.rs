@@ -769,3 +769,47 @@ fn compute_metrics(fonts: &mut Fonts, family: &str, size_pt: f32, scale: f64) ->
         padding,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use neno_vt::{RenderState, Terminal};
+
+    use super::*;
+
+    /// Text drawn a second time comes from the glyph cache: it is neither
+    /// shaped nor rasterised again.
+    #[test]
+    fn text_drawn_again_comes_from_the_glyph_cache() {
+        let mut renderer =
+            TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap();
+        let cell = renderer.cell_size();
+        let pad = renderer.padding();
+        let ui = UiState::new(pad * 2 + cell.width * 20, pad * 2 + cell.height * 3);
+        let mut terminal = Terminal::new(20, 3).unwrap();
+        let mut state = RenderState::new().unwrap();
+
+        terminal.write(b"\x1b[?25lneno abc");
+        state.update(&mut terminal).unwrap();
+        renderer.render(&ui, &mut state);
+        let first = renderer.glyphs.stats();
+        // "neno abc": n, e, o, a, b, c (the space draws nothing).
+        assert!(first.shaped_misses >= 6, "{first:?}");
+        assert!(first.raster_misses >= 6, "{first:?}");
+
+        // The same text on another row: drawn again, all from the cache.
+        terminal.write(b"\r\nneno abc");
+        state.update(&mut terminal).unwrap();
+        renderer.render(&ui, &mut state);
+        let second = renderer.glyphs.stats();
+        assert_eq!(second.shaped_misses, first.shaped_misses, "{second:?}");
+        assert_eq!(second.raster_misses, first.raster_misses, "{second:?}");
+        assert!(
+            second.shaped_hits - first.shaped_hits >= 7,
+            "every grapheme of the second row is a hit: {first:?} {second:?}"
+        );
+        assert!(
+            second.raster_hits - first.raster_hits >= 7,
+            "{first:?} {second:?}"
+        );
+    }
+}

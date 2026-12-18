@@ -416,6 +416,34 @@ fn config_check_accepts_key_bindings() {
     );
 }
 
+/// An old ID of a renamed command still binds it, and `neno config check`
+/// names the new ID, with the old one's line. No built-in command has been
+/// renamed yet (the warning itself is tested on a registry of its own in
+/// neno-client-core's `config::keys`), so this checks every alias the
+/// moment one is added.
+#[test]
+fn config_check_suggests_the_new_id_for_an_old_one() {
+    let registry = neno_commands::Registry::builtin();
+    for command in registry.commands() {
+        for alias in command.aliases() {
+            let sandbox = Sandbox::new();
+            let path = sandbox.write_config(&format!("[keys]\n\"{alias}\" = \"Alt+F12\"\n"));
+
+            let output = run(&mut sandbox.neno(&["config", "check"]));
+
+            assert!(output.status.success(), "an old ID still works: {output:?}");
+            let id = command.id();
+            assert_eq!(
+                stdout(&output),
+                format!(
+                    "{}:2:1: warning: keys.\"{alias}\": this is an old ID of `{id}`: write `{id}` instead\n",
+                    path.display()
+                )
+            );
+        }
+    }
+}
+
 #[test]
 fn config_schema_lists_every_command_id() {
     let sandbox = Sandbox::new();

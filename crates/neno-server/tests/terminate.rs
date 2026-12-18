@@ -185,6 +185,45 @@ fn detached_sessions_are_never_cleaned_up() {
     assert_eq!(again.shell_pid(), detached_shell);
 }
 
+/// How many times the worker's event loop thread has woken up.
+fn wake_ups(worker: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{worker}/task/{worker}/status")).unwrap();
+    status
+        .lines()
+        .filter(|line| line.contains("ctxt_switches:"))
+        .map(|line| {
+            line.split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        })
+        .sum()
+}
+
+/// A detached, idle worker arms no timer at all, so nothing ever wakes it
+/// to clean its Session up: once its saved screen is synced and
+/// snapshotted it sleeps until something happens.
+#[test]
+fn a_detached_idle_worker_never_wakes_up() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session_with(|command| {
+        command.args(["--snapshot-interval-ms", "300"]);
+    });
+    let worker = sandbox.worker_pid(&session).unwrap();
+    let mut attacher = sandbox.attach(&session);
+    attacher.type_bytes(b"echo idle-$((6*7))\n");
+    attacher.wait_for_line("the output", |line| line.contains("idle-42"));
+    assert!(attacher.detach().success());
+    // The journal's sync (1 s) and the snapshot (0.3 s) are behind it.
+    thread::sleep(Duration::from_secs(2));
+
+    let before = wake_ups(worker);
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(wake_ups(worker), before, "the detached worker slept");
+    assert!(sandbox.listed(&session).is_some());
+}
+
 #[test]
 fn killing_one_worker_leaves_every_other_session_running() {
     let sandbox = Sandbox::new();

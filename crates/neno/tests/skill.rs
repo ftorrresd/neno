@@ -257,3 +257,48 @@ fn every_file_skill_md_links_to_is_in_the_skill() {
     }
     assert!(linked.contains(&"recipes.md"), "{linked:?}");
 }
+
+/// The skill is for an agent on the user's desktop, where the config file
+/// and the `neno` command are: it says so, and it tells an agent inside a
+/// Session (`NENO_SESSION_ID` set) to stop.
+#[test]
+fn the_skill_says_it_is_for_agents_on_the_users_desktop() {
+    let text = skill_md();
+    assert!(
+        text.contains("this skill is for an agent on the user's desktop computer"),
+        "SKILL.md says who it is for"
+    );
+    assert!(
+        text.contains("NENO_SESSION_ID") && text.contains("stop"),
+        "SKILL.md tells an agent inside a Session to stop"
+    );
+}
+
+/// The Recipes topic keeps the three things an agent must tell or know:
+/// neno asks the user to approve a Recipe's commands, it runs none after a
+/// reboot, and `directory` is where the shell starts.
+#[test]
+fn the_skills_recipes_text_mentions_approval_reboots_and_directory() {
+    let recipes = skill_markdown()
+        .remove(Path::new("recipes.md"))
+        .expect("the skill has recipes.md");
+    for heading in ["## Approval", "## After a reboot"] {
+        assert!(recipes.contains(heading), "recipes.md has {heading:?}");
+    }
+    assert!(
+        recipes.contains("asks the user to approve"),
+        "recipes.md says neno asks for approval"
+    );
+    assert!(
+        recipes.contains("runs no Recipe commands"),
+        "recipes.md says a reboot runs no commands"
+    );
+    assert!(
+        recipes.contains("`directory`") && recipes.contains("directory = "),
+        "recipes.md explains and shows `directory`"
+    );
+    assert!(
+        skill_md().contains("recipes.md"),
+        "SKILL.md links to recipes.md"
+    );
+}

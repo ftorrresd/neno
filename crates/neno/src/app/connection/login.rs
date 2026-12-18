@@ -27,6 +27,9 @@ use super::{Connection, Link};
 
 /// The banner saying the window isn't connected, and what to do.
 pub(super) const CONNECTION_BANNER: u64 = 10;
+/// The banner naming the ssh_config directives the connection didn't
+/// honour.
+const SSH_CONFIG_BANNER: u64 = 11;
 
 /// Dialog buttons.
 const ANSWER: &str = "login-answer";
@@ -74,8 +77,24 @@ impl Connection {
                 // Transfers the lost link interrupted go on.
                 self.resume_transfers();
                 if !matches!(self.link, Link::Connected(_)) {
-                    for warning in connected_warnings(self.remote.connection()) {
+                    let warnings = connected_warnings(self.remote.connection());
+                    for warning in &warnings {
                         eprintln!("neno: {}: {warning}", self.host.name);
+                    }
+                    if warnings.is_empty() {
+                        self.remove_banner(SSH_CONFIG_BANNER, surface);
+                    } else {
+                        // Seen in the window: a desktop launch shows no
+                        // standard error.
+                        let text = format!(
+                            "~/.ssh/config for {}: {}",
+                            self.host.name,
+                            warnings.join("; ")
+                        );
+                        self.show_banner(
+                            Banner::new(SSH_CONFIG_BANNER, BannerKind::Warning, text).dismissible(),
+                            surface,
+                        );
                     }
                     self.link = Link::Connected(self.remote.clone());
                     // A Recipe's Tabs, the Workspace's, or a new Session.
