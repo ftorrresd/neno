@@ -10,6 +10,7 @@ mod elf;
 mod fuzz;
 mod licenses;
 mod package;
+mod perf;
 mod smoke;
 mod toolchains;
 
@@ -87,6 +88,11 @@ commands:
                                    from its tag; --release names revisions to use
                                    instead of the tags
   ci fuzz [--seconds N]            run every fuzz target for N seconds (default 60)
+  ci perf [--sizes-only]           measure the spec's performance budgets on
+                                   release builds and report each against its
+                                   budget (needs podman, Xvfb and strip; see
+                                   docs/performance.md); --sizes-only measures
+                                   just the binary sizes
   ci release [--release-id ID]     package, check-release and smoke a release
   ci display [--test NAME]...      the platform smoke tests (neno-platform's display
                                    tests, or those named): keys, layouts, compose,
@@ -112,6 +118,7 @@ fn main() -> ExitCode {
         ["ci", "compat", rest @ ..] => compat::ci_compat(rest),
         ["fuzz", rest @ ..] => fuzz::fuzz(rest),
         ["ci", "fuzz", rest @ ..] => fuzz::ci_fuzz(rest),
+        ["ci", "perf", rest @ ..] => perf::ci_perf(rest),
         ["audit-elf", rest @ ..] => audit_elf(rest),
         ["licenses", rest @ ..] => print_licenses(release_id(rest)),
         ["package", rest @ ..] => package::package(rest).map(|dir| println!("{}", dir.display())),

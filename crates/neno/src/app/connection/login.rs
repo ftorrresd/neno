@@ -291,6 +291,7 @@ impl Connection {
         self.renaming = None;
         self.menu = None;
         self.palette = None;
+        self.dialog = None;
         self.view.ui_mut().close_overlay();
         self.view.ui_mut().open_dialog(dialog);
         self.asking = Some(asking);

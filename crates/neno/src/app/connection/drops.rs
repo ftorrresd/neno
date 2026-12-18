@@ -377,6 +377,7 @@ impl Connection {
         // A question replaces whatever dialog or menu was open.
         self.renaming = None;
         self.menu = None;
+        self.dialog = None;
         self.view.ui_mut().close_overlay();
         self.view.ui_mut().open_dialog(dialog);
         self.drops.question = Some(DropQuestion { target, items });

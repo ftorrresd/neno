@@ -498,6 +498,10 @@ fn summary_message(summary: &SessionSummary) -> neno_proto::SessionSummary {
         }),
         alerts: summary.alerts.clone(),
         attached_at: summary.attached_at,
+        at_prompt: summary
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.at_prompt),
         interruption: match summary.interruption {
             None => neno_proto::Interruption::Unspecified,
             Some(Interruption::Reboot) => neno_proto::Interruption::Reboot,

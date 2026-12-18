@@ -25,9 +25,10 @@ use neno_client_core::workspace::{SavedConnection, Workspace, WorkspaceError};
 use neno_platform::{App, Event, Platform, WindowId, WindowOptions};
 use neno_render::Fonts;
 
+use super::approvals::RecipeApprovals;
 use super::commands::Commands;
 use super::config::AppConfig;
-use super::connection::{Closing, Connection, Next, WindowRequest};
+use super::connection::{Closing, Connection, Next, RecipeAnswer, WindowRequest};
 use super::core::{Connector, Core, Wake};
 use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
@@ -89,6 +90,11 @@ pub struct Client {
     /// The command palette's recent items, shared by every window; `None`
     /// until it starts: the Workspace state file's.
     recent: Option<RecentList>,
+    /// The approvals of Recipes' commands, shared by every window; `None`
+    /// until it starts: the Workspace state file's.
+    approvals: Option<RecipeApprovals>,
+    /// How many Recipes were opened: each opening's number.
+    recipe_openings: u64,
     fonts: fn() -> Fonts,
     at_start: Vec<Host>,
     /// The Recipe the command line asked for (`neno --recipe`).
@@ -128,6 +134,8 @@ impl Client {
             ssh_config: None,
             look: Look::default(),
             recent: None,
+            approvals: None,
+            recipe_openings: 0,
             fonts: Fonts::with_system_fonts,
             at_start: hosts,
             recipe_at_start: None,
@@ -204,6 +212,13 @@ impl Client {
     /// Workspace state file at its usual place.
     pub fn with_recent_list(mut self, recent: RecentList) -> Client {
         self.recent = Some(recent);
+        self
+    }
+
+    /// Keeps the approvals of Recipes' commands in `approvals` instead of
+    /// the Workspace state file at its usual place.
+    pub fn with_recipe_approvals(mut self, approvals: RecipeApprovals) -> Client {
+        self.approvals = Some(approvals);
         self
     }
 
@@ -430,6 +445,9 @@ impl Client {
             return Err(no_such_recipe(name, config));
         };
         let plan = RecipePlan::new(recipe);
+        let recipe = Arc::new(recipe.clone());
+        self.recipe_openings += 1;
+        let opening = self.recipe_openings;
         // The focused Tab's Host last, so that its window ends up in front.
         let mut parts: Vec<_> = plan.hosts.iter().collect();
         parts.sort_by_key(|part| part.host == plan.focus.host);
@@ -442,7 +460,7 @@ impl Client {
                 continue;
             };
             if let Some(AppWindow::Host(connection)) = self.windows.get_mut(&id) {
-                connection.open_recipe(&plan.recipe, part, focus);
+                connection.open_recipe(opening, &recipe, part, focus);
             }
             if focus.is_some() {
                 focused = Some(id);
@@ -509,6 +527,12 @@ impl Client {
             AppWindow::Host(connection) => Some((*id, &**connection)),
             AppWindow::Picker(_) => None,
         })
+    }
+
+    /// The configuration in use: the config file's as last read, if the
+    /// Client has one.
+    pub fn config(&self) -> Option<&Arc<Config>> {
+        self.config.as_ref().map(AppConfig::config)
     }
 
     /// The window of the Host named `name`.
@@ -618,6 +642,11 @@ impl Client {
                 .get_or_insert_with(RecentList::at_default_path)
                 .clone(),
         );
+        connection.use_recipe_approvals(
+            self.approvals
+                .get_or_insert_with(RecipeApprovals::at_default_path)
+                .clone(),
+        );
         self.windows
             .insert(id, AppWindow::Host(Box::new(connection)));
         self.hosts.insert(name, id);
@@ -662,7 +691,28 @@ impl Client {
                         eprintln!("neno: {error}");
                     }
                 }
+                WindowRequest::RecipeAnswered { opening, answer } => {
+                    self.recipe_answered(desktop, opening, answer);
+                }
             }
+        }
+    }
+
+    /// Hands the user's answer to the approval of the Recipe opened
+    /// `opening`th to every window: their parts of it go on by it, and a
+    /// window it leaves with nothing to show closes.
+    fn recipe_answered(&mut self, desktop: &mut dyn Desktop, opening: u64, answer: RecipeAnswer) {
+        let mut empty = Vec::new();
+        for (&id, window) in &mut self.windows {
+            let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(id)) else {
+                continue;
+            };
+            if connection.recipe_answered(opening, answer, surface) {
+                empty.push(id);
+            }
+        }
+        for id in empty {
+            self.close(desktop, id);
         }
     }
 

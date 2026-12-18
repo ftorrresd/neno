@@ -104,6 +104,15 @@ impl HostLink {
             bridge.server().has(neno_proto::capability::DROP_FOLDERS),
         ))
     }
+
+    /// Terminates a Session (through its own Release): its programs and
+    /// shell end, and so does the Session.
+    pub async fn terminate_session(&self, session_id: &str) -> Result<(), String> {
+        self.connection
+            .terminate_session(session_id)
+            .await
+            .map_err(message)
+    }
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -284,6 +293,9 @@ pub(crate) enum Message {
         tab: u64,
         result: Result<Box<AttachedSession>, String>,
     },
+    /// A Recipe's part on this Host found out whether opening it would
+    /// create a Session with commands to run.
+    RecipeChecked { part: u64, runs_commands: bool },
     /// A Recipe's part on this Host found or created its Tabs' Sessions,
     /// in Recipe order: all of them, or those before `error`.
     RecipeSessions {
@@ -301,6 +313,18 @@ pub(crate) enum Message {
     /// A Drop finished copying (or failed): its path on the Host goes to
     /// the Session it was dropped on, if that is still safe.
     Dropped(super::connection::DropDone),
+    /// Whether Tab `tab`'s Session waits at its shell's prompt, asked
+    /// before terminating it.
+    TerminateChecked {
+        tab: u64,
+        session_id: String,
+        result: Result<bool, String>,
+    },
+    /// Terminating Tab `tab`'s Session finished.
+    Terminated {
+        tab: u64,
+        result: Result<(), String>,
+    },
 }
 
 /// One window's messages from the client core. Posting wakes the event
