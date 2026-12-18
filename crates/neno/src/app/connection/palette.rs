@@ -31,7 +31,7 @@ use super::{Connection, Next};
 /// Whether the Client asks for this command's value in the palette's box.
 /// Commands with a value step whose ticket isn't built yet run as before.
 pub(super) fn serves_step(id: &CommandId) -> bool {
-    id.as_str() == ids::SESSION_RENAME
+    matches!(id.as_str(), ids::SESSION_RENAME | ids::RECIPE_CHOOSE)
 }
 
 /// The search field's placeholder.
@@ -134,6 +134,14 @@ impl Connection {
                     initial: step.initial_text(&self.command_context()),
                 },
             )),
+            (ids::RECIPE_CHOOSE, ValueStep::List { .. }) => Some((
+                "Open recipe".to_owned(),
+                StepForm::List {
+                    items: self.recipes.clone(),
+                    current: None,
+                    preview: false,
+                },
+            )),
             _ => None,
         }
     }
@@ -146,6 +154,14 @@ impl Connection {
                 Some(tab) => self.rename_session(tab, value),
                 None => Err("There is no Tab to rename.".to_owned()),
             },
+            ids::RECIPE_CHOOSE => {
+                if self.recipes.iter().any(|item| item.value == value) {
+                    self.request_recipe(value);
+                    Ok(())
+                } else {
+                    Err(format!("There is no Recipe called {value}."))
+                }
+            }
             _ => Ok(()),
         }
     }
