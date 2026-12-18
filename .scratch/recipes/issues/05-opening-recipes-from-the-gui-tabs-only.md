@@ -18,7 +18,7 @@
 
 ## Comments
 
-- Built on the integration tip without M27: the window still holds `HostLink` (no client-core `connection::Connection`), so the per-Host part runs in the window (`connection/recipes.rs`, `HostLink::open_recipe_session`) rather than through `RecipeOpening`. Its Tabs open when the window's link first becomes Connected; a Host that is still connecting is tested. A Host whose login *failed* keeps its part waiting (tested, and closing the window cancels it), but opening once it connects later needs M27's retry: whoever merges M27 must call `start_recipe_parts()` (instead of `open_new_tab` when `has_recipe_parts()`) where `Link::Connected` is first set.
+- The window's part runs in `connection/recipes.rs` through `HostLink::open_recipe_session` (client-core `Connection`) rather than `RecipeOpening`, so Tabs go through the window's own `open_tab`. With M27 merged, a Host still connecting and a Host whose login failed (after Retry) both open their Tabs once connected (tested); closing the window cancels its part (tested).
 - The window of the Tab to focus opens (or is focused) last and gets the activation token; on Wayland `focus()` is only `request_user_attention` (M26).
 - `neno --recipe NAME` checks the name against the config file before reaching the running instance; with an invalid config file it starts as `neno` does today (the error is about the config file).
 - Sessions are created without commands (`NewSession.commands` empty, Recipe link recorded): R06 adds approval and passes them.

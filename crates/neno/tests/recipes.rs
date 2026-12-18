@@ -21,8 +21,9 @@ use neno::instance::Opening;
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::{Host, LiveConfig};
 use neno_platform::{Event, WindowId, WindowOptions};
+use neno_render::ui::{NoticeHit, PointerButton, PointerEvent};
 use neno_render::{Damage, Fonts, Frame};
-use neno_vt::{Key, KeyEvent};
+use neno_vt::{Key, KeyEvent, Mods};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -313,6 +314,42 @@ impl App {
         sessions
     }
 
+    /// Clicks the action `action` of the first banner of `host`'s window.
+    fn click_banner_action(&mut self, host: &str, action: &'static str) {
+        let id = self.window(host);
+        let layout = self.client.connection_mut(id).unwrap().layout();
+        let banner = layout.banners.first().expect("a banner");
+        let rect = banner.rect();
+        let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+        let x = (rect.x..rect.x + rect.width)
+            .map(f64::from)
+            .find(|&x| banner.hit(x, y) == Some(NoticeHit::Action(action)))
+            .unwrap_or_else(|| panic!("no {action} action on {host}'s banner"));
+        for event in [
+            PointerEvent::Moved { x, y },
+            PointerEvent::Pressed {
+                x,
+                y,
+                button: PointerButton::Left,
+                time: Duration::from_secs(1),
+            },
+            PointerEvent::Released {
+                x,
+                y,
+                button: PointerButton::Left,
+            },
+        ] {
+            self.event(
+                id,
+                Event::Pointer {
+                    event,
+                    mods: Mods::empty(),
+                    scroll: None,
+                },
+            );
+        }
+    }
+
     fn request(&mut self, opening: Opening) -> Option<WindowId> {
         let id = self.client.request(&mut self.desktop, opening);
         self.draw();
@@ -495,6 +532,39 @@ fn an_unreachable_host_shows_why_while_the_others_open_and_closing_it_cancels_it
     assert_eq!(app.client.host_window("lab"), None);
     app.pump_for(Duration::from_millis(300));
     assert_eq!(app.sessions(), ["dev (work/dev)", "logs (work/logs)"]);
+}
+
+#[test]
+fn a_host_whose_login_failed_opens_its_tabs_once_it_connects_on_retry() {
+    let mut app = App::start(&[], CONFIG);
+    app.mark("down", true);
+    app.request(host("lab"));
+    app.wait_until("lab's failure", |app| {
+        app.shown("lab").contains("Could not connect to lab")
+    });
+    app.request(recipe("solo"));
+    app.pump_for(Duration::from_millis(300));
+    assert!(app.tabs("lab").is_empty());
+    assert!(app.sessions().is_empty());
+
+    app.mark("down", false);
+    app.click_banner_action("lab", "retry");
+
+    app.wait_until("the Recipe's Tab", |app| app.tabs("lab") == ["notes"]);
+    app.wait_for_prompt("lab");
+    assert_eq!(
+        app.sessions(),
+        ["notes (solo/notes)"],
+        "no Session of its own"
+    );
+    let lab = app.window("lab");
+    assert!(
+        app.client
+            .connection(lab)
+            .unwrap()
+            .recipes_waiting()
+            .is_empty()
+    );
 }
 
 #[test]

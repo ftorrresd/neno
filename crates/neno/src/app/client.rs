@@ -369,6 +369,14 @@ impl Client {
         }
     }
 
+    /// A Host window's Connection, to drive it (tests).
+    pub fn connection_mut(&mut self, window: WindowId) -> Option<&mut Connection> {
+        match self.windows.get_mut(&window) {
+            Some(AppWindow::Host(connection)) => Some(connection),
+            _ => None,
+        }
+    }
+
     /// Every Host's window.
     pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Connection)> {
         self.windows.iter().filter_map(|(id, window)| match window {
