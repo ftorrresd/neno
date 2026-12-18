@@ -55,10 +55,11 @@ fn quick() -> ReconnectPolicy {
     }
 }
 
-/// A tag no other test in this process uses.
+/// A tag no other test uses, in this process or another.
 fn unique_tag(name: &str) -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    format!("{name}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{name}-{}-{next}", std::process::id())
 }
 
 /// A Connection of the Client `name`, connected, and the tag that marks
