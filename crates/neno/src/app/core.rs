@@ -92,6 +92,18 @@ impl HostLink {
             .await
             .map_err(message)
     }
+
+    /// How to start the Host's transfer channels (for Drops and
+    /// Transfers): those of the Release new Sessions use, on this
+    /// Connection's SSH connection. And whether that `neno-server` can Drop
+    /// folders whole.
+    pub async fn transfer_launcher(&self) -> Result<(Launcher, bool), String> {
+        let bridge = self.connection.bridge().await.map_err(message)?;
+        Ok((
+            bridge.launcher().clone(),
+            bridge.server().has(neno_proto::capability::DROP_FOLDERS),
+        ))
+    }
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -287,6 +299,9 @@ pub(crate) enum Message {
         menu: u64,
         result: Result<Vec<SessionSummary>, String>,
     },
+    /// A Drop finished copying (or failed): its path on the Host goes to
+    /// the Session it was dropped on, if that is still safe.
+    Dropped(super::connection::DropDone),
 }
 
 /// One window's messages from the client core. Posting wakes the event
