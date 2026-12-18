@@ -146,11 +146,18 @@ fn click_menu_item(window: &mut Window, index: usize) {
 #[test]
 fn a_background_tab_gets_a_marker_and_a_desktop_notification() {
     let mut window = window();
-    // The first Tab's program asks for attention once the second Tab is
-    // shown.
-    window.type_text("sleep 1.5; printf '\\e]777;notify;Agent;Needs your input\\a'\r");
+    // The first Tab's program asks for attention once the test says so,
+    // after the second Tab is shown (a sleep raced a slow new Tab).
+    let signal = tempfile::tempdir().unwrap();
+    let go = signal.path().join("go");
+    window.type_text(&format!(
+        "until [ -e '{}' ]; do sleep 0.05; done; \
+         printf '\\e]777;notify;Agent;Needs your input\\a'\r",
+        go.display()
+    ));
     new_tab(&mut window);
     assert_eq!(markers(&window), [false, false]);
+    std::fs::write(&go, "").unwrap();
 
     window.wait_until("the first Tab's marker", |w| markers(w) == [true, false]);
     let notified = window.notified();

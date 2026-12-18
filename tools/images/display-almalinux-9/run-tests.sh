@@ -1,9 +1,12 @@
 #!/bin/sh
-# The platform smoke tests, inside the display image (`cargo xtask ci
-# display`):  run-tests.sh EXECUTABLE...
+# The display tests, inside the display image (`cargo xtask ci display`):
+#   run-tests.sh EXECUTABLE...
 # Each executable is one of neno-platform's display tests (named after the
-# test, with Cargo's hash). The x11_* tests and wayland_smoke start their
-# own Xvfb (and Weston); `display` runs once under Xvfb (X11) and once under
+# test, with Cargo's hash), or `neno:PATH`, neno's own display test, which
+# also needs a container Host (xtask runs it on the machine's network with
+# NENO_CONTAINER_TESTS, NENO_SERVER_BIN and podman-remote's CONTAINER_HOST
+# set). The x11_* tests and wayland_smoke start their own Xvfb (and
+# Weston); `display` and neno's run once under Xvfb (X11) and once under
 # headless Weston (Wayland), `clipboard` under Xvfb. A test that says it
 # was skipped fails here: every tool it needs is in the image.
 set -u
@@ -45,7 +48,7 @@ run() {
 under_xvfb() {
     test=$1
     exe=$2
-    Xvfb :7 -nolisten tcp -noreset -screen 0 1280x800x24 >/dev/null 2>&1 &
+    Xvfb :7 -nolisten tcp -nolisten local -noreset -screen 0 1280x800x24 >/dev/null 2>&1 &
     xvfb=$!
     if wait_for /tmp/.X11-unix/X7; then
         run "$test on Xvfb" env DISPLAY=:7 "$exe"
@@ -74,6 +77,13 @@ under_headless_weston() {
 }
 
 for exe; do
+    case $exe in
+        neno:*)
+            under_xvfb neno-display "${exe#neno:}"
+            under_headless_weston neno-display "${exe#neno:}"
+            continue
+            ;;
+    esac
     test=$(basename "$exe" | sed 's/-[0-9a-f]*$//')
     case $test in
         display)
