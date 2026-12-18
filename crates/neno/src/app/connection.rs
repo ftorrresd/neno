@@ -17,6 +17,8 @@
 //! - `palette.rs`: the command palette.
 //! - `theme_picker.rs`: the Theme picker (`theme.choose`), a value step of
 //!   the palette that previews each Theme in the window.
+//! - `releases.rs`: the Update prompt and command, Moves, and Sessions
+//!   lost while the Host kept running.
 //! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
 //!   coming back when neno starts.
 //! - `login.rs`: the Connection's state as the window shows it, and the
@@ -32,6 +34,7 @@
 mod login;
 mod palette;
 mod recipes;
+mod releases;
 mod restore;
 mod run_again;
 mod tabs;
@@ -191,6 +194,8 @@ pub struct Connection {
     theme_problem: Option<String>,
     /// The Tab whose Session the open rename dialog renames.
     renaming: Option<u64>,
+    /// The Sessions lost while the Host kept running, for their details.
+    logout_report: Option<neno_client_core::diagnostics::LogoutReport>,
     /// The open dialog that isn't the rename dialog: Terminate's
     /// confirmation, or the config file's location.
     dialog: Option<WindowDialog>,
@@ -302,6 +307,7 @@ impl Connection {
             config_problem: None,
             theme_problem: None,
             renaming: None,
+            logout_report: None,
             dialog: None,
             config_path: None,
             menu: None,
@@ -633,6 +639,9 @@ impl Connection {
                 Message::PaletteSessions { palette, result } => {
                     self.palette_listed(palette, result);
                 }
+                Message::Updated(result) => self.updated(result, surface),
+                Message::MoveFailed { offer, error } => self.move_failed(&offer, &error, surface),
+                Message::LogoutReport(report) => self.lost_sessions(report, surface),
                 Message::Restorable(result) => self.restore_tabs(result, surface),
                 Message::Dropped(done) => self.dropped(done, surface),
                 Message::RecipeSessions {
@@ -749,6 +758,8 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
+            ids::SERVER_UPDATE => self.update_server(surface),
+            ids::SESSION_MOVE => self.start_move_of_active_tab(surface),
             ids::SESSION_TERMINATE => {
                 if let Some(active) = self.active {
                     self.terminate(active);
@@ -772,12 +783,11 @@ impl Connection {
     fn command_context(&self) -> Context {
         Context {
             host_connected: self.state == ConnectionState::Connected,
-            // Moves (30) fill in the rest.
             tab: self.active_tab().map(|tab| TabContext {
                 read_only: tab.read_only(),
                 session_name: tab.name().map(str::to_owned),
                 recipe_tab: self.recipe_tab().is_some(),
-                ..TabContext::default()
+                move_to: self.tab_move_offer(tab).map(|offer| offer.to),
             }),
         }
     }

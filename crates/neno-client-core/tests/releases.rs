@@ -732,6 +732,8 @@ fn moves_a_session_onto_the_newer_release(distro: Distro) {
             }
         );
         assert_eq!(offer.action(), format!("Move to neno-server {new}"));
+        // The same from what was last heard of the Session (a Tab's).
+        assert_eq!(newer.known_move_offer(&id), Some(offer.clone()));
         assert!(
             offer.warning().contains("ends the programs running in it"),
             "{}",
@@ -754,6 +756,7 @@ fn moves_a_session_onto_the_newer_release(distro: Distro) {
         let listed = newer.list_sessions().await.unwrap();
         assert_eq!(find(&listed, &id).release_id, new);
         assert_eq!(newer.move_offer(find(&listed, &id)), None);
+        assert_eq!(newer.known_move_offer(&id), None);
 
         let mut session = newer.attach(&id, sized()).await.unwrap();
         run(&mut session, "echo after-$((5*5))", "after-25").await;

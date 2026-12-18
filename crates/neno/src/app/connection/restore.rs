@@ -86,7 +86,21 @@ impl Connection {
     /// Tab (or a Recipe's) opens one on a new Session. A restored Host
     /// that can't be reached at start keeps its Tabs to restore until its
     /// Connection gets through.
+    ///
+    /// An Update to decide about is asked first (ticket 30), except in a
+    /// window opened for a Recipe, whose Tabs start at once.
     pub(super) fn reached(&mut self, surface: &mut dyn Surface) {
+        if self.has_recipe_parts() {
+            self.report_lost_sessions();
+        } else if self.ask_about_update(surface) {
+            return;
+        }
+        self.start_sessions(surface);
+    }
+
+    /// Starts the window's first Sessions: a Recipe's parts, the restored
+    /// Tabs, else a new Session.
+    pub(super) fn start_sessions(&mut self, surface: &mut dyn Surface) {
         if self.has_recipe_parts() {
             self.start_recipe_parts();
         }

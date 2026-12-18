@@ -12,7 +12,10 @@ use neno_client_core::config::Host;
 use neno_client_core::connection::{
     Connection as HostConnection, ConnectionOptions, ConnectionState, ReconnectPolicy,
 };
-use neno_client_core::releases::{HostSessionsOptions, UpdateDecision};
+use neno_client_core::diagnostics::LogoutReport;
+use neno_client_core::releases::{
+    Availability, ConfirmedMove, HostSessionsOptions, MoveOffer, UpdateDecision,
+};
 use neno_client_core::ssh::{ChangedHostKey, KnownHosts, Passwords, Prompter, SshConfig};
 
 use super::prompts::Prompt;
@@ -91,6 +94,69 @@ impl HostLink {
             .attach(session_id, options)
             .await
             .map_err(message)
+    }
+
+    /// Whether the user has an Update to decide about. Bridges started on
+    /// this computer have no Releases to Update.
+    pub fn decision(&self) -> UpdateDecision {
+        match self.connection.sessions() {
+            Some(sessions) => sessions.decision(),
+            None => UpdateDecision::UpToDate,
+        }
+    }
+
+    /// Updates the Host to the Client's Release (asked or not) and returns
+    /// that Release's ID.
+    pub async fn update(&self) -> Result<String, String> {
+        match self.connection.sessions() {
+            Some(sessions) => sessions
+                .update()
+                .await
+                .map(|installed| installed.release_id)
+                .map_err(message),
+            None => Err("this Host's bridge runs without installed Releases, \
+                 so there is nothing to Update"
+                .to_owned()),
+        }
+    }
+
+    /// Records that the user declined the Update offered.
+    pub async fn decline_update(&self, never_ask: bool) -> Result<(), String> {
+        match self.connection.sessions() {
+            Some(sessions) => sessions.decline_update(never_ask).await.map_err(message),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether this Client can attach a Session that runs on `release`.
+    pub fn availability(&self, release: &str) -> Availability {
+        match self.connection.sessions() {
+            Some(sessions) => sessions.availability(release),
+            None => Availability::Attachable,
+        }
+    }
+
+    /// The Move to offer for a listed Session.
+    pub fn move_offer(&self, session: &SessionSummary) -> Option<MoveOffer> {
+        self.connection.sessions()?.move_offer(session)
+    }
+
+    /// The Move to offer for the Session of a Tab (attached through here).
+    pub fn known_move_offer(&self, session_id: &str) -> Option<MoveOffer> {
+        self.connection.sessions()?.known_move_offer(session_id)
+    }
+
+    /// Moves a Session onto the Release new Sessions use.
+    pub async fn move_session(&self, confirmed: ConfirmedMove) -> Result<SessionSummary, String> {
+        match self.connection.sessions() {
+            Some(sessions) => sessions.move_session(confirmed).await.map_err(message),
+            None => Err("this Host has no other Release to Move to".to_owned()),
+        }
+    }
+
+    /// The Sessions lost while the Host kept running, and why.
+    pub async fn logout_report(&self) -> Result<Option<LogoutReport>, String> {
+        self.connection.logout_report().await.map_err(message)
     }
 
     /// How to start the Host's transfer channels (for Drops and
@@ -182,27 +248,13 @@ pub(crate) struct LinkSettings {
 }
 
 /// What the user is told when a Host is reached: ssh_config directives
-/// neno doesn't honour, an Update to ask about.
+/// neno doesn't honour (an Update is the window's to ask about).
 pub(crate) fn connected_warnings(connection: &HostConnection) -> Vec<String> {
-    let mut warnings: Vec<String> = connection
+    connection
         .warnings()
         .iter()
         .map(ToString::to_string)
-        .collect();
-    // The Update prompt comes with ticket 30; until then new Sessions run
-    // on the Release already there.
-    if let Some(sessions) = connection.sessions()
-        && let UpdateDecision::Ask {
-            installed,
-            update_to,
-        } = sessions.decision()
-    {
-        warnings.push(format!(
-            "neno-server {installed} runs there; Updating it to {update_to} \
-             comes with a later version of neno's window"
-        ));
-    }
-    warnings
+        .collect()
 }
 
 /// The client core's runtime and how to reach Hosts. One per app.
@@ -293,6 +345,12 @@ pub(crate) enum Message {
         tab: u64,
         result: Result<Box<AttachedSession>, String>,
     },
+    /// Updating the Host finished: the Release new Sessions use now.
+    Updated(Result<String, String>),
+    /// A Move didn't happen (the Tab attaches the Session where it is).
+    MoveFailed { offer: MoveOffer, error: String },
+    /// Sessions were lost while the Host kept running.
+    LogoutReport(LogoutReport),
     /// A Recipe's part on this Host found out whether opening it would
     /// create a Session with commands to run.
     RecipeChecked { part: u64, runs_commands: bool },

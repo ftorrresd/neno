@@ -31,6 +31,8 @@ pub(super) enum WindowDialog {
     Terminate { tab: u64, session_id: String },
     /// Shows the config file's path.
     ConfigPath(PathBuf),
+    /// An Update, a Move or lost Sessions (`releases.rs`).
+    Release(super::releases::Asking),
 }
 
 impl Connection {
@@ -178,7 +180,7 @@ impl Connection {
     }
 
     /// Opens `dialog` in place of any other dialog or menu.
-    fn open_window_dialog(
+    pub(super) fn open_window_dialog(
         &mut self,
         purpose: WindowDialog,
         dialog: Dialog,
@@ -203,6 +205,9 @@ impl Connection {
             }
             (Some(WindowDialog::ConfigPath(path)), COPY_PATH) => {
                 surface.set_clipboard(Clipboard::Standard, path.to_string_lossy().into_owned());
+            }
+            (Some(WindowDialog::Release(asking)), button) => {
+                self.release_dialog_pressed(asking, button, surface);
             }
             _ => {}
         }

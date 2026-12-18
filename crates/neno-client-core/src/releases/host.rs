@@ -484,13 +484,27 @@ impl HostSessions {
     /// an Interrupted one, which attaching Recovers onto that Release
     /// anyway.
     pub fn move_offer(&self, session: &SessionSummary) -> Option<MoveOffer> {
+        self.offer(&session.session_id, &Known::from(session))
+    }
+
+    /// The Move this Client can offer for the Session `session_id`, as
+    /// [`HostSessions::move_offer`] would, from what was last heard of it
+    /// (listed, created, attached or Moved through this `HostSessions`);
+    /// `None` if nothing was. For a Session shown in a Tab, which was
+    /// attached through here.
+    pub fn known_move_offer(&self, session_id: &str) -> Option<MoveOffer> {
+        let known = self.state().sessions.get(session_id).cloned()?;
+        self.offer(session_id, &known)
+    }
+
+    fn offer(&self, session_id: &str, known: &Known) -> Option<MoveOffer> {
         let to = self.release_for_new_sessions()?;
-        (session.state == SessionState::Running
-            && compare(&session.release_id, &to).is_lt()
+        (known.state == SessionState::Running
+            && compare(&known.release, &to).is_lt()
             && self.availability(&to).is_attachable())
         .then(|| MoveOffer {
-            session_id: session.session_id.clone(),
-            from: session.release_id.clone(),
+            session_id: session_id.to_owned(),
+            from: known.release.clone(),
             to,
         })
     }

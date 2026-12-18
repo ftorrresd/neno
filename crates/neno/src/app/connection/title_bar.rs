@@ -12,7 +12,7 @@ use neno_vt::Mods;
 
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Connection, Next, login};
+use super::{Connection, Next, login, releases};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
@@ -87,7 +87,7 @@ impl Connection {
                 }
             }
             UiAction::DialogCancelled => {
-                self.close_dialog(surface);
+                self.dialog_cancelled(surface);
                 if self.close_requested {
                     return Next::Close;
                 }
@@ -104,6 +104,10 @@ impl Connection {
                 id: TAB_BANNER,
                 action: TAKE_BACK,
             } => self.take_control(surface),
+            UiAction::BannerAction {
+                id: releases::LOGOUT_BANNER,
+                action: releases::DETAILS,
+            } => self.show_lost_sessions(surface),
             UiAction::BannerAction {
                 id: login::CONNECTION_BANNER,
                 action,
