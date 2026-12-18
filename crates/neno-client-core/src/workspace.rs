@@ -144,7 +144,7 @@ impl Workspace {
     /// Loads the Workspace saved at `path`. No file means an empty
     /// Workspace.
     pub fn load(path: &Path) -> Result<Workspace, WorkspaceError> {
-        let text = match std::fs::read(path) {
+        let text = match crate::atomic_file::read_capped(path, crate::atomic_file::MAX_STATE_LEN) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Workspace::default()),
             Err(source) => {

@@ -125,7 +125,7 @@ pub fn read_themes_folder(dir: &Path) -> std::io::Result<ThemesFolder> {
             }
             continue;
         }
-        let contents = match std::fs::read(&path) {
+        let contents = match read_capped(&path) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => text,
                 Err(_) => {
@@ -283,4 +283,23 @@ impl ThemeCatalogue {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// The largest Theme file read: a Theme is a few KiB of text.
+const MAX_THEME_FILE_LEN: u64 = 1024 * 1024;
+
+/// Reads a Theme file of at most [`MAX_THEME_FILE_LEN`] bytes.
+fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_THEME_FILE_LEN + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_THEME_FILE_LEN {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("the file is larger than {} KiB", MAX_THEME_FILE_LEN / 1024),
+        ));
+    }
+    Ok(bytes)
 }

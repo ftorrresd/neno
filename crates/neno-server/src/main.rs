@@ -87,7 +87,7 @@ enum Command {
         replay_buffer: usize,
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value_t = worker::DEFAULT_STORAGE_QUOTA)]
+        #[arg(long, default_value_t = worker::DEFAULT_STORAGE_QUOTA, value_parser = session_quota())]
         storage_quota: u64,
         #[arg(long, default_value_t = default_snapshot_interval_ms())]
         snapshot_interval_ms: u64,
@@ -173,7 +173,7 @@ enum SessionCommand {
         name: Option<String>,
         /// The most bytes the Session's saved state (its screen, scrollback
         /// and history) may take on disk.
-        #[arg(long, default_value_t = worker::DEFAULT_STORAGE_QUOTA)]
+        #[arg(long, default_value_t = worker::DEFAULT_STORAGE_QUOTA, value_parser = session_quota())]
         storage_quota: u64,
         /// How often, at most, a snapshot of a changing screen is saved
         /// (for tests).
@@ -331,6 +331,12 @@ fn main() -> ExitCode {
         Command::Neno { args } => in_session::run(args),
         Command::ExecShell { shell, args } => worker::shell::exec_login_shell(&shell, &args),
     }
+}
+
+/// A Session's storage quota: no saved file may grow past what a reader
+/// takes in ([`saved::MAX_FILE_LEN`]).
+fn session_quota() -> clap::builder::RangedU64ValueParser<u64> {
+    clap::value_parser!(u64).range(1..=saved::MAX_FILE_LEN)
 }
 
 fn version(sha256: bool) -> ExitCode {

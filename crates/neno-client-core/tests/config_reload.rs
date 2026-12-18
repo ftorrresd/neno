@@ -267,3 +267,17 @@ fn a_bad_keys_table_keeps_the_last_good_key_bindings() {
     assert_eq!(live.reload(), Reload::Applied);
     assert_eq!(shown_key(&live).as_deref(), Some("Ctrl+O"));
 }
+
+#[test]
+fn a_config_file_too_large_to_be_one_is_refused_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    // Sparse: 1 GiB that takes no room.
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(1 << 30)
+        .unwrap();
+    let live = neno_client_core::config::LiveConfig::load_with_ssh_config(&path, None);
+    let problem = live.problem().expect("a problem").to_string();
+    assert!(problem.contains("larger than"), "{problem}");
+}

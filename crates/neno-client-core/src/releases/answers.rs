@@ -92,7 +92,7 @@ impl UpdateAnswers {
 
     /// Loads the answers saved at `path`. No file means no answers.
     pub fn load(path: &Path) -> Result<UpdateAnswers, AnswersError> {
-        let text = match std::fs::read(path) {
+        let text = match crate::atomic_file::read_capped(path, crate::atomic_file::MAX_STATE_LEN) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(UpdateAnswers::default());

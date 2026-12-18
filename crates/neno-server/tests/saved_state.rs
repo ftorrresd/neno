@@ -557,3 +557,36 @@ fn a_worker_killed_at_any_moment_leaves_a_consistent_saved_screen() {
         eprintln!("run {n}: killed after {delay} ms at {last}");
     }
 }
+
+/// A saved file larger than any neno-server writes (here a sparse 2 GiB
+/// journal) is refused, not read into memory, and so is a huge
+/// `session.json`.
+#[test]
+fn saved_files_larger_than_neno_server_writes_are_refused_unread() {
+    let sandbox = Sandbox::new();
+    let (session, journal) = killed_session_with_two_outputs(&sandbox);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&journal)
+        .unwrap()
+        .set_len(2 << 30)
+        .unwrap();
+    let started = std::time::Instant::now();
+    let output = export(&sandbox, &session);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr.contains("more than neno-server writes"), "{stderr}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    let record = session_dir(&sandbox, &session).join("session.json");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&record)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let output = export(&sandbox, &session);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr.contains("more than neno-server writes"), "{stderr}");
+}

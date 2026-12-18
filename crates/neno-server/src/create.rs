@@ -123,7 +123,7 @@ pub fn recover_worker(
         saving: record
             .limits
             .map_or_else(SavingOptions::default, |limits| SavingOptions {
-                storage_quota: limits.storage_quota,
+                storage_quota: limits.storage_quota.min(crate::saved::MAX_FILE_LEN),
                 snapshot_interval: Duration::from_millis(limits.snapshot_interval_ms),
             }),
         // Recovery never runs commands again (ADR 0017).

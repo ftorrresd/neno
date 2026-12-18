@@ -1,5 +1,6 @@
 //! Replacing a file atomically: readers see the old contents or the new,
-//! never a mix, and a crash leaves one of the two.
+//! never a mix, and a crash leaves one of the two. And reading such a file
+//! back with a cap on its size, since anything may have written it.
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Write};
@@ -55,4 +56,35 @@ fn create_temporary(path: &Path, mode: u32) -> io::Result<(PathBuf, File)> {
             Err(error) => return Err(error),
         }
     }
+}
+
+/// The largest config file neno reads (it is text the user writes).
+pub(crate) const MAX_CONFIG_LEN: u64 = 4 * 1024 * 1024;
+
+/// The largest state file of neno's own (the Workspace, the Update
+/// answers) it reads: what it writes is far smaller.
+pub(crate) const MAX_STATE_LEN: u64 = 16 * 1024 * 1024;
+
+/// Reads a whole file of at most `limit` bytes; a longer one is
+/// [`ErrorKind::InvalidData`], and no more than `limit` bytes of it are
+/// read.
+pub(crate) fn read_capped(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("the file is larger than {} KiB", limit / 1024),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// [`read_capped`] for UTF-8 text.
+pub(crate) fn read_text_capped(path: &Path, limit: u64) -> io::Result<String> {
+    String::from_utf8(read_capped(path, limit)?)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidData, "the file is not UTF-8 text"))
 }

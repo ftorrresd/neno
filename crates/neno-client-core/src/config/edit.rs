@@ -314,7 +314,7 @@ impl From<&[&str]> for EditValue {
 
 /// The file's text; `None` if there is no file.
 fn read(path: &Path) -> Result<Option<String>, EditError> {
-    match std::fs::read_to_string(path) {
+    match crate::atomic_file::read_text_capped(path, crate::atomic_file::MAX_CONFIG_LEN) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(source) => Err(EditError::Read {
