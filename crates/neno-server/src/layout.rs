@@ -16,7 +16,6 @@
 //! is 0700 and every file 0600.
 
 use std::env;
-use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -124,7 +123,20 @@ fn machine_key() -> String {
     if let Some(id) = env::var_os(MACHINE_ID_OVERRIDE).filter(|id| !id.is_empty()) {
         return file_name_safe(id.as_bytes());
     }
-    for path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
+    let uname = rustix::system::uname();
+    machine_key_from(
+        &[
+            Path::new("/etc/machine-id"),
+            Path::new("/var/lib/dbus/machine-id"),
+        ],
+        uname.nodename().to_bytes(),
+    )
+}
+
+/// The first of `id_files` that holds a machine ID, else
+/// `host-<hostname>`.
+fn machine_key_from(id_files: &[&Path], hostname: &[u8]) -> String {
+    for path in id_files {
         if let Ok(id) = fs::read_to_string(path) {
             let id = id.trim();
             if !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -132,9 +144,7 @@ fn machine_key() -> String {
             }
         }
     }
-    let uname = rustix::system::uname();
-    let hostname = OsStr::from_bytes(uname.nodename().to_bytes());
-    format!("host-{}", file_name_safe(hostname.as_bytes()))
+    format!("host-{}", file_name_safe(hostname))
 }
 
 /// `name` with every byte but `[A-Za-z0-9._-]` replaced by `_`, and no
@@ -183,4 +193,33 @@ pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_machine_id_the_hostname_names_the_machine() {
+        let dir = std::env::temp_dir().join(format!("neno-layout-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing");
+        // The container Hosts' /etc/machine-id is empty.
+        let empty = dir.join("empty");
+        fs::write(&empty, "\n").unwrap();
+        let garbage = dir.join("garbage");
+        fs::write(&garbage, "not an ID\n").unwrap();
+        let id = dir.join("id");
+        fs::write(&id, "0123456789ABCDEF0123456789abcdef\n").unwrap();
+
+        let key = |files: &[&Path], hostname: &[u8]| machine_key_from(files, hostname);
+        assert_eq!(key(&[&missing, &empty], b"build-01"), "host-build-01");
+        assert_eq!(key(&[&garbage], b"..odd host/name"), "host-odd_host_name");
+        assert_eq!(
+            key(&[&empty, &id], b"build-01"),
+            "0123456789abcdef0123456789abcdef",
+            "the second file when the first holds none"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
