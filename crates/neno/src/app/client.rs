@@ -22,6 +22,7 @@ use super::connection::{Closing, Connection, Next, PaletteHost, WindowRequest};
 use super::core::{Connector, Core, Wake};
 use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
+use super::notify::{DesktopNotifications, Notifier};
 use super::recent::RecentList;
 use super::surface::Surface;
 use crate::instance::{Listener, Opening};
@@ -92,6 +93,7 @@ pub struct Client {
     instance: Option<Listener>,
     /// What other `neno` processes asked for.
     requests: Arc<Mutex<Vec<Opening>>>,
+    notifier: Arc<dyn Notifier>,
 }
 
 impl Client {
@@ -114,7 +116,15 @@ impl Client {
             closing: Vec::new(),
             instance: None,
             requests: Arc::new(Mutex::new(Vec::new())),
+            notifier: Arc::new(DesktopNotifications::new()),
         }
+    }
+
+    /// Sends Alerts' desktop notifications to `notifier` instead of the
+    /// desktop's notification service.
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Client {
+        self.notifier = notifier;
+        self
     }
 
     /// Uses the config file's configuration, reloading it whenever it is
@@ -165,7 +175,7 @@ impl Client {
     pub fn start(&mut self, desktop: &mut dyn Desktop, wake: Wake) {
         let connector = self.connector.take().expect("started once");
         match Core::new(connector, wake.clone()) {
-            Ok(core) => self.core = Some(core),
+            Ok(core) => self.core = Some(core.with_notifier(self.notifier.clone())),
             Err(error) => {
                 eprintln!("neno: cannot start the client core: {error}");
                 desktop.exit();

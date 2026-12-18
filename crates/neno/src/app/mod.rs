@@ -49,6 +49,10 @@
 //!   command is the window's, and every other key goes to the terminal
 //!   (ADR 0016). [`Connection`] runs commands in `run_command`, where each
 //!   command's ticket adds its own.
+//! - Alerts (a Session's bell or notification sequence) mark the Tab and
+//!   go to the desktop through a [`Notifier`] unless the user is looking
+//!   at the Tab; [`DesktopNotifications`] speaks D-Bus to the desktop's
+//!   notification service on a thread of its own.
 
 mod client;
 mod commands;
@@ -58,6 +62,7 @@ mod core;
 mod host_picker;
 mod input;
 mod look;
+mod notify;
 mod recent;
 mod surface;
 mod tab;
@@ -70,5 +75,6 @@ pub use connection::{Closing, Connection, Next, PaletteHost, WindowRequest};
 pub use core::{Connector, Core, Wake};
 pub use host_picker::{HostChoices, PickerNext, PickerWindow};
 pub use look::Look;
+pub use notify::{DesktopNotification, DesktopNotifications, Notifier};
 pub use recent::RecentList;
 pub use surface::Surface;

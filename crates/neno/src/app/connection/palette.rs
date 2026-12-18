@@ -292,7 +292,9 @@ impl Connection {
                 None => format!("{host}/tab-{}", tab.id),
             };
             let mut candidate = Candidate::new(ItemKey::new(ItemKind::Tab, key), label.as_str());
-            let mut item = PickerItem::new(label.as_str()).in_group(TABS);
+            let mut item = PickerItem::new(label.as_str())
+                .in_group(TABS)
+                .with_alert(tab.alert);
             // A named Tab also matches on its terminal title, shown beside it.
             if let Some(title) = tab.title().filter(|title| *title != label) {
                 candidate = candidate.with_text(title);
@@ -318,7 +320,8 @@ impl Connection {
                     candidate: Candidate::new(key, title.as_str()),
                     item: PickerItem::new(title)
                         .in_group(SESSIONS)
-                        .with_detail(detail),
+                        .with_detail(detail)
+                        .with_alert(!session.alerts.is_empty()),
                     row: Row::Session {
                         session_id: session.session_id.clone(),
                         name: session.name.clone(),

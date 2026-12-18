@@ -4,11 +4,14 @@
 //! watched without a display.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use neno::app::{AppConfig, Closing, Connection, Connector, Core, Look, Next, Surface};
+use neno::app::{
+    AppConfig, Closing, Connection, Connector, Core, DesktopNotification, Look, Next, Notifier,
+    Surface,
+};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::Host;
 use neno_platform::{Clipboard, Event};
@@ -80,9 +83,21 @@ impl Surface for Headless {
     }
 }
 
+/// Keeps the desktop notifications a window sends, instead of showing them.
+#[derive(Default)]
+pub struct Notifications(Mutex<Vec<DesktopNotification>>);
+
+impl Notifier for Notifications {
+    fn notify(&self, notification: DesktopNotification) {
+        self.0.lock().unwrap().push(notification);
+    }
+}
+
 /// A window on a Host on this computer.
 pub struct Window {
     pub host: LocalHost,
+    /// The desktop notifications the window sent.
+    pub notifications: Arc<Notifications>,
     _core: Core,
     wakes: Receiver<()>,
     pub surface: Headless,
@@ -119,6 +134,8 @@ impl Window {
             }),
         )
         .expect("start the client core");
+        let notifications = Arc::new(Notifications::default());
+        let core = core.with_notifier(notifications.clone());
         let mut surface = Headless::new(width, height);
         let connection = Connection::open(
             &core,
@@ -129,6 +146,7 @@ impl Window {
         );
         let mut window = Window {
             host: local,
+            notifications,
             _core: core,
             wakes,
             surface,
@@ -162,6 +180,11 @@ impl Window {
     pub fn key(&mut self, key: KeyEvent) {
         self.event(Event::Key(key.clone()));
         self.event(Event::Key(release(&key)));
+    }
+
+    /// The desktop notifications sent so far.
+    pub fn notified(&self) -> Vec<DesktopNotification> {
+        self.notifications.0.lock().unwrap().clone()
     }
 
     /// Hands `event` to the window, then answers clipboard reads and draws,
