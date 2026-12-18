@@ -28,6 +28,7 @@ mod keyboard;
 mod libraries;
 mod pacing;
 mod pointer;
+mod repaint;
 mod runner;
 mod window;
 

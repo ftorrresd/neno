@@ -13,6 +13,7 @@ mod package;
 mod perf;
 mod smoke;
 mod toolchains;
+mod walkthrough;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -100,6 +101,13 @@ commands:
                                    a container Host (neno-display), under Xvfb and
                                    Weston, built in the builder image and run in the
                                    AlmaLinux 9 display image (podman)
+  ci walkthrough [--distro NAME]... [--screens DIR]
+                                   the live walkthrough: a release neno with the
+                                   server embedded, on a private Xvfb against
+                                   container Hosts, driven through XTEST and XDND,
+                                   with screenshots (every step on almalinux-9,
+                                   steps 1-3 on other distros named); needs
+                                   podman and Xvfb here
 ";
 
 fn main() -> ExitCode {
@@ -127,6 +135,7 @@ fn main() -> ExitCode {
         ["smoke", dir] => smoke::smoke(Path::new(dir)),
         ["checklist", rest @ ..] => checklist::checklist(rest),
         ["ci", "display", rest @ ..] => display::ci_display(rest),
+        ["ci", "walkthrough", rest @ ..] => walkthrough::ci_walkthrough(rest),
         ["ci", "release", rest @ ..] => package::package(rest).and_then(|dir| smoke::smoke(&dir)),
         _ => Err(USAGE.to_owned()),
     };

@@ -29,6 +29,7 @@ pub const DISPLAY_TESTS: &[&str] = &[
     "clipboard",
     "x11_input",
     "x11_drop",
+    "x11_expose",
     "x11_image_paste",
     "wayland_smoke",
 ];

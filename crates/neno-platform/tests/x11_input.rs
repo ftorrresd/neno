@@ -1,10 +1,10 @@
 //! X11 input smoke test (spec, Seam 3): real key and pointer events from
 //! an X server reach the app as neno's events. A private Xvfb (no TCP)
 //! gets a US International keyboard with a compose key; XTEST types on it
-//! and moves and clicks the pointer in a window. Checked: physical keys
+//! and moves, clicks and drags the pointer in a window. Checked: physical keys
 //! with their side, Kitty keyboard protocol reports of them, dead keys and
 //! compose sequences (through libxkbcommon without an input method, and
-//! through XIM with one), buttons and the wheel.
+//! through XIM with one), buttons, the wheel and a drag.
 //!
 //! Skipped unless `NENO_DISPLAY_TESTS=1`, and when `Xvfb` or `xkbcomp`
 //! isn't installed. The test runs itself again as the app, on the private
@@ -51,6 +51,9 @@ const MENU: u8 = 135; // Multi_key
 
 /// Where in the window the pointer goes.
 const AT: (i16, i16) = (50, 40);
+
+/// How many 5-pixel steps a drag takes.
+const DRAG_STEPS: i16 = 8;
 
 fn main() {
     if std::env::var_os("NENO_DISPLAY_TESTS").is_none_or(|v| v != "1") {
@@ -144,7 +147,7 @@ fn find(program: &str) -> Option<PathBuf> {
 #[derive(Default)]
 struct Seen {
     /// 0: keys without an input method; 1: with one (XIM); 2: pointer;
-    /// 3: done.
+    /// 3: a drag; 4: done.
     phase: u8,
     events: Vec<(u8, Event)>,
 }
@@ -172,7 +175,7 @@ impl App for Recorder {
         let seen = self.seen.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(30));
-            seen.lock().unwrap().phase = 3;
+            seen.lock().unwrap().phase = 4;
             waker.wake();
         });
     }
@@ -196,7 +199,7 @@ impl App for Recorder {
             let id = self.window.unwrap();
             platform.window(id).unwrap().enable_ime((0, 0, 10, 20));
         }
-        if phase >= 3 {
+        if phase >= 4 {
             platform.exit();
         }
     }
@@ -286,7 +289,19 @@ fn script(seen: &Mutex<Seen>, waker: &Waker) {
         fake(x11rb::protocol::xproto::BUTTON_PRESS_EVENT, button, 0, 0);
         fake(x11rb::protocol::xproto::BUTTON_RELEASE_EVENT, button, 0, 0);
     }
+    // A drag.
     next_phase(3);
+    fake(x11rb::protocol::xproto::BUTTON_PRESS_EVENT, 1, 0, 0);
+    for step in 1..=DRAG_STEPS {
+        fake(
+            x11rb::protocol::xproto::MOTION_NOTIFY_EVENT,
+            0,
+            x + step * 5,
+            y,
+        );
+    }
+    fake(x11rb::protocol::xproto::BUTTON_RELEASE_EVENT, 1, 0, 0);
+    next_phase(4);
 }
 
 /// The app's top-level window: the only one mapped (no window manager).
@@ -462,4 +477,37 @@ fn check(events: &[(u8, Event)]) {
         "{}",
         dump()
     );
+
+    // Phase 3: a drag comes as the press, every move with the button held,
+    // and the release where it ended (what selecting text needs).
+    let drag: Vec<_> = events
+        .iter()
+        .filter(|(p, _)| *p == 3)
+        .filter_map(|(_, e)| match e {
+            Event::Pointer { event, .. } => Some(*event),
+            _ => None,
+        })
+        .collect();
+    let mut expected = vec![PointerEvent::Pressed {
+        x,
+        y,
+        button: PointerButton::Left,
+        time: match drag.first() {
+            Some(PointerEvent::Pressed { time, .. }) => *time,
+            _ => Duration::ZERO,
+        },
+    }];
+    let end = x + f64::from(DRAG_STEPS) * 5.0;
+    for step in 1..=DRAG_STEPS {
+        expected.push(PointerEvent::Moved {
+            x: x + f64::from(step) * 5.0,
+            y,
+        });
+    }
+    expected.push(PointerEvent::Released {
+        x: end,
+        y,
+        button: PointerButton::Left,
+    });
+    assert_eq!(drag, expected, "phase 3: {}", dump());
 }
