@@ -355,14 +355,21 @@ impl<A: App> ApplicationHandler for Runner<A> {
             return;
         };
         let event = match event {
-            WindowEvent::SurfaceResized(size) => Event::Resized {
-                width: size.width,
-                height: size.height,
-            },
+            WindowEvent::SurfaceResized(size) => {
+                window.repaint.lost();
+                Event::Resized {
+                    width: size.width,
+                    height: size.height,
+                }
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                window.repaint.lost();
                 Event::ScaleChanged(scale_factor)
             }
             WindowEvent::RedrawRequested => {
+                // One the window didn't ask for (an X11 Expose) puts the
+                // whole next frame on screen.
+                window.repaint.redraw();
                 if window.occluded {
                     return;
                 }
@@ -438,6 +445,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
             },
             WindowEvent::Focused(focused) => {
                 window.focused = focused;
+                // A window on top that closed gives the focus back.
+                window.repaint.lost();
                 if !focused {
                     window.keyboard.focus_lost();
                     // A dead key pressed before leaving doesn't compose
@@ -448,8 +457,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::Occluded(occluded) => {
                 window.occluded = occluded;
+                if !occluded {
+                    window.repaint.lost();
+                }
                 if window.pacer.set_occluded(occluded) {
-                    window.surface.window().request_redraw();
+                    window.redraw_now();
                 }
                 Event::Occluded(occluded)
             }
@@ -476,7 +488,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
         let mut next: Option<Instant> = None;
         for window in self.windows.values_mut() {
             if window.pacer.due(now) {
-                window.surface.window().request_redraw();
+                window.redraw_now();
             }
             if let Some(deadline) = window.pacer.deadline() {
                 next = Some(next.map_or(deadline, |n| n.min(deadline)));

@@ -11,8 +11,9 @@ tests in the AlmaLinux 9 display image (`tools/images/display-almalinux-9`):
 
 | Test | Display server | Covers |
 |---|---|---|
-| `x11_input` | own Xvfb, XTEST | physical keys and their side, Kitty reports, US International dead keys, a compose sequence with and without an input method (XIM), buttons, the wheel |
+| `x11_input` | own Xvfb, XTEST | physical keys and their side, Kitty reports, US International dead keys, a compose sequence with and without an input method (XIM), buttons, the wheel, a drag (press, every move, release) |
 | `x11_drop` | own Xvfb, XDND source | files dragged onto a window, comment lines, `file://localhost/`, other schemes dropped |
+| `x11_expose` | own Xvfb, a window over it | a window uncovered without a compositor is repainted whole, though nothing in it changed |
 | `x11_image_paste` | own Xvfb, `CLIPBOARD` owner | a PNG pasted, other image types refused, text preferred over an image |
 | `wayland_smoke` | Weston (X11 backend) in its own Xvfb, XTEST, wl-clipboard, a winit drag source | a German layout, a dead key and a compose sequence, text pasted from and copied to another Wayland client, a PNG pasted, files dropped by another Wayland client |
 | `clipboard` | Xvfb | clipboard and primary selection round trips |
