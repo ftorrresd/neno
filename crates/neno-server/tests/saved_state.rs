@@ -525,14 +525,21 @@ fn a_damaged_record_ends_the_journal_and_the_export_says_so() {
     assert!(stderr.contains("damaged"), "{stderr}");
 }
 
-/// Checks that `text` shows a run of consecutive numbers, the last one
-/// possibly cut short: what `seq` printed up to some point, and nothing
-/// out of order or missing. Returns the last whole number.
-fn assert_consecutive_numbers(text: &str) -> u64 {
-    let lines: Vec<&str> = text
+/// Checks that `text` shows a run of consecutive numbers up to at most
+/// `end`, the last one possibly cut short: what `seq 1 END` printed up to
+/// some point, and nothing out of order or missing. What follows `end`
+/// itself is the shell's, once `seq` finished. Returns the last whole
+/// number.
+fn assert_consecutive_numbers(text: &str, end: u64) -> u64 {
+    let mut lines: Vec<&str> = text
         .lines()
         .skip_while(|line| line.parse::<u64>().is_err())
         .collect();
+    if let Some(at) = lines.iter().position(|line| *line == end.to_string()) {
+        // seq finished: its last line, then the next prompt.
+        lines.truncate(at + 1);
+        lines.push("");
+    }
     let (last, whole) = lines.split_last().expect("some numbers");
     let numbers: Vec<u64> = whole
         .iter()
@@ -553,6 +560,27 @@ fn assert_consecutive_numbers(text: &str) -> u64 {
 }
 
 #[test]
+fn consecutive_numbers_may_end_cut_short_or_with_the_shells_prompt() {
+    // The last line may be one cut short, so it is not counted.
+    assert_eq!(assert_consecutive_numbers("$ seq 1 5\n1\n2\n3\n", 5), 2);
+    assert_eq!(assert_consecutive_numbers("$ seq 1 50\n1\n2\n3\n4", 50), 3);
+    // On a fast machine seq finished before the kill (the CI runner did).
+    assert_eq!(
+        assert_consecutive_numbers("$ seq 1 5\n1\n2\n3\n4\n5\n$", 5),
+        5
+    );
+}
+
+#[test]
+#[should_panic(expected = "a gap or repeat")]
+fn consecutive_numbers_with_a_gap_are_refused() {
+    assert_consecutive_numbers("1\n2\n4\n5\n", 9);
+}
+
+/// How far the killed worker's `seq` counts.
+const SEQ_END: u64 = 50_000_000;
+
+#[test]
 fn a_worker_killed_at_any_moment_leaves_a_consistent_saved_screen() {
     let sandbox = Sandbox::new();
     for (n, delay) in [150u64, 400, 700, 1000, 1300].into_iter().enumerate() {
@@ -560,14 +588,16 @@ fn a_worker_killed_at_any_moment_leaves_a_consistent_saved_screen() {
             command.args(["--snapshot-interval-ms", "20"]);
         });
         let mut attacher = sandbox.attach(&session);
-        attacher.type_bytes(b"seq 1 5000000\n");
+        // Long enough that it is still printing when the worker is killed,
+        // on a fast machine too (one printed 5 million lines in 1.3 s).
+        attacher.type_bytes(format!("seq 1 {SEQ_END}\n").as_bytes());
         thread::sleep(Duration::from_millis(delay));
 
         kill_worker(&sandbox, &session);
         drop(attacher);
 
         let text = exported_text(&sandbox, &session);
-        let last = assert_consecutive_numbers(&text);
+        let last = assert_consecutive_numbers(&text, SEQ_END);
         eprintln!("run {n}: killed after {delay} ms at {last}");
     }
 }

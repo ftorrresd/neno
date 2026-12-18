@@ -365,11 +365,38 @@ fn an_attacher_that_stops_reading_never_holds_up_the_session_and_is_dropped_with
     let mut live = Client::same_build(&sandbox, &session, Replica::new());
     live.attach(live.replica.attach(&session, 0, 0));
 
-    // About 6.4 MB of output: far more than the stalled connection's socket
-    // buffer and two 1 MiB catch-up queues.
-    live.type_bytes(b"seq -f 'flood %08g' 1 400000; echo flood-done\n");
-    live.wait_for_line("flood-done");
+    // Up to about 6.4 MB of output: far more than the stalled connection's
+    // socket buffer and two 1 MiB catch-up queues. It comes in 400 kB parts,
+    // each typed once `live` has read the one before, so `live` is never
+    // 1 MiB behind however slowly it applies output (a single burst outruns
+    // a debug build's replica on a fast machine, and `live` is then rightly
+    // dropped too). The flood stops once the worker has dropped the stalled
+    // attacher, which is then read within the worker's grace for closing
+    // connections (10 s).
+    let log = sandbox.session_dir(&session).unwrap().join("worker.log");
+    let dropped = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("dropped a connection that fell too far behind")
+    };
+    for part in 0..16 {
+        let first = part * 25_000 + 1;
+        live.type_bytes(
+            format!(
+                "seq -f 'flood %08g' {first} {}; echo flood-done-{part}\n",
+                first + 24_999
+            )
+            .as_bytes(),
+        );
+        live.wait_for_line(&format!("flood-done-{part}"));
+        if dropped() {
+            break;
+        }
+    }
+    assert!(dropped(), "the stalled attacher was never dropped");
     live.assert_matches_worker();
+    // It kept up: it never needed a catch-up after attaching.
+    assert_eq!(live.syncs, [SyncMethod::Snapshot]);
 
     // The stalled attacher was re-synced once, fell behind again, and was
     // dropped with an explicit error.

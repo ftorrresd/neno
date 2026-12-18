@@ -611,6 +611,10 @@ const KEYBOARD_INTERACTIVE: &[&str] = &[
 
 const CODE: &str = "135791";
 
+/// Seconds the Host takes to refuse an empty one-time code: more than
+/// `ConnectTimeout` in [`QUICK_SSH`].
+const SLOW_REFUSAL: u32 = 4;
+
 fn unique_password() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -621,6 +625,9 @@ fn unique_password() -> String {
 
 /// Sets the account's password, and makes sshd's PAM stack ask for the
 /// one-time code [`CODE`] after it (`pam_stress` asks, `pam_exec` checks).
+/// A missing code is refused only after [`SLOW_REFUSAL`], longer than the
+/// Client's connect timeout, as a loaded Host may take (PAM's own failure
+/// delay is 2 s).
 fn require_password_and_code(fixture: &Fixture, password: &str) {
     let script = format!(
         r#"set -e
@@ -628,6 +635,7 @@ printf '%s:%s\n' {TEST_USER} '{password}' | chpasswd
 cat > /usr/local/bin/neno-expect <<'END'
 #!/bin/sh
 answer=$(tr -d '\000')
+[ -n "$answer" ] || sleep {SLOW_REFUSAL}
 [ "$answer" = "$1" ]
 END
 chmod 755 /usr/local/bin/neno-expect

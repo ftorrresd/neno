@@ -13,17 +13,17 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/toolchains
       - run: cargo xtask ci test
 
   static-server:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/toolchains
       - run: cargo xtask ci static-server
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: neno-server
           path: target/x86_64-unknown-linux-musl/release/neno-server
@@ -34,10 +34,10 @@ jobs:
   fuzz:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/toolchains
       - run: cargo xtask ci fuzz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: fuzz-artifacts
@@ -52,9 +52,9 @@ jobs:
       matrix:
         distro: [almalinux-8, almalinux-9, ubuntu-20.04, ubuntu-24.04, debian-11, centos-7]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/toolchains
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: neno-server
           path: server
@@ -71,11 +71,11 @@ jobs:
       matrix:
         distro: [almalinux-8, almalinux-9, ubuntu-20.04, ubuntu-24.04, debian-11, centos-7]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: ./.github/actions/toolchains
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: neno-server
           path: server
@@ -89,7 +89,7 @@ jobs:
   display:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/toolchains
       - run: cargo xtask ci display
 
@@ -101,10 +101,10 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/toolchains
       - run: cargo xtask ci release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: release
@@ -120,11 +120,16 @@ jobs:
   perf:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/toolchains
-      - run: sudo apt-get install -y --no-install-recommends xvfb
+      # Xvfb, and the X11 libraries neno dlopens that the runner lacks
+      # (`neno --doctor` lists them; without libxkbcommon-x11 neno panics).
+      - run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends xvfb
+          libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcb1 libxi6 libxfixes3
       - run: cargo xtask ci perf
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: perf-report
