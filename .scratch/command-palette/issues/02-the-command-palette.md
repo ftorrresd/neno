@@ -6,7 +6,7 @@
 
 **Blocked by:** 01 (Command registry and key bindings), neno-mvp 25 (Title bar and Tabs)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The palette opens with its bound key (Ctrl+Shift+P by default). Esc closes it and returns focus to the Tab.
 - [x] The search field supports IME and compose, and no keystroke reaches the terminal while the palette is open.
@@ -27,3 +27,4 @@
 - Unverified: IME and compose only with synthetic `ImePreedit`/`ImeCommit` events (the platform path to them is M23's, verified there); no real input method or display was used for the palette.
 - Deviation: `palette.open` itself isn't listed in the palette (running it from there only closes it). Commands whose tickets haven't added their `run_command` arm yet (host picker, Terminate, Update, Theme…, config location, Transfers, Recipes) are listed and recorded as recent, but choosing one only closes the palette. A local command running while the Host isn't connected is tested as the palette running it ("Show config file location"); its effect belongs to ticket 31.
 - Read-only Tabs: tested by another Client taking Control; "Take back Control" isn't offered yet, because `command_context` doesn't fill `TabContext::read_only` (MVP ticket 29).
+- Resolved: merged into integration/all-specs in bb104ec (branch ticket/P02); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.

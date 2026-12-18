@@ -6,7 +6,7 @@
 
 **Blocked by:** neno-mvp 19 (Config file and Workspace state), neno-mvp 20 (Configuration skill for coding agents), neno-mvp 21 (A window shows a live Session)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Each command has a stable dotted ID (such as `tab.new`), a title, an optional value step, a check for whether it applies, and a flag saying whether it needs the Host connected. A renamed command keeps its old ID as an alias.
 - [x] The `[keys]` table maps a command ID to one key or a list of keys. An empty list unbinds the command, and its key then reaches the terminal.
@@ -27,3 +27,6 @@
 - P01, deviation: the Session test runs at Seam 2 against `neno-server bridge` started on this computer (M21's harness, `tests/connection.rs`), not a container Host; the program is `dd | od` in raw mode, and Ctrl+Shift+T arrives as `CSI 116;6u` (libghostty-vt's legacy encoding of Ctrl+Shift+letter).
 - P01: Seam 2 covers `AppConfig` and `Connection::configure`; `Client`'s reload on wake runs only on a display, so the display test (`tests/display.rs`, passed here on WSLg with Wayland and with X11) now saves a mistake into the real binary's config file and waits for it to be reported, and the idle check still sees 0 CPU ticks with the watcher running. The changed window title itself was seen only in Seam 2's headless surface.
 - P01, merged with M22: `Connection::configure` also applies the config file's `[font]` (`Connection::set_font`), so a saved font change now reaches open windows (M22's deviation); `Client` takes the new `Look` for windows opened later. Test: `a_saved_font_applies_to_an_open_window` (Seam 2).
+- Resolved: merged into integration/all-specs in 2f56ede (branch ticket/P01); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
+- Validation (564e0fc, fddeaa5): `config_cli::config_check_suggests_the_new_id_for_an_old_one` goes through `neno config check`; vacuous until a built-in command has an alias.
+- Validation fixes (50728dc, 12f219c): a `[keys]` ID with more dots than a split mask has bits crashed debug builds (fuzz `config`); paths split only at the first 8 dots, with `fuzz/regressions/config/keys-id-with-more-dots-than-a-mask-has-bits`.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 01 (Bundled Themes colour the terminal), neno-mvp 25 (Title bar and Tabs)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The active Tab uses the terminal background. The tab strip and title bar use the background shifted slightly toward the foreground, and chrome text uses the foreground.
 - [x] Alert markers use the Theme's yellow, and the read-only Control bar uses its blue.
@@ -26,3 +26,4 @@
 - Goldens: `crates/neno-render/tests/golden/ui_chrome_{tokyo_night,catppuccin_latte,low_contrast}.png` (title bar, Alerted/read-only/hovered Tabs, Control bar, command palette selection) and `crates/neno/tests/golden/theme_low_contrast.png` (a real window after `set_look`). The command palette in them is the widget kit's `ListPicker`, not P02's wiring.
 - In a low-contrast Theme, text on a hover or button shade can flip from light to dark (or back) to reach 4.5:1; this shows in `ui_chrome_low_contrast.png`.
 - Not checked: icons (window buttons, close ×) are not text and are not held to 4.5:1.
+- Resolved: merged into integration/all-specs in 75dc45e (branch ticket/T02); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.

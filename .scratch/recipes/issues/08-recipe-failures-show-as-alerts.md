@@ -6,7 +6,7 @@
 
 **Blocked by:** 01 (The worker runs a Tab's commands at the prompt), neno-mvp 36 (Alerts)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A Recipe-failure Alert marks a background Tab and raises a desktop notification naming the command and its exit status.
 - [x] A detached Session with a Recipe-failure Alert is marked in the new-tab menu.
@@ -17,3 +17,4 @@
 
 - No product code changed: the worker's failure Alert (R01) already reaches the window through M36's path. The notification reads `<Tab> on <Host>` / ``A command failed: `cmd` exited with status N. …``. Tests: four Recipe-failure cases in `crates/neno/tests/alerts.rs` (Sessions made by `neno-server session create --recipe --tab --command`, attached through the new-tab menu, since the Recipe GUI (05–07) isn't built).
 - A real desktop notification daemon is not exercised (WSLg has none); the tests use the window's fake Notifier.
+- Resolved: merged into integration/all-specs in a6468b2 (branch ticket/R08); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.

@@ -6,7 +6,7 @@
 
 **Blocked by:** neno-mvp 06 (Session list, names, Terminate and Ended), neno-mvp 10 (Zsh shell integration)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Creating a Session can carry a starting directory, a list of commands, and the Recipe and Tab names. The protocol carries them from the first `neno-server` Release.
 - [x] The new login shell starts directly in the starting directory. A missing directory falls back to the home directory, and the worker writes a warning onto the Session's screen, as with the recovery banner.
@@ -26,3 +26,5 @@
 - A non-zero exit of the last, long-running command (a dev server stopped with Ctrl+C, say) still raises an Alert. Per MVP 36, the GUI must not show it for the Tab being looked at.
 - "Broken prompt hook" is tested as a `~/.bash_profile` that `exec`s another bash, losing neno's hook. Tests shorten the 30 s timeout with `NENO_TEST_PROMPT_TIMEOUT_MS`.
 - Tested at the client-core seam in a local sandbox (`crates/neno-server/tests/recipe_commands.rs`: bash 5.1 and zsh 5.8 here) and on all six container Hosts over SSH (`crates/neno-client-core/tests/recipe_commands.rs`: bash 4.2–5.2 and zsh 5.0–5.9, a run with no Client connected and a remembered Alert). fish wasn't tested (it isn't installed anywhere here); `sh` (bash as sh) stands in for shells without an integration.
+- Resolved: merged into integration/all-specs in f0edfb0 (branch ticket/R01); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
+- Validation (be133f2, 8206677): `recipe_commands::the_run_stops_when_the_session_ends`, `a_command_that_exits_the_shell_ends_the_run_with_the_session`.

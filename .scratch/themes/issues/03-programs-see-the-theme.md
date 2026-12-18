@@ -6,7 +6,7 @@
 
 **Blocked by:** 01 (Bundled Themes colour the terminal), neno-mvp 04 (The worker answers terminal queries), neno-mvp 05 (Control: the latest attach takes it, others are read-only), neno-mvp 09 (Reboot recovery), neno-mvp 15 (Attach to a Session through the bridge (headless))
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Presentation facts carry the Theme's colours and its light/dark value: the explicit value if the Theme states one, otherwise light when the background's relative luminance is above 0.5.
 - [x] They are sent on attach, when a kept Theme changes, and when Control moves.
@@ -22,3 +22,4 @@
 - "Previewing produces neither a report nor new replies" is not tested here: a preview never reaches the client core (it only changes the window). Themes 06 owns that check.
 - The light/dark rule (G02) uses Ghostty's brightness (Rec. 709 weights on the stored sRGB channels), not WCAG relative luminance as the spec words it; the spec says "the same rule Ghostty uses", so it was kept.
 - Recovery's existing reset (OSC 104/110/111/112) also clears colours set with Kitty's OSC 21 (same colour slots); verified for palette colours and the default background.
+- Resolved: merged into integration/all-specs in fff4ec7 (branch ticket/T03); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.

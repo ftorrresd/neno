@@ -6,7 +6,7 @@
 
 **Blocked by:** 21 (A window shows a live Session)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The Kitty keyboard protocol works, with physical keys and left/right modifiers.
 - [x] Application cursor and keypad modes work.
@@ -22,3 +22,5 @@
 - Deviation: keys bound to commands are routed by command-palette ticket 01 (`KeyRouter`), not here; with both merged, a Kitty program receives nothing for a bound key's press, repeat and release and `CSI 120;6u` for an unbound Ctrl+Shift+X (`crates/neno/tests/input.rs`).
 - Selection (ticket 24) and mouse reports share the pointer: the program has it while it tracks the mouse and Shift isn't held (or it asked for Shift with XTSHIFTESCAPE); a selection drag already under way keeps its motion and release. `Event::Pointer` carries the wheel's own `scroll` delta (lines or pixels, both axes).
 - Added beyond the list: the wheel scrolls the scrollback when the program doesn't track the mouse (no other ticket had it), typing returns to the live screen.
+- Resolved: merged into integration/all-specs in 3d3742e (branch ticket/M23); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
+- Manual by design: real input methods on X11 and Wayland are release checklist items K3 and K4 (`docs/release-checklist.md`); the box stays unticked.

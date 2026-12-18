@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (Running a Tab's commands again (worker)), 06 (Approval, and running commands from the GUI)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] 'Run Recipe commands again' applies only in a Tab whose Session records a Recipe and Tab that still exist in the config file.
 - [x] It needs the Host connected and Control, and is hidden otherwise, following the palette's applicability rules.
@@ -20,3 +20,6 @@
 - "Host not connected" follows the palette's rule (shown disabled, not hidden), as for every command that needs the Host; the GUI tests cover a deleted Recipe, a deleted Tab, a Tab no Recipe created and a read-only Tab hiding it, not a disconnected Host.
 - Approval reuses ticket 06's hash over the whole Recipe; the run-again dialog lists every Tab and has only Cancel (Enter) and Run. A Tab without commands gets a banner instead of a run.
 - `TabContext.read_only` is filled from `AttachedSession::in_control()` here (M29 isn't merged yet); M29 may replace it.
+- Resolved: merged into integration/all-specs in 86a61b4 (branch ticket/R07); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
+- Fix pass a9fc68d (merged in 11c5e9e): commands run again only in a Tab still on the Recipe Tab's Host; 2a9cf02's approval hash covers where each Host connects.
+- Validation (564e0fc, cf87971): `registry::run_recipe_commands_again_needs_a_recipe_tab_with_control` checks it is disabled while the Host is not connected.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 17 (Update neno-server while Sessions keep their Release), 18 (Move, and Recovery onto the newest Release), 25 (Title bar and Tabs), command-palette 02 (The command palette)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Connecting to a Host with an older Release shows the Update prompt once per Host per Client release, with 'don't ask again for this Host'.
 - [x] An 'Update neno-server' command is in the command palette.
@@ -26,3 +26,4 @@
 
 - A window opened for a Recipe (R05) starts its Tabs at once, without the Update prompt (they land on the Host's current Release); the "Update neno-server" command still works there.
 - The Update/Move/lost-Sessions dialogs are `WindowDialog::Release` (M31's enum). A restored window (M28) asks about the Update before its Tabs come back.
+- Resolved: merged into integration/all-specs in 62a81e6 (branch ticket/M30); acceptance criteria traced in .scratch/validation/trace-mvp-29-42.md.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 21 (A window shows a live Session)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A golden-image harness renders frames from UI state and terminal state and compares them with stored images, without a display server.
 - [x] True colour, all ANSI styles, every underline style, reverse video and every cursor shape render correctly.
@@ -21,3 +21,4 @@
 - Deviation: a saved font change applies to windows opened afterwards. Nothing in the app reloads the config file yet. Whoever wires `LiveConfig` into the app (P01, themes 01) should call `Connection::set_font` on `Reload::Applied`.
 - Not done: cursor blinking and SGR 5 text blink. Both are drawn steady, because blinking needs a timer and an idle window must not wake. The spec doesn't ask for blinking.
 - Not verified here (same as G01): CJK and colour emoji glyphs, because this machine has no CJK or emoji font. Wide-character fallback is verified with DejaVu Sans ☕. Wayland fractional scaling is also unverified, because WSLg has no fractional-scale protocol; X11 and golden scales 1.25, 1.5 and 2 pass.
+- Resolved: merged into integration/all-specs in d9a520e (branch ticket/M22); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.

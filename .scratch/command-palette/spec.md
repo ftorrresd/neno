@@ -1,6 +1,6 @@
 # Command palette and key bindings
 
-Status: ready-for-agent
+Status: resolved
 
 Part of the neno MVP, milestone 3 (GUI). It uses the vocabulary in GLOSSARY.md and follows ADRs 0013, 0014 and 0016. The MVP spec already promises "a command palette for every neno action" (its story 53); this spec defines that palette and the key bindings around it. The "Theme…" step is specified in the `themes` spec.
 

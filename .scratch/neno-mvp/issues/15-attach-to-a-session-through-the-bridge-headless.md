@@ -6,7 +6,7 @@
 
 **Blocked by:** 03 (Re-attach shows the current screen), 05 (Control: the latest attach takes it, others are read-only), 14 (Install neno-server on a Host)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] `neno-server bridge --stdio` runs over a non-PTY exec channel. Hello exchanges Release identity and capabilities, and stdout carries only frames.
 - [x] The bridge finds workers through their sockets and Session records and connects to them directly. There is no daemon (ADR 0001).
@@ -23,3 +23,6 @@
 - Each channel runs its own `neno-server bridge --stdio`: one control channel per Host, one channel per attached Session. The container test checks that all of them run under one sshd session process.
 - The total storage quota counts every file under the machine's state and cache directories. Drops must be stored there to count (ticket 32).
 - The client core doesn't reconnect: a dropped link closes the Bridge and its terminal channels, and `Bridge::reattach` catches up. Reconnecting is ticket 16.
+- Resolved: merged into integration/all-specs in 8daf961 (branch ticket/M15); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
+- Fix pass 928f0a3 (merged in 11c5e9e): a worker of another build with the same Release ID is refused (OtherBuild).
+- Validation (be133f2, 2ae9c24): `bridge_client::once_the_bridges_exit_only_the_session_workers_remain` checks there is no daemon.

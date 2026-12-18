@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (A Session runs a shell, and attach shows it live)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A presentation-facts message, sent on attach and whenever the values change, carries the background, foreground and cursor colours, all 256 terminal colours, the cell size in pixels, and the light/dark value.
 - [x] The worker sets those colours as its libghostty-vt defaults, and always has a background and foreground set so colour queries get replies. The last facts received are stored in the Session's metadata and used while detached.
@@ -25,3 +25,4 @@
 - Left at libghostty-vt's defaults: XTVERSION reports `libghostty`, DA1 doesn't advertise clipboard support, XTGETTCAP `TN` gets no answer.
 - The facts are stored in `session.json` but not read back; Recovery (09) should start the new worker with them.
 - Fixed a race in M02's `tests/worker.rs` that failed once under load (the Session ID was read before its pipe was drained).
+- Resolved: merged into integration/all-specs in 863723e (branch ticket/M04); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.

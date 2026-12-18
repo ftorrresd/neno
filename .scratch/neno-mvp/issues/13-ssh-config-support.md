@@ -6,7 +6,7 @@
 
 **Blocked by:** 11 (SSH with keys or the agent, and neno's own host-key checking)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] `~/.ssh/config` is read fresh on every connect, with `Include` and `Match host/user` handled.
 - [x] `HostName`, `User`, `Port`, `IdentityFile`, `IdentitiesOnly` and `UserKnownHostsFile` are honoured.
@@ -24,3 +24,6 @@
 - Verified against `ssh -G` (OpenSSH 9.9p1) in a fixture test, and by resolving all 32 aliases in this machine's real `~/.ssh/config`: host name, user and port matched every time.
 
 - Validation (gap round): the window only printed the warnings on standard error. It now shows them in a dismissible banner (`~/.ssh/config for <host>: …`) when the Host is reached; `login_hosts::ssh_config_directives_neno_does_not_honour_are_named_in_the_window_on_almalinux_9`.
+- Resolved: merged into integration/all-specs in d83c26f (branch ticket/M13); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.
+- Fix pass 471a59e (merged in 11c5e9e): a custom `UserKnownHostsFile` is read, never written; neno writes only its own file.
+- The ssh_config banner above came with e8de01f (merged in 564e0fc).

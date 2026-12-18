@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (The command palette), neno-mvp 26 (One window per Host, and the host picker)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Results are grouped by kind, in this order: commands, Tabs, Sessions, Hosts.
 - [x] Choosing a Tab switches to it.
@@ -21,3 +21,4 @@
 - Hosts offered: the config file's, then ssh_config aliases it doesn't name, then other Hosts with a window; the window's own Host is left out. "Alias" is read as the Host's `address` (an ssh_config alias or address).
 - A Session list that fails just leaves the Sessions group out (logged to stderr); no row says so.
 - Recent keys: Tab and Session `"<host>/<session id>"`, Host its name.
+- Resolved: merged into integration/all-specs in 3de84c6 (branch ticket/P03); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.

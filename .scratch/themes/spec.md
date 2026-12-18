@@ -1,6 +1,6 @@
 # Themes
 
-Status: ready-for-agent
+Status: resolved
 
 Part of the neno MVP, milestone 3 (GUI). It uses the vocabulary in GLOSSARY.md and follows ADRs 0006, 0013, 0014, 0015 and 0016. The Theme picker runs inside the command palette, which is specified separately in the `command-palette` spec.
 

@@ -6,7 +6,7 @@
 
 **Blocked by:** 01 (Build skeleton: a static neno-server with libghostty-vt)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The client core library connects to the container Hosts using russh with a statically linked crypto backend and no OpenSSL.
 - [x] OpenSSH, PKCS#8 and PuTTY private keys work, encrypted or not. Passphrases come through a callback.
@@ -25,3 +25,4 @@
 - `@cert-authority` lines are ignored (host certificates are P1, ADR 0008).
 - "No OpenSSL" checked by hand: no `openssl-sys` in `cargo tree`, and the test binaries need only libc, libm and libgcc_s, with AWS-LC linked statically. The Client's ELF audit belongs to ticket 39.
 - If the user takes longer than the Host's `LoginGraceTime` (120 s by default) to answer the host-key question, sshd drops the connection; the key is already trusted, so the next connect doesn't ask again.
+- Resolved: merged into integration/all-specs in 1db9e60 (branch ticket/M11); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.

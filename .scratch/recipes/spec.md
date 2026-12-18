@@ -1,6 +1,6 @@
 # Recipes
 
-Status: ready-for-agent
+Status: resolved
 
 Part of the neno MVP. The worker side ships in the first `neno-server` Release; the GUI side ships in milestone 3, after the command palette. It uses the vocabulary in GLOSSARY.md and follows ADRs 0003, 0009, 0011, 0013, 0016 and 0017. The palette is specified in the `command-palette` spec, and Alerts in the `neno-mvp` spec.
 

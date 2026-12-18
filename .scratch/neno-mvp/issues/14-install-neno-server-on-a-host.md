@@ -6,7 +6,7 @@
 
 **Blocked by:** 01 (Build skeleton: a static neno-server with libghostty-vt), 11 (SSH with keys or the agent, and neno's own host-key checking)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A minimal shell probe finds the architecture and a user-writable install location.
 - [x] The `neno-server` binary embedded in the Client is streamed over an SSH exec channel into a private, uniquely named staging directory.
@@ -29,3 +29,4 @@
 - No fsync before activation, because CentOS 7's `sync` takes no file argument. A binary truncated by a crash just after activation fails the next connect's verification and is replaced (tested as "a damaged Release is replaced").
 - `neno-test-hosts` gained `HostOptions` and `Host::start_with`. Ticket 12 adds a similar `start_with_sshd_options`; whichever merges second should fold it into `HostOptions::sshd_args`.
 - Install layout and the API for tickets 15, 17, 18, 37 and 39 are recorded in the shared notes (`install.md`).
+- Resolved: merged into integration/all-specs in 344cedb (branch ticket/M14); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.

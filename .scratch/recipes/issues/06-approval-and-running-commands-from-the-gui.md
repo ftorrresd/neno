@@ -6,7 +6,7 @@
 
 **Blocked by:** 05 (Opening Recipes from the GUI (Tabs only))
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Before commands run, a dialog lists each Tab's Host, starting directory and commands, with 'Run', 'Open without running' and 'Cancel'.
 - [x] 'Run' opens the Recipe with its commands, 'Open without running' opens the Tabs without commands, and 'Cancel' opens nothing.
@@ -23,3 +23,6 @@
 - One approval is kept per Recipe name (the latest content approved); switching back to older content asks again.
 - A dialog listing many Tabs can be taller than a small window (the widget kit doesn't scroll dialogs).
 - "Run Recipe commands again" (ticket 07) should use `RecipeApprovals` + `recipes::approval_hash` and the same dialog (`approval_dialog` in `app/connection/recipes.rs`).
+- Resolved: merged into integration/all-specs in 86a61b4 (branch ticket/R06); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
+- Fix pass 2a9cf02 (merged in 11c5e9e): the approval hash also covers where each Host connects.
+- Fix pass f407b82 (merged in 11c5e9e): a notice names the Tabs whose commands did not run (`recipes::tests::the_notice_names_the_tabs_whose_commands_did_not_run`).

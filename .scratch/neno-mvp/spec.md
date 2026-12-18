@@ -1,6 +1,6 @@
 # neno MVP: persistent remote terminal sessions
 
-Status: ready-for-agent
+Status: resolved
 
 > Your terminal. Anywhere. Always there.
 

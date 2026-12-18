@@ -6,7 +6,7 @@
 
 **Blocked by:** 11 (SSH with keys or the agent, and neno's own host-key checking)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Password authentication works through a callback. The password is kept in memory for the Client's lifetime and is never written to disk, logs or command lines (tests search the logs and files the Client writes).
 - [x] Keyboard-interactive authentication works with several rounds of prompts.
@@ -23,3 +23,4 @@
 - Keyboard-interactive rounds with no prompts are answered silently, not shown to the user.
 - Deviation: authentication moved from `ssh/client.rs` to `ssh/auth.rs`; `SshTarget` gained `passwords` and `password_attempts`.
 - Beyond the ticket: ssh_config's PasswordAuthentication, KbdInteractiveAuthentication, PreferredAuthentications, NumberOfPasswordPrompts and CertificateFile, left parsed but unused by M13, now shape `SshConfig::resolve`'s methods. Resolved targets now end with keyboard-interactive and password, as `ssh` does.
+- Resolved: merged into integration/all-specs in 6804e46 (branch ticket/M12); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.

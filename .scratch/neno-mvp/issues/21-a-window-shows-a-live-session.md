@@ -6,7 +6,7 @@
 
 **Blocked by:** 15 (Attach to a Session through the bridge (headless)), 19 (Config file and Workspace state)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] All winit code (0.31, pinned to an exact beta) sits behind a thin platform module.
 - [x] Frames are drawn on the CPU through softbuffer, with text from cosmic-text and swash, an embedded monospaced Nerd Font (licence audited) and a glyph cache.
@@ -24,3 +24,7 @@
 - M21 (branch `ticket/M21`): `neno --connect <host>` runs the desktop app in `crates/neno/src/app/` (`neno::app`; structure in the shared notes `gui-app.md`), which opens Hosts through ticket 17's `releases::HostSessions`. Tests: `crates/neno/tests/connection.rs` (Seam 2: a window drawn into a headless surface against locally started bridges: typing, Ctrl+C, the Session takes the window's size and follows resizes, damage covers every changed pixel, nothing drawn while idle, close detaches, an Ended Session closes the window, the window's Theme colours the replica, failures shown), `tests/connect_cli.rs`, and `tests/display.rs` (container Host over SSH on the real display: key-file login in-process, ssh-agent login with the real binary). Passed on WSLg under Wayland and X11 (XWayland, also at `WINIT_X11_SCALE_FACTOR=1.5`); release build: first frame 151 ms, 0 redraws and 0 CPU ticks over 5 s idle, RSS 53 MB.
 - Unverified: real GNOME/KDE desktops (WSLg only); keys typed on a real keyboard into this window (the display test sends key events through the app's key path; the platform's translation of winit keys was checked under Xvfb by G01, and WSLg can't inject keys on Wayland); the refresh-rate cap and hidden-window behaviour come from G01's frame pacer and were not re-measured here.
 - Deviations: no host-key, passphrase or password dialogs yet (ticket 27): a Host whose key isn't in a known_hosts file is refused with advice to accept it with `ssh <host>` once. A dropped link shows a notice instead of reconnecting (ticket 16). An Update to ask about is only a line on stderr (ticket 30). The window uses winit's plain decorations until ticket 25's title bar. The cursor doesn't blink. A dev build without an embedded `neno-server` uses `NENO_SERVER_BIN`.
+- Resolved: merged into integration/all-specs in c82bed9 (branch ticket/M21); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
+- Validation (564e0fc): `neno-platform --test dependencies::winit_is_neno_platforms_alone_pinned_and_without_adwaita` (fe9c3b3) and `renderer::tests::text_drawn_again_comes_from_the_glyph_cache` (b1c196a).
+- Walkthrough (89ff9bc, ade247e): the whole frame is presented after an X11 Expose, a resize, a scale or focus change; display test `x11_expose`.
+- Validation fixes (50728dc, 2376dfe): `cargo xtask ci display` also runs `neno --test display`, which no CI job ran before.

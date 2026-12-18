@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (Chrome takes its colours from the Theme), neno-mvp 20 (Configuration skill for coding agents)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A themes folder next to the config file holds user Themes. A `.toml` file is a neno Theme named after the file without the extension. Any other file is read as a Ghostty theme file named after the whole file name.
 - [x] Names compare case-insensitively, and a user Theme replaces a bundled Theme with the same name.
@@ -29,3 +29,4 @@
 - Skill: a Theme file example is checked with a config file that names it; examples can't have spaces in their file names (the info string splits on whitespace).
 - `theme` fuzz target unchanged: it already drives both readers that the themes folder uses (`read_toml_theme`, `read_ghostty_theme`).
 - Merged ticket/T05 (not yet in integration/all-specs at report time): user Themes work for `[hosts.<name>] theme` too.
+- Resolved: merged into integration/all-specs in 5310de7 (branch ticket/T04); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
