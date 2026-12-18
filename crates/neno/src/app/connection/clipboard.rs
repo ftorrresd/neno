@@ -7,11 +7,14 @@
 //!   for Shift too); the rest is reported to it (`Input`, ticket 23), and
 //!   so is the wheel. Typing clears the selection.
 //! - `clipboard.copy` (Ctrl+Shift+C) copies the selection;
-//!   `clipboard.paste` (Ctrl+Shift+V) pastes the clipboard, the middle
+//!   `clipboard.paste` (Ctrl+Shift+V) pastes the clipboard (an image
+//!   alone on it is Dropped instead: `image_paste.rs`), the middle
 //!   button the primary selection: the window asks the platform
 //!   for the text and sends it when it comes, encoded for the program
 //!   (bracketed when it turned on mode 2004, with the control characters
 //!   that could break out of the bracket removed). Only with Control.
+//!   Ctrl+V is never taken: it is a key for the program (vim's
+//!   visual-block mode).
 //! - Programs write the clipboard with OSC 52. A Session's worker passes
 //!   writes on only to the Client in Control; the window takes them while
 //!   it holds Control, unless its Host's `clipboard-write` is off.
@@ -47,14 +50,15 @@ const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 pub(super) struct ClipboardState {
     /// The left button went down over the terminal for a selection.
     selecting: bool,
-    /// A paste waiting for the clipboard's text.
-    paste: Option<Paste>,
+    /// A paste waiting for the clipboard's text (or image).
+    pub(super) paste: Option<Paste>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Paste {
-    tab: u64,
-    clipboard: Clipboard,
+pub(super) struct Paste {
+    /// The Tab it goes to.
+    pub tab: u64,
+    pub clipboard: Clipboard,
 }
 
 impl Connection {
@@ -304,7 +308,11 @@ impl Connection {
         // A window without Control can't type (ticket 29 says so).
         if in_control {
             self.clipboard.paste = Some(Paste { tab, clipboard });
-            surface.read_clipboard(clipboard);
+            match clipboard {
+                // Text, else an image to Drop.
+                Clipboard::Standard => surface.read_paste(),
+                Clipboard::Primary => surface.read_clipboard(clipboard),
+            }
         }
     }
 

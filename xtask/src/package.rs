@@ -124,6 +124,74 @@ pub fn package(args: &[&str]) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// `cargo test --no-run` of `package`'s `tests` in the builder image
+/// (AlmaLinux 9's glibc, so they run in the AlmaLinux 9 test images
+/// wherever CI builds them), into `target_dir`. Returns each test's
+/// executable, by test name.
+pub fn build_tests(
+    package: &str,
+    tests: &[&str],
+    target_dir: &Path,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let zig = toolchains::zig()?;
+    let builder = Image::build(BUILDER_IMAGE)?;
+    run(crate::cargo().args(["fetch", "--locked"]))?;
+    let build = Build {
+        image: &builder,
+        zig: &zig,
+        target_dir: target_dir.to_owned(),
+        release_id: &format!("{}-dev", env!("CARGO_PKG_VERSION")),
+        licenses: workspace_root().join("licenses"),
+    };
+    let mut args = vec![
+        "CARGO_PROFILE_DEV_DEBUG=line-tables-only",
+        "cargo",
+        "test",
+        "--frozen",
+        "--no-run",
+        "--message-format=json-render-diagnostics",
+        "--package",
+        package,
+    ];
+    for test in tests {
+        args.extend(["--test", test]);
+    }
+    let mut command = build.command(&args)?;
+    let output = command
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("running podman: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("building the tests of {package} failed"));
+    }
+    let executables = test_executables(&String::from_utf8_lossy(&output.stdout));
+    for test in tests {
+        if !executables.iter().any(|(name, _)| name == test) {
+            return Err(format!("cargo built no executable for the test {test}"));
+        }
+    }
+    Ok(executables)
+}
+
+/// The test executables in Cargo's JSON messages, by test name.
+pub fn test_executables(messages: &str) -> Vec<(String, PathBuf)> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter(|message| {
+            message["target"]["kind"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "test"))
+        })
+        .filter_map(|message| {
+            let name = message["target"]["name"].as_str()?.to_owned();
+            let executable = PathBuf::from(message["executable"].as_str()?);
+            Some((name, executable))
+        })
+        .collect()
+}
+
 /// `cargo xtask check-release DIR`: the packaging checks of a release
 /// directory. Every artifact matches its hash in the manifest and in
 /// `SHA256SUMS`; the Client's embedded `neno-server` is the standalone one

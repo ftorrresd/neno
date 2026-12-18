@@ -3,7 +3,9 @@
 //! Every CI job in `.github/workflows/ci.yml` runs one `cargo xtask ci <job>`
 //! command, so each check can be run locally the same way.
 
+mod checklist;
 mod compat;
+mod display;
 mod elf;
 mod fuzz;
 mod licenses;
@@ -58,6 +60,11 @@ commands:
   smoke DIR                        run a release under Xvfb and headless Weston
                                    (AlmaLinux 9 image) and trace every library it
                                    loads; the record goes to DIR.smoke/dlopen.txt
+  checklist new ID                 start the results of the manual release checklist
+                                   (docs/release-checklist.md) for Release ID, in
+                                   docs/releases/ID.md
+  checklist check [FILE...]        check that results files (default: all in
+                                   docs/releases/) record every item on every desktop
   ci test                          cargo test --workspace (no containers, no display)
   audit-elf (--client|--server) FILE [--debug FILE] [--all]
                                    the release ELF audit of one executable (with
@@ -87,6 +94,11 @@ commands:
                                    docs/performance.md); --sizes-only measures
                                    just the binary sizes
   ci release [--release-id ID]     package, check-release and smoke a release
+  ci display [--test NAME]...      the platform smoke tests (neno-platform's display
+                                   tests, or those named): keys, layouts, compose,
+                                   IME, clipboard text and images, file drops under
+                                   Xvfb and Weston, built in the builder image and
+                                   run in the AlmaLinux 9 display image (podman)
 ";
 
 fn main() -> ExitCode {
@@ -112,6 +124,8 @@ fn main() -> ExitCode {
         ["package", rest @ ..] => package::package(rest).map(|dir| println!("{}", dir.display())),
         ["check-release", dir] => package::check_release(Path::new(dir)),
         ["smoke", dir] => smoke::smoke(Path::new(dir)),
+        ["checklist", rest @ ..] => checklist::checklist(rest),
+        ["ci", "display", rest @ ..] => display::ci_display(rest),
         ["ci", "release", rest @ ..] => package::package(rest).and_then(|dir| smoke::smoke(&dir)),
         _ => Err(USAGE.to_owned()),
     };

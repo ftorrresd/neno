@@ -13,7 +13,9 @@
 //! - [`Waker`] wakes the loop from other threads (Session output).
 //! - Pointer events come as [`Event::Pointer`]; text goes on and comes off
 //!   the clipboard and the primary selection with [`Window::set_clipboard`]
-//!   and [`Window::read_clipboard`] ([`Event::ClipboardText`]).
+//!   and [`Window::read_clipboard`] ([`Event::ClipboardText`]); a paste
+//!   ([`Window::read_paste`]) takes the clipboard's text, else its PNG
+//!   image ([`Event::ClipboardImage`]).
 //! - Files dragged onto a window from a file manager come as
 //!   [`Event::FilesDropped`].
 //! - [`display_libraries`] says which of the display libraries winit and
@@ -29,7 +31,7 @@ mod pointer;
 mod runner;
 mod window;
 
-pub use clipboard::Clipboard;
+pub use clipboard::{Clipboard, ClipboardImageError, MAX_CLIPBOARD_IMAGE};
 pub use keyboard::Keyboard;
 pub use libraries::{Backend, DisplayLibrary, display_libraries, usable_backends};
 pub use pacing::{FramePacer, Pace};
