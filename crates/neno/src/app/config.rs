@@ -61,6 +61,12 @@ impl AppConfig {
         Some(reload)
     }
 
+    /// Has the next [`AppConfig::reload_if_changed`] read the file again
+    /// (the app itself just changed it).
+    pub fn mark_changed(&self) {
+        self.changed.store(true, Ordering::Release);
+    }
+
     /// The configuration in effect.
     pub fn config(&self) -> &Arc<Config> {
         self.live.config()

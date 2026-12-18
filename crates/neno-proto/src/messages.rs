@@ -194,7 +194,12 @@
 //! enum FindingSeverity {
 //!   FINDING_SEVERITY_UNSPECIFIED = 0; OK = 1; WARNING = 2; ERROR = 3;
 //! }
-//! message Alert { string title = 1; string body = 2; CommandFailed command_failed = 3; }
+//! message Alert {
+//!   string title = 1; string body = 2; CommandFailed command_failed = 3;
+//!   AlertBell bell = 4; AlertNotification notification = 5;
+//! }
+//! message AlertBell {}
+//! message AlertNotification { string title = 1; string body = 2; }
 //! message CommandFailed { string command = 1; int32 exit_status = 2; }
 //! message RunCommands { repeated string commands = 1; uint64 control_token = 50; }
 //! message CommandsRunning {}
@@ -222,7 +227,10 @@
 //! succeed. A command that fails raises an [`Alert`]. Commands are never
 //! stored: a Recovered Session runs none.
 //!
-//! An [`Alert`] is the Session asking for the user's attention. Attached
+//! An [`Alert`] is the Session asking for the user's attention: a command
+//! that failed, the bell, or a desktop-notification sequence (OSC 9,
+//! OSC 777) a program sent. Bells within a second of the last one raise
+//! none. Attached
 //! connections get it as an event, outside the event order of the screen.
 //! While nothing is attached, the worker remembers it: listings show it
 //! ([`SessionSummary::alerts`]) and the next attach gets it after its
@@ -1594,6 +1602,36 @@ pub struct Alert {
     /// the rest were not typed.
     #[prost(message, optional, tag = "3")]
     pub command_failed: Option<CommandFailed>,
+    /// Set when a program rang the bell (BEL).
+    #[prost(message, optional, tag = "4")]
+    pub bell: Option<AlertBell>,
+    /// Set when a program sent a desktop-notification sequence (OSC 9 or
+    /// OSC 777 `notify`).
+    #[prost(message, optional, tag = "5")]
+    pub notification: Option<AlertNotification>,
+}
+
+/// The most bytes of an [`Alert`]'s title: longer ones are cut, at a
+/// character boundary.
+pub const MAX_ALERT_TITLE_LEN: usize = 256;
+
+/// The most bytes of an [`Alert`]'s body.
+pub const MAX_ALERT_BODY_LEN: usize = 1024;
+
+/// A program rang the bell.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct AlertBell {}
+
+/// A program sent a desktop-notification sequence. Its text, cut to
+/// [`MAX_ALERT_TITLE_LEN`] and [`MAX_ALERT_BODY_LEN`] bytes, with control
+/// characters turned into spaces.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct AlertNotification {
+    /// Empty when the sequence has none (OSC 9).
+    #[prost(string, tag = "1")]
+    pub title: String,
+    #[prost(string, tag = "2")]
+    pub body: String,
 }
 
 /// A command the worker typed exited with a non-zero status.

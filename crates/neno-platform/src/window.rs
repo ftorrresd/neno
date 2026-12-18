@@ -22,6 +22,20 @@ use crate::pacing::{FramePacer, Pace};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WindowId(pub(crate) winit::window::WindowId);
 
+impl WindowId {
+    /// A window id from a number: for code that stands in for the
+    /// platform without a display (tests of the app's windows). The ids of
+    /// real windows come from [`crate::Platform::open_window`].
+    pub const fn from_raw(id: u64) -> WindowId {
+        WindowId(winit::window::WindowId::from_raw(id as usize))
+    }
+
+    /// The number this id stands for.
+    pub const fn into_raw(self) -> u64 {
+        self.0.into_raw() as u64
+    }
+}
+
 /// What a new window looks like.
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
@@ -36,6 +50,10 @@ pub struct WindowOptions {
     /// Whether the desktop draws the title bar and frame. Off for neno's
     /// windows, which draw their own (ADR 0015): see [`Window::drag_window`].
     pub decorations: bool,
+    /// The desktop's activation token for the user action that opens the
+    /// window (`XDG_ACTIVATION_TOKEN` on Wayland, `DESKTOP_STARTUP_ID` on
+    /// X11), so that the window gets focus.
+    pub activation_token: Option<String>,
 }
 
 impl Default for WindowOptions {
@@ -46,6 +64,7 @@ impl Default for WindowOptions {
             height: 500.0,
             app_id: "neno".to_owned(),
             decorations: true,
+            activation_token: None,
         }
     }
 }
@@ -282,6 +301,19 @@ impl Window {
     pub fn show_window_menu(&self, x: f64, y: f64) {
         self.winit()
             .show_window_menu(winit::dpi::PhysicalPosition::new(x, y).into());
+    }
+
+    /// Raises the window and gives it focus, as far as the desktop lets
+    /// a program do that: X11 does; Wayland lets only the user (or a
+    /// program with an activation token from the user's action) focus a
+    /// window, so there the window asks for the user's attention instead.
+    pub fn focus(&self) {
+        self.winit().set_minimized(false);
+        self.winit().focus_window();
+        if !self.winit().has_focus() {
+            self.winit()
+                .request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        }
     }
 
     /// Minimises the window.

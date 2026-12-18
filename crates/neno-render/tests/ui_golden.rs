@@ -573,13 +573,7 @@ fn a_whole_window_renaming_a_session() {
 /// adjusted to 4.5:1.
 #[test]
 fn title_bar_and_banner_in_a_low_contrast_theme() {
-    let loaded = read_toml_theme(
-        "Murky",
-        "background = \"#6b6b6b\"\nforeground = \"#7a7a7a\"\n\
-         selection-background = \"#707070\"\n[palette]\n3 = \"#757060\"\n4 = \"#666a75\"\n",
-    )
-    .unwrap();
-    let theme = loaded.theme;
+    let theme = murky();
     let mut painter = UiPainter::new(Fonts::embedded(), 1.0);
     let colours = WidgetColours::from_chrome(theme.chrome());
     let bar = tabs_bar();
@@ -601,4 +595,51 @@ fn title_bar_and_banner_in_a_low_contrast_theme() {
         banner.draw(&mut painter, &mut frame, &l, None, &colours);
     }
     check("ui_low_contrast_theme", &frame);
+}
+
+/// A deliberately low-contrast Theme: grey on grey, with a dull yellow and
+/// blue. Every chrome text colour worked out from it gets adjusted.
+fn murky() -> Theme {
+    read_toml_theme(
+        "Murky",
+        "background = \"#6b6b6b\"\nforeground = \"#7a7a7a\"\n\
+         selection-background = \"#707070\"\n[palette]\n3 = \"#757060\"\n4 = \"#666a75\"\n",
+    )
+    .unwrap()
+    .theme
+}
+
+/// The whole window's chrome in one picture per Theme (themes ticket 02):
+/// the title bar and tab strip with the active Tab joining the terminal, an
+/// Alerted Tab in the Theme's yellow, a hovered and a read-only Tab, the
+/// read-only Control bar in the Theme's blue, and the command palette with
+/// a selected and a hovered row.
+#[test]
+fn chrome_in_a_dark_a_light_and_a_low_contrast_theme() {
+    for (theme, name) in [
+        (theme(DARK), "ui_chrome_tokyo_night"),
+        (theme(LIGHT), "ui_chrome_catppuccin_latte"),
+        (murky(), "ui_chrome_low_contrast"),
+    ] {
+        // Wide enough that the palette leaves both ends of the Control bar
+        // in view.
+        let (w, h) = (1000, 440);
+        let mut ui = WindowUi::new(Fonts::embedded(), 1.0, theme.chrome(), "devbox");
+        ui.set_size(w, h);
+        ui.title_bar_mut().set_tabs(vec![
+            TabItem::new(1, "~/src/neno"),
+            TabItem::new(2, "claude: refactor").with_alert(true),
+            TabItem::new(3, "build"),
+            TabItem::new(4, "logs").with_read_only(true),
+        ]);
+        ui.title_bar_mut().set_active(Some(1));
+        ui.title_bar_mut().set_hovered(Some(TitleBarHit::Tab(3)));
+        ui.show_banner(
+            Banner::new(1, BannerKind::Control, "Controlled from laptop")
+                .with_action("take", "Take back"),
+        );
+        ui.open_picker(palette(), PickerPlacement::Top);
+        let frame = window_frame(&theme, &mut ui, (w, h));
+        check(name, &frame);
+    }
 }

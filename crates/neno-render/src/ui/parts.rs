@@ -3,7 +3,7 @@
 use neno_vt::Rgb;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::frame::{Frame, Rect, mix, unpack};
+use crate::frame::{Frame, Rect, unpack};
 
 use super::colours::WidgetColours;
 use super::metrics::line as hairline;
@@ -161,34 +161,23 @@ pub(crate) fn button(
     clip: Rect,
 ) {
     let radius = painter.px(5.0);
-    let (bg, fg) = if look.emphasised && look.enabled {
+    let (bg, fg) = if !look.enabled {
+        (c.button, c.dialog_dim)
+    } else if look.emphasised {
         // The default button: the dialog's colours swapped.
-        let bg = if look.pressed {
-            mix(c.dialog_text, c.dialog, 70)
+        if look.pressed {
+            (c.default_button_pressed, c.default_button_pressed_text)
         } else if look.hovered {
-            mix(c.dialog_text, c.dialog, 40)
+            (c.default_button_hover, c.default_button_hover_text)
         } else {
-            c.dialog_text
-        };
-        (bg, c.dialog)
+            (c.default_button, c.default_button_text)
+        }
+    } else if look.pressed {
+        (c.button_pressed, c.button_pressed_text)
+    } else if look.hovered {
+        (c.button_hover, c.button_hover_text)
     } else {
-        let bg = if !look.enabled {
-            c.button
-        } else if look.pressed {
-            c.button_pressed
-        } else if look.hovered {
-            c.button_hover
-        } else {
-            c.button
-        };
-        (
-            bg,
-            if look.enabled {
-                c.dialog_text
-            } else {
-                c.dialog_dim
-            },
-        )
+        (c.button, c.button_text)
     };
     paint::round_rect(frame, rect, radius, Corners::All, bg, clip);
     if look.focused {

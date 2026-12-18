@@ -287,6 +287,8 @@ struct SessionState {
     runner: Option<Runner>,
     /// Alerts raised while nothing was attached, oldest first.
     alerts: Vec<Alert>,
+    /// When the bell last raised an Alert.
+    last_bell: Option<Instant>,
 }
 
 impl Worker {
@@ -517,6 +519,7 @@ impl Worker {
                 prompt: None,
                 runner,
                 alerts: Vec::new(),
+                last_bell: None,
             },
             session,
         };
@@ -846,6 +849,9 @@ impl SessionState {
         let replies = self.terminal.take_replies();
         if !replies.is_empty() {
             self.queue_input(&replies);
+        }
+        for attention in self.terminal.take_attention() {
+            self.attention(attention, Instant::now());
         }
         for write in self.terminal.take_clipboard_writes() {
             let size: usize = write.contents.iter().map(|c| c.data.len()).sum();
