@@ -22,7 +22,7 @@
 //! The process is single-threaded and blocking: it reads a frame, acts,
 //! and writes the reply.
 
-mod files;
+pub(crate) mod files;
 mod get;
 mod put;
 
