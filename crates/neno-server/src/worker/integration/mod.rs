@@ -669,6 +669,10 @@ impl SessionState {
                 ));
             }
         }
+        if !reports.is_empty() {
+            // The shell and the worker added to the Session's history.
+            self.saving.others_changed();
+        }
         for report in reports {
             self.on_prompt(report);
         }

@@ -812,10 +812,11 @@ fn spawn_shell(login: &LoginShell, slave: OwnedFd) -> io::Result<tokio::process:
 
 impl SessionState {
     /// Replaces the Session's metadata file with [`SessionState::record`].
-    fn save_record(&self) {
+    fn save_record(&mut self) {
         if let Err(error) = self.record.write(&self.dir) {
             log(format_args!("cannot update the Session record: {error}"));
         }
+        self.saving.others_changed();
     }
 
     /// What the Session is like now. Refreshes the last known working

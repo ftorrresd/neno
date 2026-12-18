@@ -25,7 +25,10 @@
 //!   fits (one is tried at once, then every interval). The events in
 //!   between are lost from the saved screen, which the snapshot makes up
 //!   for. A quota too small for a snapshot next to the saved state leaves
-//!   saving stopped.
+//!   saving stopped. Files the worker doesn't write as it saves (the
+//!   shell's history, `session.json`) are measured again after each prompt
+//!   and each change of the record, and [`OTHERS_ROOM`] stays free for
+//!   what they gain in between.
 //!
 //! File I/O that waits for the disk (syncs, snapshots) runs on tokio's
 //! blocking threads, one job at a time, so the PTY and attachers never wait
@@ -60,6 +63,12 @@ pub(crate) const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Room kept for a new journal's header when a snapshot is started.
 const JOURNAL_HEADER_ROOM: u64 = 1024;
+
+/// Room the journal and snapshots leave free for the files others write
+/// between two measurements: the history bash appends before it reports a
+/// prompt, the commands typed once saving stopped, and the temporary copy
+/// of `session.json` while it is replaced.
+const OTHERS_ROOM: u64 = 16 * 1024;
 
 /// How a worker saves its Session.
 #[derive(Clone, Copy, Debug)]
@@ -290,6 +299,12 @@ impl Saving {
             .get_or_insert_with(|| saved_bytes(&self.dir, Some(&journal)))
     }
 
+    /// Files besides the journal changed (the shell's history, the
+    /// Session's record): measure them again before the next record.
+    pub(super) fn others_changed(&mut self) {
+        self.other_bytes = None;
+    }
+
     /// Stops writing events until a snapshot starts saving again, and tries
     /// one at once.
     fn stop(&mut self, reason: String) {
@@ -313,6 +328,7 @@ impl Saving {
         }
         let quota = self.options.storage_quota;
         let usage = self.other_bytes()
+            + OTHERS_ROOM
             + self.reserved
             + 2 * self.largest_snapshot
             + self.journal.len()
@@ -359,6 +375,7 @@ impl Saving {
         let other_bytes = saved_bytes(&self.dir, Some(&journal));
         self.other_bytes = Some(other_bytes);
         let needed = other_bytes
+            + OTHERS_ROOM
             + self.journal.len()
             + data.len() as u64
             + if rotate { JOURNAL_HEADER_ROOM } else { 0 };
@@ -703,6 +720,51 @@ mod tests {
         assert_eq!(written.elapsed(), SYNC_DELAY);
         assert_eq!(next(&mut saving).await, "synced");
         assert_eq!(disk_trace::take(&dir), ["sync journal.1.0"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn files_the_shell_writes_never_push_the_saved_state_over_the_quota() {
+        const QUOTA: u64 = 64 * 1024;
+        let (dir, _) = start("others");
+        let session = SessionId::generate().unwrap();
+        let options = SavingOptions {
+            storage_quota: QUOTA,
+            ..SavingOptions::default()
+        };
+        let size = Size { cols: 80, rows: 24 };
+        let mut saving = Saving::start(&dir, &session, options, 1, size).unwrap();
+        fs::create_dir(dir.join("shell")).unwrap();
+        let history = dir.join("shell/bash_history");
+        // A command line in the history, as bash's `history -a` appends
+        // it before it reports the prompt.
+        let command = |bytes: usize| {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&history)
+                .unwrap();
+            file.write_all(&vec![b'x'; bytes]).unwrap();
+        };
+        let output = vec![b'o'; 500];
+        let mut sequence = 0;
+        while saving.accepting {
+            sequence += 1;
+            saving.append(&encode_record(1, sequence, JournalEvent::Output(&output)));
+            // The shell wrote to its history before the worker heard of it.
+            command(200);
+            saving.others_changed();
+            let usage = saved_bytes(&dir, None);
+            assert!(
+                usage <= QUOTA,
+                "{usage} bytes saved after record {sequence}"
+            );
+        }
+        // Commands typed once saving stopped still go into the history.
+        command(200);
+        let usage = saved_bytes(&dir, None);
+        assert!(usage <= QUOTA, "{usage} bytes saved after saving stopped");
         fs::remove_dir_all(&dir).unwrap();
     }
 
