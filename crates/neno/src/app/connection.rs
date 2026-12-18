@@ -9,6 +9,8 @@
 //!
 //! - `tabs.rs`: opening, switching and closing Tabs (closing Detaches),
 //!   renaming a Tab's Session, and the new-tab menu.
+//! - `alerts.rs`: a Session's Alerts mark its Tab and go to the desktop,
+//!   unless the user is looking at the Tab.
 //! - `title_bar.rs`: pointer events on the title bar and banners, what the
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
@@ -17,7 +19,9 @@
 mod palette;
 mod tabs;
 mod title_bar;
+mod value_step;
 
+mod alerts;
 mod clipboard;
 
 use std::sync::Arc;
@@ -134,6 +138,9 @@ pub struct Connection {
     clipboard: ClipboardState,
     /// What the window asks of the app, until it takes it.
     requests: Vec<WindowRequest>,
+    /// Whether the window has the keyboard focus: the user is looking at
+    /// its active Tab.
+    focused: bool,
 }
 
 impl Connection {
@@ -185,6 +192,7 @@ impl Connection {
             field_paste: None,
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
+            focused: true,
             host,
         };
         connection.view.fit_notice(grid);
@@ -331,6 +339,9 @@ impl Connection {
                 // The cursor turns into an outline without focus, and the
                 // title bar dims.
                 self.view.set_focused(focused);
+                self.focused = focused;
+                // Looking at the active Tab again clears its marker.
+                self.show_tabs();
                 surface.request_redraw();
                 if !focused {
                     self.input.focus_lost();
@@ -503,10 +514,15 @@ impl Connection {
         if command.availability(&self.command_context()) != Availability::Enabled {
             return Next::Open;
         }
-        // Each command's ticket runs it here: the palette's value steps
-        // (command-palette 04), Control (29), Update and Move (30),
-        // Terminate and the config file's location (31), Transfers (35),
-        // Themes (themes 06) and Recipes (recipes 05 and 07).
+        // A command that needs a value asks for it in the palette's box
+        // (`palette.rs` says how a command's ticket serves its step).
+        if command.value_step().is_some() && palette::serves_step(id) {
+            self.open_step(id.clone(), None, surface);
+            return Next::Open;
+        }
+        // Each command's ticket runs it here: Control (29), Update and Move
+        // (30), Terminate and the config file's location (31), Transfers
+        // (35), Themes (themes 06) and Recipes (recipes 05 and 07).
         match id.as_str() {
             ids::PALETTE_OPEN => self.toggle_palette(surface),
             ids::CLIPBOARD_COPY => self.copy(surface),
@@ -520,11 +536,6 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
-            ids::SESSION_RENAME => {
-                if let Some(active) = self.active {
-                    self.start_rename(active, surface);
-                }
-            }
             _ => {}
         }
         Next::Open
@@ -538,7 +549,10 @@ impl Connection {
             host_connected: matches!(self.link, Link::Connected(_)),
             // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
             // in the rest.
-            tab: self.active_tab().map(|_| TabContext::default()),
+            tab: self.active_tab().map(|tab| TabContext {
+                session_name: tab.name().map(str::to_owned),
+                ..TabContext::default()
+            }),
         }
     }
 
@@ -638,8 +652,12 @@ impl Connection {
         let mut ended = Vec::new();
         let mut lost = Vec::new();
         let mut clipboard_writes = Vec::new();
+        let mut alerts = Vec::new();
         for tab in &mut self.tabs {
             let mut changes = tab.read_events(deadline, &self.colors);
+            if !changes.alerts.is_empty() {
+                alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
+            }
             if !changes.clipboard.is_empty() {
                 clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
             }
@@ -658,6 +676,9 @@ impl Connection {
         }
         for (tab, writes) in clipboard_writes {
             self.clipboard_writes(tab, writes, surface);
+        }
+        for (tab, alerts) in alerts {
+            labels |= self.alerted(tab, &alerts);
         }
         if more {
             // Read the rest after the next frame.
