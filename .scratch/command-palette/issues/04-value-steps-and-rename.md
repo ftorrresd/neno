@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (The command palette)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A value step replaces the result list in the same box, either as a text field or as a list.
 - [x] Enter confirms the value, and Esc goes back one step to the result list.
@@ -19,3 +19,4 @@
 - Run by its key (not from the results), a value step opens the box at the step, and Esc closes it, since there are no results to go back to.
 - A double-click on a Tab still opens M25's rename dialog; only the `session.rename` command asks in the palette's box.
 - A value that can't be used (a name over 256 bytes, the Session not attached) keeps the step open with the reason on its prompt line (`ListPicker::set_prompt`, new).
+- Resolved: merged into integration/all-specs in 6d0edfa (branch ticket/P04); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.

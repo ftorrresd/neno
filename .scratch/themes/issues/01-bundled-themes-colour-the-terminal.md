@@ -6,7 +6,7 @@
 
 **Blocked by:** neno-mvp 19 (Config file and Workspace state), neno-mvp 22 (Terminal fidelity and golden images)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A Theme holds a name, background, foreground and cursor colours (optional cursor-text colour), any of the 256 terminal colours (unset ones keep the standard xterm values), selection colours, and an optional light/dark value.
 - [x] Dracula, Tokyo Night, Rosé Pine, Catppuccin, Gruvbox, Everforest, Kanagawa, One, GitHub, Solarized and Nord, about 40 Themes in all, are generated at build time from pinned commits of their official sources. Tokyo Night comes from the MIT VS Code original, and Nord ships dark only.
@@ -27,3 +27,6 @@
 - Bold brightening off is the default, so its golden image is the Tokyo Night one (`theme_tokyo_night.png`, checked with `bold-is-bright = false`); `bold_is_bright_on.png` is the other.
 - The Theme's cursor-text and selection colours are in the model but not drawn yet: libghostty-vt has no default-colour option for them, so the renderer must apply them (selection with neno-mvp 24; today a block cursor's text takes the cell's background and selection swaps foreground and background).
 - Not exercised on a real display: the Theme tests and golden images draw into a headless surface.
+- Resolved: merged into integration/all-specs in f7aad35 (branch ticket/T01); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
+- Fix pass 7f55a47 (merged in 11c5e9e): a `theme` naming no Theme is a warning, and the default Theme draws (`connection::a_missing_theme_draws_the_default_one_and_the_window_shows_why`); the T01 comment that it is an error keeping the last good Theme no longer holds.
+- Validation (564e0fc, f833a0f): `connection::a_saved_theme_repaints_a_background_tab_scrollback_included` covers more than one Tab.

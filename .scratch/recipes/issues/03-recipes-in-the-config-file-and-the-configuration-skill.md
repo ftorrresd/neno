@@ -6,7 +6,7 @@
 
 **Blocked by:** neno-mvp 19 (Config file and Workspace state), neno-mvp 20 (Configuration skill for coding agents)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Recipe tables in the config file hold a name, an optional default Host and an ordered list of Tabs. Each Tab has a Session name, an optional Host, an optional starting directory, an ordered list of commands and an optional focus flag. There are no environment variables (ADR 0011).
 - [x] Recipe and Tab names use only letters, digits, `-` and `_`.
@@ -23,3 +23,5 @@
 - Added checks beyond the list: a Recipe needs at least one Tab; commands must be one line without control characters and not blank (the runner types one command per prompt); `directory` must not be blank.
 - API change for later tickets: `Config::parse` and `config::load` take a `CheckContext` (the ssh_config aliases); `LiveConfig::load` reads the current user's `~/.ssh/config` and re-checks when the aliases change.
 - Reload on save is verified at `LiveConfig`/`ConfigWatcher` (no window yet); regenerating `recipe.open.<name>` commands on reload is left to recipes 05, and the skill doesn't mention `neno --recipe` until 05 adds the flag.
+- Resolved: merged into integration/all-specs in 46e3bd3 (branch ticket/R03); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
+- Validation (564e0fc, 292d1b5): `skill::the_skills_recipes_text_mentions_approval_reboots_and_directory`.

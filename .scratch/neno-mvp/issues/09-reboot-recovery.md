@@ -6,7 +6,7 @@
 
 **Blocked by:** 07 (Saved screen state on disk), 08 (Bash shell integration)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] `neno-server` accepts a test-only override for the boot ID and machine ID, and every test in this ticket uses it to simulate reboots and shared homes.
 - [x] After a simulated reboot, Sessions with saved state and no live worker are listed as Interrupted.
@@ -24,3 +24,5 @@
 - The debug `session attach` also Recovers (it used to report "not running"); `session terminate` deletes an Interrupted Session under the recovery lock.
 - session.json gained `limits` (replay buffer, storage quota, snapshot interval) so a Recovered worker keeps the Session's own; older records fall back to the defaults.
 - Recovery onto another Release or snapshot format is left to M18; an unreadable snapshot from another format shows the "could not be read" warning.
+- Resolved: merged into integration/all-specs in c2cf027 (branch ticket/M09); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.
+- Validation (be133f2, 356ea1b): `recovery::the_journal_is_replayed_without_side_effects` checks no query reply, clipboard write or Alert comes from the replayed journal.

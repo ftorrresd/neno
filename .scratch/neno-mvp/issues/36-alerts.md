@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (A Session runs a shell, and attach shows it live), 25 (Title bar and Tabs)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The worker turns the bell, OSC 9 and OSC 777 into Alert events, and remembers an Alert raised while nothing is attached.
 - [x] A background Tab shows an Alert marker, and the desktop shows a notification, sent over D-Bus spoken natively with no D-Bus library.
@@ -22,3 +22,4 @@
 - libghostty-vt drops an OSC string of about 2 KiB or more, and leaves C0 controls out of one, so longer notification texts raise no Alert at all.
 - Bells within 1 s of the last one that raised an Alert raise none (a program ringing in a loop); notifications are not throttled, but a newer one for the same Session replaces the one shown.
 - A Tab counts as looked at when it is the active Tab and its window has the keyboard focus; the active Tab of an unfocused window gets the marker and the notification, and loses the marker when the window is focused.
+- Resolved: merged into integration/all-specs in 3ff1800 (branch ticket/M36); acceptance criteria traced in .scratch/validation/trace-mvp-29-42.md.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (A Session runs a shell, and attach shows it live)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Every output and resize event carries the Session's generation and a sequence number within that generation.
 - [x] An attach presents the generation and last sequence it has. If the generation matches and the missed range is still in the replay buffer (4 MiB by default), the worker replays it.
@@ -23,3 +23,4 @@
 - Deviation: `PROTOCOL_REVISION` stays 1 (nothing is released yet); the new fields default so older peers still decode.
 - Plain terminal output keeps only the active screen: with a full-screen program on the alternate screen, the primary screen and its scrollback are lost (as the spec allows). Default colours are not sent, only colours a program changed.
 - Found, not fixed (M01): `neno_vt::Terminal::screen_text()` returns the scrollback as well as the visible screen, against its doc comment.
+- Resolved: merged into integration/all-specs in 873b8b6 (branch ticket/M03); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.

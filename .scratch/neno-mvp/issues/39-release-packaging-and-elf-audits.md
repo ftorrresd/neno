@@ -6,7 +6,7 @@
 
 **Blocked by:** 14 (Install neno-server on a Host), 37 (Diagnostics)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A release produces the Client binary (with the embedded server), the standalone `neno-server`, SHA256SUMS, the release manifest, LICENSES, an SBOM and separate debug symbols.
 - [x] One immutable release ID is shared by both binaries. The manifest holds a separate hash for each artifact, and a packaging test checks the embedded server's hash against it.
@@ -23,4 +23,5 @@
 - neno-server is static, so its tracing is `strace -f` of its own processes (shells it starts are left out); it opened no shared object.
 - Reproducibility: paths are remapped and the toolchains and sysroot pinned, and two `neno-server` builds in separate target directories came out byte-identical; the Client was built only once.
 - Unverified: the GitHub `release` job itself was not run (never pushed); on GitHub it builds libghostty-vt in the container on a cache miss (the build container has the network for that).
-
+- Resolved: merged into integration/all-specs in 5ee61a9 (branch ticket/M39); acceptance criteria traced in .scratch/validation/trace-mvp-29-42.md.
+- Validation (564e0fc, bbf0293): `package::tests::the_release_images_bases_are_pinned_by_digest`, `the_toolchains_are_pinned_to_exact_versions`, `a_build_uses_the_mounted_pinned_toolchains`.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 15 (Attach to a Session through the bridge (headless))
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Each Client release declares the oldest `neno-server` Release it supports. Features are enabled from the capabilities the server announces.
 - [x] When a Host's newest Release is older than the Client's own, the client core reports an Update decision: asked once per Host per Client release, with a stored 'don't ask again for this Host'. An Update can also be requested at any time.
@@ -25,3 +25,5 @@
 - Releases are deleted when a Client cleans up: on opening a Host, after an Update, and after terminating a Session of another Release (`HostSessions::remove_unused_releases`; the GUI should call it when such a Session Ends). Nothing deletes a Release while no Client is connected. Only Releases older than the cleaning bridge's are deleted, and one is kept while any Session record on any machine sharing the home names it or any program of the user runs from it. Left open: an older Client that has just installed its Release can lose it to another Client's clean-up before its bridge starts (its bridge launch then fails; reconnecting reinstalls).
 - `bridge::connect` (M15) is unchanged and still installs and uses only the Client's own Release; the GUI and M16's connection state machine should use `HostSessions::open` instead. Interrupted Sessions are Recovered by their own Release's bridge until M18 routes them to the newest.
 - `crates/neno-server/tests/bridge_client.rs` `login_scripts_that_print_are_explained` (M15) failed once in a full `cargo test --workspace` with "Text file busy" (exec of a script just written while another test thread forked); it passed in three re-runs. Not related to this ticket.
+- Resolved: merged into integration/all-specs in 0dc8ddb (branch ticket/M17); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
+- Validation (be133f2, f6d4ac4): `bridge_client::features_a_bridge_leaves_out_of_its_hello_are_skipped`, with the test-only `NENO_TEST_HIDE_CAPABILITIES`; the Ping check is not covered.

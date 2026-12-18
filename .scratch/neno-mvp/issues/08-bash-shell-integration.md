@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (A Session runs a shell, and attach shows it live), 06 (Session list, names, Terminate and Ended)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] bash starts with `--posix` and `ENV` pointing at neno's script, which then emulates the normal login and interactive startup files before installing its hooks.
 - [x] At each prompt, prompt boundaries, the working directory and the exit status reach the worker over private IPC. The per-prompt cost is measured and stays small.
@@ -22,3 +22,4 @@
 - If the user assigns `PROMPT_COMMAND` again after start-up (re-sourcing an rc file that sets it rather than appending), neno's hook is gone until the next Session.
 - The last command of a shell that is killed rather than exited never reaches a prompt, so it is in neither history file.
 - Cost per prompt: 62–67 µs locally, 67–102 µs on the six Hosts (bash 4.2–5.2). The tests fail above 250 µs.
+- Resolved: merged into integration/all-specs in 55d029e (branch ticket/M08); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.

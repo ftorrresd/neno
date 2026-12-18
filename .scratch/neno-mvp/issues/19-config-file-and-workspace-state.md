@@ -6,7 +6,7 @@
 
 **Blocked by:** 13 (ssh_config support)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Hosts and settings live in one TOML file in the XDG config home, reloaded when it is saved. An invalid file keeps the last good configuration in effect and reports the error.
 - [x] A Host can be just an alias from `~/.ssh/config`.
@@ -24,3 +24,5 @@
 - `identity-file` acts like `ssh -i`, with two differences: ssh_config's default key files are still tried after it (`ssh -i` drops them), and it is used even when ssh_config sets `PubkeyAuthentication no`.
 - The JSON Schema is published by `neno config schema`; no copy is checked in. A test checks it against the parser with sample files.
 - "No SQLite": `crates/neno/tests/no_sqlite.rs` fails if any package in `Cargo.lock` has "sqlite" in its name. The runtime ELF audit belongs to ticket 39.
+- Resolved: merged into integration/all-specs in 4530fd4 (branch ticket/M19); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
+- Fix pass 7f55a47 (merged in 11c5e9e): a `theme` naming no Theme and a `[keys]` entry for a deleted Recipe are warnings, not errors; the rest of the file applies. 9243ece reads the file with a size cap.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 (A Session runs a shell, and attach shows it live)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] `neno-server session list` shows each Session's name, state, Release, last known working directory and number of attachers.
 - [x] A Session can be given a name. The name is stored in its metadata file, written atomically by that Session's worker only, and every attacher sees the same name.
@@ -25,3 +25,6 @@
 - Decision: `session list` shows two states for now, `running` and `interrupted` (a record whose worker is not running, whatever the boot). Ticket 09 refines this.
 - Not handled here (ticket 09): if the system kills the shell before the worker at shutdown, the worker sees a shell exit and deletes the state.
 - Protocol: messages 30–34 and fields `Attached.name = 30` and `SessionEnded.terminated = 30`, numbered apart from tickets 03 and 04, which are built at the same time.
+- Resolved: merged into integration/all-specs in 154a872 (branch ticket/M06); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.
+- Fix pass a688e3f (merged in 11c5e9e): a shell that exits with a status above 128 by choice Ends its Session at once; only a death by signal gets the 1 s wait.
+- Validation (be133f2): `terminate::a_detached_idle_worker_never_wakes_up` (fc805bd) checks a detached worker has no wake-ups; a single longer timer is left to release checklist item E5 (a Session left detached overnight, 3b4792d).

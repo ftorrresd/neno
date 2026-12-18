@@ -6,7 +6,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A Rust workspace with pinned Rust and Zig toolchains builds libghostty-vt from a pinned `vt-1.x` release tag and links it statically.
 - [x] `neno-server` is fully static (musl, with a faster allocator than musl's default), and CI fails if it gains any dynamic dependency.
@@ -23,3 +23,5 @@
 - Builds without `NENO_RELEASE_ID` report release ID `0.1.0-dev`, so they don't have unique IDs. `cargo xtask build-server --release-id ID` sets a real one. The release pipeline that picks IDs comes later.
 - Snapshot format is `ghostty-vt-1.1.0/snapshot-v1`. The library version is part of the name because libghostty-vt says snapshot format 1 may still break between releases.
 - The Debian 11 image installs from snapshot.debian.org, at the date its base image records. The live bullseye-security pool now returns 404.
+- Resolved: merged into integration/all-specs in c16534c (branch ticket/M01); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.
+- Fix pass 905b23e (merged in 11c5e9e): `Terminal::screen_text` is the screen alone and the scrollback is read apart; `terminal::the_screen_text_is_the_screen_and_the_scrollback_is_apart`.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 04 (Opening a Recipe (headless client core)), neno-mvp 26 (One window per Host, and the host picker), command-palette 02 (The command palette), command-palette 04 (Value steps and Rename)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Every Recipe becomes a command `recipe.open.<name>` (ADR 0016), regenerated on reload, found by typing its name in the palette and bindable in `[keys]`.
 - [x] 'Open recipe…' lists every Recipe in a value step.
@@ -22,3 +22,6 @@
 - The window of the Tab to focus opens (or is focused) last and gets the activation token; on Wayland `focus()` is only `request_user_attention` (M26).
 - `neno --recipe NAME` checks the name against the config file before reaching the running instance; with an invalid config file it starts as `neno` does today (the error is about the config file).
 - Sessions are created without commands (`NewSession.commands` empty, Recipe link recorded): R06 adds approval and passes them.
+- Resolved: merged into integration/all-specs in e891502 (branch ticket/R05); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
+- Fix pass 7f55a47 (merged in 11c5e9e): a `[keys]` entry for a deleted Recipe is a warning and does nothing (`config_keys::a_key_of_an_unknown_recipe_is_a_warning_and_does_nothing`).
+- Fix pass f407b82 (merged in 11c5e9e): a notice names the Recipe Tabs that started without their commands.

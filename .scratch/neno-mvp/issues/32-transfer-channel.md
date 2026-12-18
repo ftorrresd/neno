@@ -6,7 +6,7 @@
 
 **Blocked by:** 15 (Attach to a Session through the bridge (headless))
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] `neno-server transfer` runs on its own SSH channel, and the client core keeps a Transfer queue.
 - [x] Every file is checked by SHA-256 on arrival. Interrupted copies resume. Files are renamed into place atomically with private modes, and quotas are enforced.
@@ -22,3 +22,4 @@
 - Uploads and downloads run one at a time per Host, in queue order, on one transfer channel that closes when the queue is empty. A Drop queued behind a big Transfer waits for it.
 - An interrupted Transfer resumes when asked (`Transfers::retry`, or `Transfers::reconnect` with a new connection). Calling `reconnect` automatically after a dropped link is ticket 16; showing and retrying in the GUI is ticket 35.
 - On a file system without `renameat2(RENAME_NOREPLACE)` and without hard links, the no-overwrite rename falls back to a check followed by a rename, which leaves a short race. That path is untested; every test file system here supports the first.
+- Resolved: merged into integration/all-specs in 853b2f8 (branch ticket/M32); acceptance criteria traced in .scratch/validation/trace-mvp-29-42.md.

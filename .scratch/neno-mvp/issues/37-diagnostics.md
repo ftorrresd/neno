@@ -6,7 +6,7 @@
 
 **Blocked by:** 14 (Install neno-server on a Host), 21 (A window shows a live Session)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] `neno-server doctor` reports a noexec or full home, missing `XDG_RUNTIME_DIR`, and host policies that kill user processes at logout, each with an explanation.
 - [x] `neno --version` and `neno --doctor` work with no display server.
@@ -21,3 +21,4 @@
 - Deviation: winit and softbuffer already dlopened the display libraries; nothing display-related is DT_NEEDED (tested). softbuffer's tiny-xlib still dlopens libX11 and libX11-xcb in a static constructor at start when they exist (missing ones are ignored; `neno --version` works on a Host with none).
 - Unverified: `neno --doctor` with some display libraries missing (one backend usable: warnings). Tested with all found (dev machine) and none (Ubuntu 24.04 container).
 - KillUserProcesses=yes is an error when sshd's PAM stack runs pam_systemd, and a warning when it doesn't (logind then doesn't track SSH logins).
+- Resolved: merged into integration/all-specs in b828379 (branch ticket/M37); acceptance criteria traced in .scratch/validation/trace-mvp-29-42.md.

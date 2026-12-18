@@ -6,7 +6,7 @@
 
 **Blocked by:** 08 (Bash shell integration), 25 (Title bar and Tabs), 32 (Transfer channel), command-palette 04 (Value steps and Rename)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Shift+drop copies files into the Session's current directory, as reported by shell integration, instead of making a Drop.
 - [x] Running `neno get <file>` inside a Session downloads that file to the computer's Downloads folder.
@@ -23,3 +23,4 @@
 - The progress view is the toasts (one per Transfer, at most three; the rest fold into "N more Transfers" with Cancel all). No golden image of it (its progress isn't deterministic); `neno-render`'s toast goldens cover drawing.
 - Upload… asks two values in the box: the path on the Host (prefilled with the shell's directory), then the file on this computer as a typed path (no file chooser or portal).
 - `neno get` reaches the worker through `NENO_SESSION_DIR`, which the shell's `neno` function sets for the one command (the shell's own XDG variables may differ from the worker's). Only a Client that announces `download-requests` is asked; the debug attach command doesn't, so `neno get` there says no neno window shows the Session. Not tried in zsh Sessions on container Hosts (the zsh `neno` function changed the same way; local zsh integration tests pass).
+- Resolved: merged into integration/all-specs in 32b14c2 (branch ticket/M35); acceptance criteria traced in .scratch/validation/trace-mvp-29-42.md.

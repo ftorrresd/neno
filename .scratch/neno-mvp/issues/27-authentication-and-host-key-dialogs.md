@@ -6,7 +6,7 @@
 
 **Blocked by:** 12 (Password, keyboard-interactive and certificate logins), 16 (Reconnect after a dropped network), 26 (One window per Host, and the host picker)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Password and key-passphrase dialogs work.
 - [x] Keyboard-interactive prompts show each round, and a reconnect that needs a fresh one-time code asks again.
@@ -26,3 +26,5 @@
 - New Seam 2 goldens weren't added: G04's `ui_dialog_password_*`/`ui_dialog_host_key_*` cover the dialog look; `palette_host_not_connected.png` was updated (the title bar now says "· connecting").
 - A full disk isn't tested here (noexec and a noisy `.bashrc` are); every `InstallError` reaches the window through the same path with its own text.
 - Connection banner text is one line (ellipsised); the full explanation is in the notice while no Tab is shown, and on stderr.
+- Resolved: merged into integration/all-specs in 8e1ad90 (+bc5e0cf fmt) (branch ticket/M27); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
+- Fix pass 2ba5630 (merged in 11c5e9e): the window's dialog has one owner; `login::a_dialog_opened_over_a_login_question_waits_for_its_answer`, `a_dialog_pushed_aside_by_the_login_comes_back_and_later_dialogs_keep_their_purpose`.

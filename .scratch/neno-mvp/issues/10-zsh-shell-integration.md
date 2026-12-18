@@ -6,7 +6,7 @@
 
 **Blocked by:** 08 (Bash shell integration)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] zsh starts with a temporary `ZDOTDIR` that hands off to the user's real `ZDOTDIR` and startup files.
 - [x] Prompt boundaries, working directory and exit status are reported as for bash.
@@ -24,3 +24,4 @@
 - History: when zsh writes `HISTFILE` only on exit (or not at all), neno's hook hands the new commands over through zsh's own writer (`fc -AI`), so the user's history options apply and zsh's exit save writes nothing twice. With share_history or inc_append_history the worker copies the bytes zsh wrote for this shell's command; with inc_append_history_time it takes the last entry zsh wrote during the command, which is another shell's if this command wasn't saved and another shell wrote meanwhile. The Session keeps its own history even when the user's zsh keeps none (no `HISTFILE`, or `SAVEHIST=0`), as for bash.
 - A subshell such as `(exit 3)` makes zsh itself save history again on its exit; that duplicate is zsh's own, with or without neno.
 - Cost per prompt (zshaddhistory + preexec + precmd hooks, fastest of three runs of 1000): 115–190 µs locally on a quiet machine. The tests compare it with a fork (`$(:)`) timed in turns in the same shell, because the machine was shared with other agents (load up to 21) and wall-clock times doubled: the hooks took 0.35–0.7 of a fork everywhere (167–366 µs against 459–677 µs on the six Hosts with all their tests at once). They fail if the hooks cost as much as a fork. bash's tests keep their 250 µs bound.
+- Resolved: merged into integration/all-specs in 2509cc2 (branch ticket/M10); acceptance criteria traced in .scratch/validation/trace-mvp-01-14.md.

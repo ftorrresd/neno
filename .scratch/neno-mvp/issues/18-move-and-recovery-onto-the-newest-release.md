@@ -6,7 +6,7 @@
 
 **Blocked by:** 09 (Reboot recovery), 17 (Update neno-server while Sessions keep their Release)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Move ends the Session's programs and Recovers it on the newer Release, once the caller has confirmed.
 - [x] Interrupted Sessions Recover onto the newest installed Release.
@@ -21,3 +21,4 @@
 - The confirmation dialog and the Move menu entry are the GUI's (M21/M30); the client core offers `MoveOffer::action()`/`warning()` and only takes a confirmed Move.
 - Releases older than this one have no `move` capability; a Client still routes their Interrupted Sessions to the newest bridge. Not tested against a real pre-M18 Release.
 - A Session attached through a Connection follows a Move by itself (relinks through the newer Release's bridge); this changes M16's relink routing (see notes/client-session.md).
+- Resolved: merged into integration/all-specs in 9d5d117 (branch ticket/M18); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 04 (The worker answers terminal queries), 21 (A window shows a live Session)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Mouse selection works, including word and line selection.
 - [x] Ctrl+Shift+C copies and Ctrl+Shift+V pastes. Pasted text is sent as a bracketed paste when the program has enabled it.
@@ -23,3 +23,4 @@
 - Pastes over 192 KiB are refused with a message on stderr (the worker drops input larger than its 256 KiB queue); no in-window notice yet.
 - Not built: autoscroll while dragging past the edge and selecting in scrollback (no scrollback scrolling yet), paste confirmation.
 - `neno-platform` got a minimal `Event::Pointer` for this ticket; ticket 23 extends it.
+- Resolved: merged into integration/all-specs in fd93f09 (branch ticket/M24); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.

@@ -6,7 +6,7 @@
 
 **Blocked by:** 03 (Programs see the Theme), 05 (Per-Host Themes), command-palette 04 (Value steps and Rename)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] 'Theme…' opens a value step listing every available Theme, with fuzzy matching.
 - [x] Moving through the list previews each Theme in the current window only. No worker is told about a previewed Theme.
@@ -23,3 +23,4 @@
 - Fuzzy matching now ignores accents (neno-commands `search`), so "rose" finds "Rosé Pine" and "frappe" "Catppuccin Frappé"; this applies to the whole palette.
 - A new top-level `theme` goes above the first table, so a comment written directly above that table stays with the table (toml_edit's decor), below the new key.
 - "Workers are told" is checked through the Session's `session.json` presentation record on a local Host; the container Seam 1 scenarios for keeping vs previewing are themes 03's (`neno-server/tests/themes.rs`).
+- Resolved: merged into integration/all-specs in f3d2cad (branch ticket/T06); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.

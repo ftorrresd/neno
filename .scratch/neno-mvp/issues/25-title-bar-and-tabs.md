@@ -6,7 +6,7 @@
 
 **Blocked by:** 06 (Session list, names, Terminate and Ended), 21 (A window shows a live Session), command-palette 01 (Command registry and key bindings)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The widget kit has a text field with IME, buttons, lists, modal dialogs and a progress view.
 - [ ] On GNOME, neno draws its own title bar with the Tabs in it, with move, resize and window-menu behaviour. winit's built-in GNOME title bar (the `wayland-csd-adwaita` feature) is off.
@@ -29,3 +29,5 @@
 - New-tab menu: Sessions that are Running with nobody attached, or Interrupted, and not shown in this window, oldest first (to the second, then by ID); it shows "Looking for detached sessions…" until the Host answers. Choosing an Interrupted one Recovers it.
 - P01's config problem is also a Warning banner now (dismissible; it comes back on the next problem and goes when the file is fixed); the window title keeps its suffix.
 - For M23: `Event::Pointer` goes to the title bar's widgets first (`connection/title_bar.rs::pointer`); what they leave reaches `terminal_pointer` (M24's selection, `connection/clipboard.rs`) in the terminal area's coordinates (the window's minus `ui.terminal_area()` origin). Mouse reports belong there too.
+- Resolved: merged into integration/all-specs in 36a8d97 (branch ticket/M25); acceptance criteria traced in .scratch/validation/trace-mvp-15-28.md.
+- Manual by design: the GNOME title bar is release checklist items S2 and S3 (`docs/release-checklist.md`); the box stays unticked. The `wayland-csd-adwaita` half is now tested (`neno-platform --test dependencies`, fe9c3b3).
