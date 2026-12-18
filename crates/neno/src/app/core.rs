@@ -8,7 +8,10 @@ use neno_client_core::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeOptions, Launcher, NewSession, SessionSummary,
 };
 use neno_client_core::config::Host;
-use neno_client_core::releases::{HostSessions, HostSessionsOptions, UpdateDecision};
+use neno_client_core::diagnostics::LogoutReport;
+use neno_client_core::releases::{
+    Availability, ConfirmedMove, HostSessions, HostSessionsOptions, MoveOffer, UpdateDecision,
+};
 use neno_client_core::ssh::{self, Prompter, SshConfig, SshError};
 
 /// Wakes the event loop from the client core's threads (the platform's
@@ -77,6 +80,79 @@ impl HostLink {
         }
     }
 
+    /// Whether the user has an Update to decide about. A local bridge has
+    /// no Releases to Update.
+    pub fn decision(&self) -> UpdateDecision {
+        match self {
+            HostLink::Releases(sessions) => sessions.decision(),
+            HostLink::Bridge(_) => UpdateDecision::UpToDate,
+        }
+    }
+
+    /// Updates the Host to the Client's Release (asked or not) and returns
+    /// that Release's ID.
+    pub async fn update(&self) -> Result<String, String> {
+        match self {
+            HostLink::Releases(sessions) => sessions
+                .update()
+                .await
+                .map(|installed| installed.release_id)
+                .map_err(message),
+            HostLink::Bridge(_) => Err("this Host's bridge runs without installed Releases,                  so there is nothing to Update"
+                .to_owned()),
+        }
+    }
+
+    /// Records that the user declined the Update offered.
+    pub async fn decline_update(&self, never_ask: bool) -> Result<(), String> {
+        match self {
+            HostLink::Releases(sessions) => {
+                sessions.decline_update(never_ask).await.map_err(message)
+            }
+            HostLink::Bridge(_) => Ok(()),
+        }
+    }
+
+    /// Whether this Client can attach a Session that runs on `release`.
+    pub fn availability(&self, release: &str) -> Availability {
+        match self {
+            HostLink::Releases(sessions) => sessions.availability(release),
+            HostLink::Bridge(_) => Availability::Attachable,
+        }
+    }
+
+    /// The Move to offer for a listed Session.
+    pub fn move_offer(&self, session: &SessionSummary) -> Option<MoveOffer> {
+        match self {
+            HostLink::Releases(sessions) => sessions.move_offer(session),
+            HostLink::Bridge(_) => None,
+        }
+    }
+
+    /// The Move to offer for the Session of a Tab (attached through here).
+    pub fn known_move_offer(&self, session_id: &str) -> Option<MoveOffer> {
+        match self {
+            HostLink::Releases(sessions) => sessions.known_move_offer(session_id),
+            HostLink::Bridge(_) => None,
+        }
+    }
+
+    /// Moves a Session onto the Release new Sessions use.
+    pub async fn move_session(&self, confirmed: ConfirmedMove) -> Result<SessionSummary, String> {
+        match self {
+            HostLink::Releases(sessions) => sessions.move_session(confirmed).await.map_err(message),
+            HostLink::Bridge(_) => Err("this Host has no other Release to Move to".to_owned()),
+        }
+    }
+
+    /// The Sessions lost while the Host kept running, and why.
+    pub async fn logout_report(&self) -> Result<Option<LogoutReport>, String> {
+        match self {
+            HostLink::Releases(sessions) => sessions.logout_report().await.map_err(message),
+            HostLink::Bridge(bridge) => bridge.logout_report().await.map_err(message),
+        }
+    }
+
     /// Closes the control channels; attached Sessions keep theirs.
     pub async fn close(self) {
         match self {
@@ -94,7 +170,7 @@ fn message(error: impl std::fmt::Display) -> String {
 pub(crate) struct Reached {
     pub link: HostLink,
     /// Things to tell the user: ssh_config directives that neno doesn't
-    /// honour, an Update to ask about.
+    /// honour.
     pub warnings: Vec<String>,
 }
 
@@ -114,20 +190,8 @@ impl Connector {
                     HostSessions::open(Arc::new(connection), &host.name, (**options).clone())
                         .await
                         .map_err(message)?;
-                let mut warnings: Vec<String> =
-                    resolved.warnings.iter().map(ToString::to_string).collect();
-                // The Update prompt comes with ticket 30; until then new
-                // Sessions run on the Release already there.
-                if let UpdateDecision::Ask {
-                    installed,
-                    update_to,
-                } = sessions.decision()
-                {
-                    warnings.push(format!(
-                        "neno-server {installed} runs there; Updating it to {update_to} \
-                         comes with a later version of neno's window"
-                    ));
-                }
+                // An Update to decide about is the window's to ask.
+                let warnings = resolved.warnings.iter().map(ToString::to_string).collect();
                 Ok(Reached {
                     link: HostLink::Releases(Box::new(sessions)),
                     warnings,
@@ -214,6 +278,12 @@ pub(crate) enum Message {
         tab: u64,
         result: Result<Box<AttachedSession>, String>,
     },
+    /// Updating the Host finished: the Release new Sessions use now.
+    Updated(Result<String, String>),
+    /// A Move didn't happen (the Tab attaches the Session where it is).
+    MoveFailed { offer: MoveOffer, error: String },
+    /// Sessions were lost while the Host kept running.
+    LogoutReport(LogoutReport),
     /// The Host's Sessions, for the new-tab menu opened `menu`th.
     Sessions {
         menu: u64,

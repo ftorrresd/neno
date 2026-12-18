@@ -13,8 +13,11 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
+//! - `releases.rs`: the Update prompt and command, Moves, and Sessions
+//!   lost while the Host kept running.
 
 mod palette;
+mod releases;
 mod tabs;
 mod title_bar;
 
@@ -44,6 +47,7 @@ use super::tab::Tab;
 use super::view::{Source, View};
 use clipboard::ClipboardState;
 use palette::Palette;
+use releases::Asking;
 use tabs::NewTabMenu;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
@@ -102,6 +106,10 @@ pub struct Connection {
     config_problem: Option<String>,
     /// The Tab whose Session the open rename dialog renames.
     renaming: Option<u64>,
+    /// What the open Update, Move or lost-Sessions dialog is about.
+    asking: Option<Asking>,
+    /// The Sessions lost while the Host kept running, for their details.
+    logout_report: Option<neno_client_core::diagnostics::LogoutReport>,
     /// The open new-tab menu.
     menu: Option<NewTabMenu>,
     /// How many new-tab menus were opened (to drop a late Session list).
@@ -161,6 +169,8 @@ impl Connection {
             router: KeyRouter::default(),
             config_problem: None,
             renaming: None,
+            asking: None,
+            logout_report: None,
             menu: None,
             menus: 0,
             palette: None,
@@ -382,7 +392,7 @@ impl Connection {
                         eprintln!("neno: {}: {warning}", self.host.name);
                     }
                     self.link = Link::Connected(Arc::new(reached.link));
-                    self.open_new_tab(surface);
+                    self.reached(surface);
                 }
                 Message::Connected(Err(error)) => {
                     self.link = Link::Failed;
@@ -398,6 +408,9 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::Updated(result) => self.updated(result, surface),
+                Message::MoveFailed { offer, error } => self.move_failed(&offer, &error, surface),
+                Message::LogoutReport(report) => self.lost_sessions(report, surface),
             }
         }
         let next = self.read_sessions(surface);
@@ -488,6 +501,8 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
+            ids::SERVER_UPDATE => self.update_server(surface),
+            ids::SESSION_MOVE => self.start_move_of_active_tab(surface),
             ids::SESSION_RENAME => {
                 if let Some(active) = self.active {
                     self.start_rename(active, surface);
@@ -504,9 +519,12 @@ impl Connection {
     fn command_context(&self) -> Context {
         Context {
             host_connected: matches!(self.link, Link::Connected(_)),
-            // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
-            // in the rest.
-            tab: self.active_tab().map(|_| TabContext::default()),
+            // Control (ticket 29) and Recipes (recipes 07) fill in the
+            // rest.
+            tab: self.active_tab().map(|tab| TabContext {
+                move_to: self.tab_move_offer(tab).map(|offer| offer.to),
+                ..TabContext::default()
+            }),
         }
     }
 

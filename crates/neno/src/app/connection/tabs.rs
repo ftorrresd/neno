@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use neno_client_core::bridge::SessionSummary;
 use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession, SessionState};
+use neno_client_core::releases::{Availability, MoveOffer};
 use neno_commands::ids;
 use neno_proto::MAX_SESSION_NAME_LEN;
 use neno_render::Rect;
@@ -54,7 +55,11 @@ enum Entry {
         /// Its row: its name, else its working directory.
         title: String,
         interrupted: bool,
+        /// Why this neno can't attach it (its Release), if it can't.
+        unavailable: Option<String>,
     },
+    /// Move the Session above onto the Release new Sessions use.
+    Move(MoveOffer),
     /// A new Session.
     New,
 }
@@ -88,12 +93,7 @@ impl Connection {
         self.activate(id, surface);
 
         let grid = self.grid;
-        let options = AttachOptions {
-            cols: grid.cols,
-            rows: grid.rows,
-            presentation: Some(self.presentation()),
-            on_activity: Some(self.inbox.wake()),
-        };
+        let options = self.attach_options();
         let inbox = self.inbox.clone();
         self.core.runtime.spawn(async move {
             let result = async {
@@ -114,6 +114,17 @@ impl Connection {
             .map(Box::new);
             inbox.post(Message::Attached { tab: id, result });
         });
+    }
+
+    /// How the window's Tabs attach their Sessions: at the window's grid,
+    /// with its presentation facts, waking it on activity.
+    pub(super) fn attach_options(&self) -> AttachOptions {
+        AttachOptions {
+            cols: self.grid.cols,
+            rows: self.grid.rows,
+            presentation: Some(self.presentation()),
+            on_activity: Some(self.inbox.wake()),
+        }
     }
 
     /// A Tab's Session is attached.
@@ -277,6 +288,7 @@ impl Connection {
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
         self.menu = None;
         self.palette = None;
+        self.asking = None;
         self.renaming = Some(id);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -284,9 +296,19 @@ impl Connection {
 
     /// A button of the open dialog.
     pub(super) fn dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
+        if self.asking_pressed(button, surface) {
+            return;
+        }
         match (self.renaming, button) {
             (Some(id), RENAME) => self.rename(id, surface),
             _ => self.close_dialog(surface),
+        }
+    }
+
+    /// The open dialog was cancelled (Escape): as its cancel button.
+    pub(super) fn dialog_cancelled(&mut self, surface: &mut dyn Surface) {
+        if !self.asking_pressed("", surface) {
+            self.close_dialog(surface);
         }
     }
 
@@ -360,6 +382,7 @@ impl Connection {
         picker.set_selected(entries.len() - 1);
         self.renaming = None;
         self.palette = None;
+        self.asking = None;
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()
@@ -399,7 +422,9 @@ impl Connection {
 
     /// The Sessions the new-tab menu offers: detached (nobody attached)
     /// and Interrupted ones that no Tab of this window shows, oldest
-    /// first (to the second; then by ID).
+    /// first (to the second; then by ID). Those this neno can't attach
+    /// say why (their Release is too new, or too old) and can't be picked;
+    /// one on an older Release is followed by its Move.
     fn detached(&self, sessions: &[SessionSummary]) -> Vec<Entry> {
         let shown: HashSet<&str> = self.tabs.iter().filter_map(Tab::session_id).collect();
         let mut sessions: Vec<&SessionSummary> = sessions.iter().collect();
@@ -413,15 +438,35 @@ impl Connection {
                 SessionState::Running => session.attachers.is_none_or(|n| n == 0),
                 _ => false,
             })
-            .map(|session| Entry::Session {
-                session_id: session.session_id.clone(),
-                name: session.name.clone(),
-                title: session
-                    .name
-                    .clone()
-                    .or_else(|| session.cwd.as_ref().map(|cwd| cwd.display().to_string()))
-                    .unwrap_or_else(|| format!("Session {}", session.session_id)),
-                interrupted: session.state == SessionState::Interrupted,
+            .flat_map(|session| {
+                let link = match &self.link {
+                    Link::Connected(link) => Some(link),
+                    _ => None,
+                };
+                let availability = link.map(|link| link.availability(&session.release_id));
+                let interrupted = session.state == SessionState::Interrupted;
+                // An Interrupted Session on an older Release is Recovered
+                // onto the newest one when attached.
+                let unavailable = availability
+                    .filter(|a| !a.is_attachable())
+                    .filter(|a| !(interrupted && matches!(a, Availability::BelowFloor { .. })))
+                    .map(|a| match a {
+                        Availability::BelowFloor { .. } => "too old for this neno".to_owned(),
+                        other => other.to_string(),
+                    });
+                let entry = Entry::Session {
+                    session_id: session.session_id.clone(),
+                    name: session.name.clone(),
+                    title: session
+                        .name
+                        .clone()
+                        .or_else(|| session.cwd.as_ref().map(|cwd| cwd.display().to_string()))
+                        .unwrap_or_else(|| format!("Session {}", session.session_id)),
+                    interrupted,
+                    unavailable,
+                };
+                let offer = link.and_then(|link| link.move_offer(session));
+                std::iter::once(entry).chain(offer.map(Entry::Move))
             })
             .collect()
     }
@@ -432,12 +477,22 @@ impl Connection {
             .map(|entry| match entry {
                 Entry::Note => PickerItem::new(note.unwrap_or_default()).disabled(true),
                 Entry::Session {
-                    title, interrupted, ..
-                } => PickerItem::new(title.as_str()).with_detail(if *interrupted {
-                    "interrupted"
-                } else {
-                    "detached"
-                }),
+                    title,
+                    interrupted,
+                    unavailable,
+                    ..
+                } => match unavailable {
+                    Some(why) => PickerItem::new(title.as_str())
+                        .with_detail(why.as_str())
+                        .disabled(true),
+                    None => PickerItem::new(title.as_str()).with_detail(if *interrupted {
+                        "interrupted"
+                    } else {
+                        "detached"
+                    }),
+                },
+                Entry::Move(offer) => PickerItem::new(format!("  {}", offer.action()))
+                    .with_detail(format!("from {}", offer.from)),
                 Entry::New => {
                     let item = PickerItem::new("New session");
                     match self.commands.bindings().shown_key(ids::TAB_NEW) {
@@ -460,6 +515,11 @@ impl Connection {
                 surface.request_redraw();
                 match menu.entries.into_iter().nth(index) {
                     Some(Entry::New) => self.open_tab(Start::New, surface),
+                    Some(Entry::Move(offer)) => self.confirm_move(offer, None, surface),
+                    Some(Entry::Session {
+                        unavailable: Some(_),
+                        ..
+                    }) => {}
                     Some(Entry::Session {
                         session_id, name, ..
                     }) => {

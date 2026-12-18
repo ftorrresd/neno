@@ -11,7 +11,7 @@ use neno_render::ui::{
 use neno_vt::Mods;
 
 use super::super::surface::Surface;
-use super::{Connection, Next};
+use super::{Connection, Next, releases};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
@@ -75,7 +75,7 @@ impl Connection {
             UiAction::NewTab => self.open_new_tab(surface),
             UiAction::OpenNewTabMenu(below) => self.open_new_tab_menu(below, surface),
             UiAction::DialogPressed(button) => self.dialog_pressed(button, surface),
-            UiAction::DialogCancelled => self.close_dialog(surface),
+            UiAction::DialogCancelled => self.dialog_cancelled(surface),
             UiAction::Picker(outcome) if self.palette.is_some() => {
                 return self.palette_outcome(outcome, surface);
             }
@@ -84,6 +84,10 @@ impl Connection {
             UiAction::ToastDismissed(id) => {
                 self.view.ui_mut().toasts_mut().dismiss(id);
             }
+            UiAction::BannerAction {
+                id: releases::LOGOUT_BANNER,
+                action: releases::DETAILS,
+            } => self.show_lost_sessions(surface),
             // Banners and toasts with buttons come with later tickets
             // (reconnecting, Transfers).
             UiAction::BannerAction { .. } | UiAction::ToastAction { .. } => {}

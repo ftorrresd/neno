@@ -88,6 +88,8 @@ pub struct Window {
     pub surface: Headless,
     connection: Option<Connection>,
     pub next: Next,
+    /// When the last click was, for double-click detection.
+    clock: Duration,
 }
 
 impl Window {
@@ -97,17 +99,33 @@ impl Window {
 
     /// A window on `host` (its settings; the Host itself is local).
     pub fn open_on(host: Host, width: u32, height: u32) -> Window {
-        let local = LocalHost::new();
-        let launcher = local.launcher();
-        let (tx, wakes) = channel();
+        Window::open_on_local(LocalHost::new(), host, width, height)
+    }
+
+    /// A window on `local`, a Host on this computer that a test prepared
+    /// (Sessions started or Interrupted before the window connects).
+    pub fn open_on_local(local: LocalHost, host: Host, width: u32, height: u32) -> Window {
         let connector = Connector::Local {
-            launcher,
+            launcher: local.launcher(),
             options: BridgeOptions {
                 client: ClientIdentity::new("desk"),
                 request_timeout: TIMEOUT,
                 ..BridgeOptions::default()
             },
         };
+        Window::open_with(connector, local, host, width, height)
+    }
+
+    /// A window that reaches `host` through `connector` (over SSH, say);
+    /// `local` is only kept.
+    pub fn open_with(
+        connector: Connector,
+        local: LocalHost,
+        host: Host,
+        width: u32,
+        height: u32,
+    ) -> Window {
+        let (tx, wakes) = channel();
         let core = Core::new(
             connector,
             Arc::new(move || {
@@ -130,6 +148,7 @@ impl Window {
             surface,
             connection: Some(connection),
             next: Next::Open,
+            clock: Duration::ZERO,
         };
         window.draw();
         window
@@ -253,6 +272,112 @@ impl Window {
         self.wait_for_text(output);
     }
 
+    /// Clicks with the left button at `(x, y)` (physical pixels).
+    pub fn click_at(&mut self, (x, y): (f64, f64)) {
+        use neno_render::ui::{PointerButton, PointerEvent};
+        self.clock += Duration::from_millis(500);
+        let time = self.clock;
+        let button = PointerButton::Left;
+        for event in [
+            PointerEvent::Moved { x, y },
+            PointerEvent::Pressed { x, y, button, time },
+            PointerEvent::Released { x, y, button },
+        ] {
+            self.event(Event::Pointer {
+                event,
+                mods: neno_vt::Mods::empty(),
+                scroll: None,
+            });
+        }
+    }
+
+    /// Clicks the button `action` of the banner `id`.
+    pub fn click_banner_action(&mut self, id: u64, action: &str) {
+        use neno_render::ui::NoticeHit;
+        let index = self
+            .connection()
+            .ui()
+            .banners()
+            .iter()
+            .position(|banner| banner.id == id)
+            .expect("the banner");
+        let layout = self.connection_mut().layout();
+        let banner = &layout.banners[index];
+        let rect = banner.rect();
+        let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+        let x = (rect.x..rect.x + rect.width)
+            .map(f64::from)
+            .find(|&x| matches!(banner.hit(x, y), Some(NoticeHit::Action(a)) if a == action))
+            .expect("the banner's button");
+        self.click_at((x, y));
+    }
+
+    /// Clicks the open dialog's button labelled `label`.
+    pub fn click_dialog_button(&mut self, label: &str) {
+        let index = self
+            .connection()
+            .ui()
+            .dialog()
+            .expect("a dialog")
+            .buttons()
+            .iter()
+            .position(|button| button.label == label)
+            .unwrap_or_else(|| panic!("no {label:?} button"));
+        let layout = self.connection_mut().layout();
+        let rect = layout
+            .overlay
+            .as_ref()
+            .and_then(|overlay| overlay.dialog())
+            .and_then(|dialog| dialog.button(index))
+            .expect("the button's place");
+        self.click_at(centre(rect));
+    }
+
+    /// Clicks a part of the title bar.
+    pub fn click_title_bar(&mut self, hit: neno_render::ui::TitleBarHit) {
+        let rect = self
+            .connection_mut()
+            .layout()
+            .title_bar
+            .part(hit)
+            .unwrap_or_else(|| panic!("no {hit:?} in the title bar"));
+        self.click_at(centre(rect));
+    }
+
+    /// The open menu's or palette's rows, as `title (detail)`, with
+    /// `[off]` after rows that can't be picked.
+    pub fn picker_rows(&self) -> Option<Vec<String>> {
+        let picker = self.connection().ui().picker()?;
+        let rows = picker.items().iter().map(|item| {
+            let mut row = match &item.detail {
+                Some(detail) => format!("{} ({detail})", item.title),
+                None => item.title.clone(),
+            };
+            if item.disabled {
+                row.push_str(" [off]");
+            }
+            row
+        });
+        Some(rows.collect())
+    }
+
+    /// Clicks the open menu's `index`th item.
+    pub fn click_picker_item(&mut self, index: usize) {
+        use neno_render::ui::PickerRow;
+        let layout = self.connection_mut().layout();
+        let rect = layout
+            .overlay
+            .as_ref()
+            .and_then(|o| o.picker())
+            .expect("a menu")
+            .rows()
+            .iter()
+            .find(|(row, _)| *row == PickerRow::Item(index))
+            .map(|(_, rect)| *rect)
+            .expect("the item's row");
+        self.click_at(centre(rect));
+    }
+
     /// The text on `clipboard`, if any.
     pub fn clipboard(&self, clipboard: Clipboard) -> Option<&str> {
         self.surface.clipboards.get(&clipboard).map(String::as_str)
@@ -286,4 +411,12 @@ pub const TITLE_BAR: u32 = 38;
 pub fn metrics() -> (CellSize, u32) {
     let renderer = TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap();
     (renderer.cell_size(), renderer.padding())
+}
+
+/// The middle of `rect`.
+pub fn centre(rect: neno_render::Rect) -> (f64, f64) {
+    (
+        f64::from(rect.x) + f64::from(rect.width) / 2.0,
+        f64::from(rect.y) + f64::from(rect.height) / 2.0,
+    )
 }

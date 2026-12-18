@@ -29,7 +29,11 @@ use super::{
 };
 
 /// The container test targets the matrix runs: (package, test).
-pub const COMPAT_TESTS: &[(&str, &str)] = &[("neno-client-core", "releases")];
+pub const COMPAT_TESTS: &[(&str, &str)] = &[
+    ("neno-client-core", "releases"),
+    // The same in a window: prompts, menus and the palette.
+    ("neno", "releases_hosts"),
+];
 
 /// The test, in a release tag's tree, of its older Client beside a newer
 /// Release; each per-distro test's name ends with `_on_<distro>`.
