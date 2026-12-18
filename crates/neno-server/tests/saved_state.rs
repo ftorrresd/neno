@@ -441,15 +441,26 @@ fn a_quota_too_small_for_a_snapshot_stops_saving_but_not_the_session() {
 /// A killed Session whose journal holds `first-1` and then `marker-2`, and
 /// the journal's path.
 fn killed_session_with_two_outputs(sandbox: &Sandbox) -> (String, PathBuf) {
-    let session = sandbox.create_session();
+    // No snapshot (by default 30 s after the first output, which a loaded
+    // machine can reach) moves the outputs out of the first journal.
+    let session = sandbox.create_session_with(|command| {
+        command.args(["--snapshot-interval-ms", "3600000"]);
+    });
     let mut attacher = sandbox.attach(&session);
     attacher.type_bytes(b"echo first-$((0+1))\n");
     attacher.wait_for_line("the first output", |line| line == "first-1");
     attacher.type_bytes(b"echo marker-$((1+1))\n");
     attacher.wait_for_line("the second output", |line| line == "marker-2");
     attacher.detach();
-    kill_worker(sandbox, &session);
     let journal = session_dir(sandbox, &session).join("journal.1.0");
+    wait_for("the journal to hold the second output", || {
+        let bytes = fs::read(&journal).ok()?;
+        bytes
+            .windows(b"marker-2\r\n".len())
+            .any(|window| window == b"marker-2\r\n")
+            .then_some(())
+    });
+    kill_worker(sandbox, &session);
     (session, journal)
 }
 
