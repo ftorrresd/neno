@@ -257,3 +257,19 @@ fn every_file_skill_md_links_to_is_in_the_skill() {
     }
     assert!(linked.contains(&"recipes.md"), "{linked:?}");
 }
+
+/// The skill is for an agent on the user's desktop, where the config file
+/// and the `neno` command are: it says so, and it tells an agent inside a
+/// Session (`NENO_SESSION_ID` set) to stop.
+#[test]
+fn the_skill_says_it_is_for_agents_on_the_users_desktop() {
+    let text = skill_md();
+    assert!(
+        text.contains("this skill is for an agent on the user's desktop computer"),
+        "SKILL.md says who it is for"
+    );
+    assert!(
+        text.contains("NENO_SESSION_ID") && text.contains("stop"),
+        "SKILL.md tells an agent inside a Session to stop"
+    );
+}
