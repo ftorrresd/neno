@@ -20,6 +20,8 @@
 //! - `login.rs`: the Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
+//! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
+//!   paths typed into that Tab's Session (Drops).
 
 mod login;
 mod palette;
@@ -30,6 +32,9 @@ mod value_step;
 
 mod alerts;
 mod clipboard;
+mod drops;
+
+pub(crate) use drops::DropDone;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -169,6 +174,8 @@ pub struct Connection {
     /// Whether the window has the keyboard focus: the user is looking at
     /// its active Tab.
     focused: bool,
+    /// Drops: the Host's Transfer queue, the open Drop question.
+    drops: drops::DropState,
 }
 
 impl Connection {
@@ -234,6 +241,7 @@ impl Connection {
             requests: Vec::new(),
             restore: None,
             focused: true,
+            drops: drops::DropState::default(),
             host,
         };
         connection
@@ -428,6 +436,12 @@ impl Connection {
                 }
                 Next::Open
             }
+            Event::FilesDropped { x, y, paths, .. } => {
+                // Shift+drop (a Transfer into the Session's directory) is
+                // ticket 35's; until then it Drops too.
+                self.files_dropped(x, y, paths, surface);
+                Next::Open
+            }
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
@@ -503,6 +517,7 @@ impl Connection {
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
                 Message::Restorable(result) => self.restore_tabs(result, surface),
+                Message::Dropped(done) => self.dropped(done, surface),
             }
         }
         let next = self.read_sessions(surface);

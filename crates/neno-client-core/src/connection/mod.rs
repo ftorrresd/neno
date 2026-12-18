@@ -513,6 +513,13 @@ impl Connection {
         self.current().warnings.clone()
     }
 
+    /// The bridge new Sessions use, on the current link (started again if
+    /// its control channel closed): its launcher opens transfer channels on
+    /// the same SSH connection. After a reconnect it is another bridge.
+    pub async fn bridge(&self) -> Result<Arc<Bridge>, ReleaseError> {
+        self.served()?.bridge().await
+    }
+
     /// How much storage neno uses on the Host: see
     /// [`Bridge::check_storage`].
     pub async fn check_storage(&self) -> Result<StorageReport, ReleaseError> {
