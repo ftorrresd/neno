@@ -843,35 +843,35 @@ fn colours_a_program_set_survive_a_theme_switch() {
 }
 
 #[test]
-fn a_bad_theme_keeps_the_last_good_one_and_the_window_shows_why() {
+fn a_missing_theme_draws_the_default_one_and_the_window_shows_why() {
     let dracula = theme("Dracula");
+    let default = theme("Tokyo Night");
     let mut config = ConfigFile::new("theme = \"Dracula\"\n");
     let mut window = Window::open(640, 400);
     window.configure(&config.config);
     window.wait_for_prompt();
     assert_eq!(window.corner(), packed(dracula.background()));
 
-    assert_eq!(config.save("theme = \"Draculla\"\n"), Reload::Rejected);
+    assert_eq!(config.save("theme = \"Draculla\"\n"), Reload::Applied);
     window.configure(&config.config);
 
-    assert_eq!(window.corner(), packed(dracula.background()));
-    let shown = window.connection().config_problem().expect("a problem");
-    assert!(
-        shown.contains("line 1: theme: there is no Theme named \"Draculla\""),
-        "{shown}"
-    );
-    assert!(
-        window
-            .surface
-            .title
-            .starts_with("lab — neno — config file error"),
-        "{}",
-        window.surface.title
-    );
-    // And a banner above the terminal.
+    assert_eq!(window.corner(), packed(default.background()));
+    assert_eq!(window.connection().config_problem(), None);
+    // A banner above the terminal says why.
     let banners = window.connection().ui().banners();
     assert_eq!(banners.len(), 1);
-    assert!(banners[0].text.contains("Draculla"), "{}", banners[0].text);
+    assert!(
+        banners[0]
+            .text
+            .contains("line 1: warning: theme: there is no Theme named \"Draculla\""),
+        "{}",
+        banners[0].text
+    );
+
+    assert_eq!(config.save("theme = \"Dracula\"\n"), Reload::Applied);
+    window.configure(&config.config);
+    assert_eq!(window.corner(), packed(dracula.background()));
+    assert!(window.connection().ui().banners().is_empty());
 }
 
 /// What the golden images show: the 16 colours as text, bold text in

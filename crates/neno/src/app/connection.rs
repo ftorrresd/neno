@@ -203,6 +203,8 @@ pub struct Connection {
     router: KeyRouter,
     /// Why the config file as saved isn't in effect.
     config_problem: Option<String>,
+    /// What the config file in effect warns about.
+    config_warning: Option<String>,
     /// Why a Theme file as saved isn't in effect (its last good Theme is).
     theme_problem: Option<String>,
     /// The Sessions lost while the Host kept running, for their details.
@@ -316,6 +318,7 @@ impl Connection {
             commands: Commands::default(),
             router: KeyRouter::default(),
             config_problem: None,
+            config_warning: None,
             theme_problem: None,
             logout_report: None,
             config_path: None,
@@ -421,9 +424,14 @@ impl Connection {
         );
         let problem = config.problem();
         let theme_problem = config.theme_problem();
-        if problem != self.config_problem || theme_problem != self.theme_problem {
+        let warning = config.warning();
+        if problem != self.config_problem
+            || theme_problem != self.theme_problem
+            || warning != self.config_warning
+        {
             self.config_problem = problem;
             self.theme_problem = theme_problem;
+            self.config_warning = warning;
             self.show_title(surface);
             self.show_config_problem(surface);
         }

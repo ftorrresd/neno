@@ -237,12 +237,18 @@ impl Connection {
     }
 
     /// Shows or takes down the banner saying why the config file, or else
-    /// a Theme file, as saved isn't in effect.
+    /// a Theme file, as saved isn't in effect, or else what the config
+    /// file in effect warns about.
     pub(super) fn show_config_problem(&mut self, surface: &mut dyn Surface) {
-        let text = match (&self.config_problem, &self.theme_problem) {
-            (Some(problem), _) => Some(format!("The config file isn't applied: {problem}")),
-            (None, Some(problem)) => Some(format!("The Theme file isn't applied: {problem}")),
-            (None, None) => None,
+        let text = match (
+            &self.config_problem,
+            &self.theme_problem,
+            &self.config_warning,
+        ) {
+            (Some(problem), _, _) => Some(format!("The config file isn't applied: {problem}")),
+            (None, Some(problem), _) => Some(format!("The Theme file isn't applied: {problem}")),
+            (None, None, Some(warning)) => Some(format!("The config file: {warning}")),
+            (None, None, None) => None,
         };
         match text {
             Some(text) => self.show_banner(

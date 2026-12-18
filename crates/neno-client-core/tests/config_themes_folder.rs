@@ -113,15 +113,18 @@ fn a_saved_theme_file_is_reloaded() {
 }
 
 #[test]
-fn a_theme_added_later_makes_a_config_file_naming_it_good() {
+fn a_theme_added_later_is_drawn_by_the_config_file_naming_it() {
     let dir = Dir::new();
     dir.write_config("theme = \"Prod Red\"\n");
     let mut live = dir.live();
-    assert!(live.problem().is_some(), "no such Theme yet");
+    assert!(live.problem().is_none());
+    assert_eq!(live.warnings().len(), 1, "no such Theme yet");
+    assert_eq!(live.config().theme_name(), "Tokyo Night");
 
     dir.write_theme("Prod Red.toml", RED);
     assert_eq!(live.reload(), Reload::Applied);
     assert!(live.problem().is_none());
+    assert!(live.warnings().is_empty());
     assert_eq!(live.config().theme_name(), "Prod Red");
 }
 

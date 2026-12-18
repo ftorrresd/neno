@@ -449,12 +449,13 @@ fn config_check_reports_a_theme_that_does_not_exist() {
 
     let output = run(&mut sandbox.neno(&["config", "check"]));
 
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(0), "a warning: {output:?}");
     assert_eq!(
         stdout(&output),
         format!(
-            "{}:2:9: error: theme: there is no Theme named \"Tokyonight\" (did you mean \
-             \"Tokyo Night\"?); `neno config schema` lists the bundled Themes\n",
+            "{}:2:9: warning: theme: there is no Theme named \"Tokyonight\" (did you mean \
+             \"Tokyo Night\"?), so Tokyo Night draws instead; `neno config schema` lists \
+             the bundled Themes\n",
             path.display()
         )
     );

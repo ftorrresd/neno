@@ -15,12 +15,14 @@ fn parse(text: &str) -> Config {
     }
 }
 
-/// Every problem in `text` as `(line, message)`; panics if it is valid.
+/// Every problem in `text` as `(line, message)`: the errors of an invalid
+/// file, else the warnings.
 fn problems(text: &str) -> Vec<(usize, String)> {
-    let invalid =
-        Config::parse(text, &CheckContext::default()).expect_err("the config should be invalid");
-    invalid
-        .diagnostics
+    let diagnostics = match Config::parse(text, &CheckContext::default()) {
+        Ok(parsed) => parsed.warnings,
+        Err(invalid) => invalid.diagnostics,
+    };
+    diagnostics
         .iter()
         .map(|problem| {
             (
@@ -59,7 +61,7 @@ fn without_a_theme_neno_uses_tokyo_night() {
 }
 
 #[test]
-fn a_theme_that_does_not_exist_is_an_error_that_suggests_one() {
+fn a_theme_that_does_not_exist_is_a_warning_that_suggests_one() {
     let problems = problems("# colours\ntheme = \"Rose Pine Dawn\"\n");
 
     assert_eq!(
@@ -67,7 +69,8 @@ fn a_theme_that_does_not_exist_is_an_error_that_suggests_one() {
         [(
             2,
             "theme: there is no Theme named \"Rose Pine Dawn\" (did you mean \
-             \"Rosé Pine Dawn\"?); `neno config schema` lists the bundled Themes"
+             \"Rosé Pine Dawn\"?), so Tokyo Night draws instead; `neno config schema` lists \
+             the bundled Themes"
                 .to_owned()
         )]
     );
@@ -81,8 +84,8 @@ fn a_theme_far_from_every_name_gets_no_suggestion() {
         problems,
         [(
             1,
-            "theme: there is no Theme named \"Zenburn\"; `neno config schema` lists \
-             the bundled Themes"
+            "theme: there is no Theme named \"Zenburn\", so Tokyo Night draws instead; \
+             `neno config schema` lists the bundled Themes"
                 .to_owned()
         )]
     );
@@ -97,8 +100,8 @@ fn a_family_name_suggests_the_family_s_themes() {
         [(
             1,
             "theme: there is no Theme named \"Kanagawa\" (did you mean \"Kanagawa Wave\", \
-             \"Kanagawa Dragon\", \"Kanagawa Lotus\"?); `neno config schema` lists the \
-             bundled Themes"
+             \"Kanagawa Dragon\", \"Kanagawa Lotus\"?), so Tokyo Night draws instead; \
+             `neno config schema` lists the bundled Themes"
                 .to_owned()
         )]
     );
@@ -183,8 +186,10 @@ fn the_theme_can_name_a_theme_of_the_themes_folder_in_any_case() {
         let parsed = Config::parse(&text, &context).expect("a user Theme");
         assert_eq!(parsed.config.theme.as_deref(), Some(name));
     }
-    assert!(
-        Config::parse("theme = \"Prod Red.toml\"\n", &context).is_err(),
+    let parsed = Config::parse("theme = \"Prod Red.toml\"\n", &context).unwrap();
+    assert_eq!(
+        (parsed.config.theme, parsed.warnings.len()),
+        (None, 1),
         "a TOML Theme is named without its extension"
     );
 }
@@ -205,11 +210,13 @@ fn a_misspelt_user_theme_is_suggested() {
         "background = \"#300000\"\nforeground = \"#ffffff\"\n",
     )]);
 
-    let invalid = Config::parse("theme = \"Prod Rex\"\n", &context).unwrap_err();
+    let parsed = Config::parse("theme = \"Prod Rex\"\n", &context).expect("a warning");
+    assert_eq!(parsed.config.theme, None, "the default Theme draws");
     assert_eq!(
-        invalid.diagnostics[0].message,
-        "theme: there is no Theme named \"Prod Rex\" (did you mean \"Prod Red\"?); \
-         `neno config schema` lists the bundled Themes, and the themes folder holds yours"
+        parsed.warnings[0].message,
+        "theme: there is no Theme named \"Prod Rex\" (did you mean \"Prod Red\"?), so \
+         Tokyo Night draws instead; `neno config schema` lists the bundled Themes, and the \
+         themes folder holds yours"
     );
 }
 
@@ -249,7 +256,7 @@ fn an_entry_can_hold_just_an_ssh_config_alias_and_its_theme() {
 }
 
 #[test]
-fn a_host_theme_that_does_not_exist_is_an_error_at_the_host() {
+fn a_host_theme_that_does_not_exist_is_a_warning_at_the_host() {
     let misspelt = problems("[hosts.prod]\naddress = \"10.0.0.9\"\ntheme = \"Draculla\"\n");
 
     assert_eq!(
@@ -257,7 +264,8 @@ fn a_host_theme_that_does_not_exist_is_an_error_at_the_host() {
         [(
             3,
             "hosts.prod.theme: there is no Theme named \"Draculla\" (did you mean \
-             \"Dracula\"?); `neno config schema` lists the bundled Themes"
+             \"Dracula\"?), so the default Theme draws instead; `neno config schema` \
+             lists the bundled Themes"
                 .to_owned()
         )]
     );

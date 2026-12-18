@@ -281,3 +281,49 @@ fn a_config_file_too_large_to_be_one_is_refused_unread() {
     let problem = live.problem().expect("a problem").to_string();
     assert!(problem.contains("larger than"), "{problem}");
 }
+
+/// A Recipe deleted while `[keys]` still binds it, and a Theme whose file
+/// is gone, are warnings: the rest of the file applies, the binding is
+/// dropped and the default Theme draws.
+#[test]
+fn a_deleted_recipe_or_theme_is_a_warning_and_the_rest_applies() {
+    let dir = Dir::new();
+    let ssh = ssh_config(&dir, "Host dev\n");
+    dir.write(
+        "[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\n\
+         [keys]\n\"recipe.open.api\" = \"Ctrl+Shift+1\"\n",
+    );
+    let mut live = LiveConfig::load_with_ssh_config(dir.config_path(), Some(ssh));
+    assert!(live.problem().is_none(), "{:?}", live.problem());
+
+    dir.write(
+        "theme = \"Gone Theme\"\n[hosts.web]\n\
+         [keys]\n\"recipe.open.api\" = \"Ctrl+Shift+1\"\n",
+    );
+    assert_eq!(live.reload(), Reload::Applied, "{:?}", live.problem());
+    assert!(live.config().recipe("api").is_none(), "the Recipe is gone");
+    assert!(host_names(&live).contains(&"web".to_owned()));
+    assert_eq!(live.config().theme, None, "the default Theme draws");
+    assert!(
+        live.config()
+            .key_bindings()
+            .keys("recipe.open.api")
+            .is_empty()
+    );
+    let warnings: Vec<(usize, String)> = live
+        .warnings()
+        .iter()
+        .map(|w| (w.location.unwrap().line, w.message.clone()))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0].0, 1, "{warnings:?}");
+    assert!(
+        warnings[0].1.contains("no Theme named \"Gone Theme\""),
+        "{warnings:?}"
+    );
+    assert_eq!(warnings[1].0, 4, "{warnings:?}");
+    assert!(
+        warnings[1].1.contains("no Recipe called api"),
+        "{warnings:?}"
+    );
+}
