@@ -517,7 +517,16 @@ async fn upload_attempt(
         let event = match channel.try_reply(request_id) {
             Some(event) => Some(event),
             None if *cancel.borrow() => {
-                return Done(cancel_transfer(channel, request_id).await);
+                return Done(match cancel_on_host(channel, request_id).await {
+                    // The Host deletes the partial file before it answers,
+                    // and a finished upload has none.
+                    Ok(Body::TransferCancelled(_) | Body::PutDone(_)) => {
+                        run.memo.remote_partial = false;
+                        Outcome::Cancelled
+                    }
+                    Ok(_) => Outcome::Cancelled,
+                    Err(reason) => Outcome::Interrupted(reason),
+                });
             }
             None if sent < size && sent - acked < window => {
                 let len = (MAX_FILE_DATA as u64)
@@ -586,17 +595,29 @@ async fn upload_attempt(
 /// Cancels the Transfer on the Host (deleting an upload's partial file)
 /// and waits until nothing more of it comes.
 async fn cancel_transfer(channel: &mut Channel, request_id: u64) -> Outcome {
-    let cancel = Body::CancelTransfer(CancelTransfer {});
-    if let Err(reason) = channel.send(request_id, cancel).await {
-        return Outcome::Interrupted(reason);
+    match cancel_on_host(channel, request_id).await {
+        Ok(_) => Outcome::Cancelled,
+        Err(reason) => Outcome::Interrupted(reason),
     }
+}
+
+/// Cancels the Transfer on the Host and waits until nothing more of it
+/// comes. Returns the message that ended it: `TransferCancelled` once the
+/// Host has deleted an upload's partial file, or the end or error that
+/// crossed the cancel.
+async fn cancel_on_host(channel: &mut Channel, request_id: u64) -> Result<Body, String> {
+    let cancel = Body::CancelTransfer(CancelTransfer {});
+    channel.send(request_id, cancel).await?;
     loop {
         match channel.reply(request_id).await {
             Event::Message(
-                Body::TransferCancelled(_) | Body::PutDone(_) | Body::GetEnd(_) | Body::Error(_),
-            ) => return Outcome::Cancelled,
+                end @ (Body::TransferCancelled(_)
+                | Body::PutDone(_)
+                | Body::GetEnd(_)
+                | Body::Error(_)),
+            ) => return Ok(end),
             Event::Message(_) => {}
-            Event::Lost(reason) => return Outcome::Interrupted(reason),
+            Event::Lost(reason) => return Err(reason),
         }
     }
 }
