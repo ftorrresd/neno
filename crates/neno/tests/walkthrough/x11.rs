@@ -115,7 +115,6 @@ pub const TAB: u32 = 0xff09;
 pub const BACKSPACE: u32 = 0xff08;
 pub const DOWN: u32 = 0xff54;
 pub const LEFT: u32 = 0xff51;
-pub const RIGHT: u32 = 0xff53;
 pub const PAGE_UP: u32 = 0xff55;
 pub const PAGE_DOWN: u32 = 0xff56;
 const SHIFT_L: u32 = 0xffe1;
@@ -258,14 +257,15 @@ impl User {
     /// Presses the left button at `from`, moves to `to` and lets go.
     pub fn drag(&self, from: (i16, i16), to: (i16, i16)) {
         self.move_to(from.0, from.1);
-        self.fake(4, 1, 0, 0);
-        std::thread::sleep(Duration::from_millis(50));
-        for i in 1..=8 {
-            let x = from.0 + (to.0 - from.0) * i / 8;
-            let y = from.1 + (to.1 - from.1) * i / 8;
+        self.fake(4, 1, from.0, from.1);
+        std::thread::sleep(Duration::from_millis(150));
+        for i in 1..=16 {
+            let x = from.0 + (to.0 - from.0) * i / 16;
+            let y = from.1 + (to.1 - from.1) * i / 16;
             self.move_to(x, y);
         }
-        self.fake(5, 1, 0, 0);
+        std::thread::sleep(Duration::from_millis(150));
+        self.fake(5, 1, to.0, to.1);
         std::thread::sleep(Duration::from_millis(60));
     }
 
@@ -326,15 +326,6 @@ impl User {
             .set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME);
         self.conn.flush().unwrap();
         std::thread::sleep(Duration::from_millis(100));
-    }
-
-    /// Moves `window` to the screen's top-left corner, so windows
-    /// opened one after another don't cover each other's corners oddly.
-    pub fn place(&self, window: Window, x: i32, y: i32) {
-        let _ = self
-            .conn
-            .configure_window(window, &ConfigureWindowAux::new().x(x).y(y));
-        self.conn.flush().unwrap();
     }
 
     /// The whole screen.

@@ -122,15 +122,31 @@ fn walk(distro: Distro, last: u32, screens: &Path) -> Vec<(u32, &'static str, Ou
     std::fs::create_dir_all(screens).unwrap();
     let xvfb = Xvfb::start();
     let mut walk = Walk::new(distro, &xvfb, screens);
+    // `NENO_WALKTHROUGH_ONLY=1,2,9`: only those steps (for working on one).
+    let only: Option<Vec<u32>> = std::env::var("NENO_WALKTHROUGH_ONLY")
+        .ok()
+        .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect());
     let mut results = Vec::new();
     for &(number, name, step) in STEPS {
         if number > last {
             break;
         }
+        if only.as_ref().is_some_and(|only| !only.contains(&number)) {
+            continue;
+        }
         println!("walkthrough: {} step {number:02} {name}", distro.name());
         walk.step = number;
         walk.shots = 0;
-        let outcome = step(&mut walk);
+        let mut outcome = step(&mut walk);
+        let notes: Vec<String> = walk
+            .notes
+            .iter()
+            .filter(|(n, _)| *n == number)
+            .map(|(_, what)| what.clone())
+            .collect();
+        if !notes.is_empty() && outcome.is_ok() {
+            outcome = Err(format!("soft: {}", notes.join("; ")));
+        }
         walk.shot(if outcome.is_ok() { "done" } else { "failed" });
         if let Err(why) = &outcome {
             println!("walkthrough: step {number:02} {name} failed: {why}");
@@ -258,6 +274,8 @@ struct Walk {
     host_name: String,
     /// Another Client (step 11), kept attached while the step looks.
     observer: Option<(tokio::runtime::Runtime, AttachedSession)>,
+    /// (step, what) noted along the way.
+    notes: Vec<(u32, String)>,
 }
 
 impl Walk {
@@ -292,6 +310,7 @@ impl Walk {
             shots: 0,
             host_name: "127.0.0.1".to_owned(),
             observer: None,
+            notes: Vec::new(),
         }
     }
 
@@ -349,6 +368,12 @@ impl Walk {
             .as_ref()
             .map(|(_, log)| log.lock().unwrap().clone())
             .unwrap_or_default()
+    }
+
+    /// Something wrong that doesn't stop the step: reported with it.
+    fn note(&mut self, what: &str) {
+        println!("walkthrough: step {:02}: note: {what}", self.step);
+        self.notes.push((self.step, what.to_owned()));
     }
 
     fn neno_exited(&mut self) -> Option<std::process::ExitStatus> {
@@ -514,6 +539,22 @@ impl Walk {
         let x = (window.x as u32 + window.width as u32 - 8).min(frame.width() - 1);
         let y = (window.y as u32 + window.height as u32 - 8).min(frame.height() - 1);
         frame.pixels()[(y * frame.width() + x) as usize]
+    }
+
+    /// Whether the top of the host window's terminal area shows something
+    /// other than the terminal's background (a banner left there).
+    fn screen_pixels_show_banner(&self) -> bool {
+        let Some(window) = self.window(&format!("{} — neno", self.host_name)) else {
+            return false;
+        };
+        let path = self.screens.join(".probe.png");
+        self.user.screenshot(&path);
+        let frame = neno_render::golden::read_png(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let pixel = |x: i32, y: i32| frame.pixels()[(y as u32 * frame.width() + x as u32) as usize];
+        let (x0, y0) = (window.x as i32, window.y as i32);
+        let background = pixel(x0 + window.width as i32 - 8, y0 + window.height as i32 - 8);
+        pixel(x0 + window.width as i32 - 40, y0 + 41) != background
     }
 
     fn cell_size(&self) -> (u32, u32) {
@@ -849,10 +890,13 @@ impl Walk {
         std::thread::sleep(Duration::from_millis(800));
         let preview = self.terminal_colour(&window);
         self.shot("preview");
+        // Esc goes back to the palette's list, and a second one closes it.
         self.user.key(x11::ESCAPE);
         std::thread::sleep(Duration::from_millis(800));
         let restored = self.terminal_colour(&window);
         self.shot("escape-restored");
+        self.user.key(x11::ESCAPE);
+        std::thread::sleep(Duration::from_millis(300));
         if preview == original {
             return Err(format!("no preview: the colour stayed {original:06x}"));
         }
@@ -943,15 +987,27 @@ impl Walk {
                 .then_some(())
         })?;
         self.shot("ran-again");
-        // Edited: opening it asks again.
-        self.edit_config(|text| text.replace("echo beta-$((7+7))", "echo beta-$((8+8))"));
+        // Edited (a third Tab, whose Session doesn't exist yet): opening
+        // it asks again, though the first version was approved.
+        self.edit_config(|text| {
+            format!(
+                "{text}\n[[recipes.wt.tabs]]\nname = \"gamma\"\ncommands = [\"echo gamma-$((9+1))\"]\n"
+            )
+        });
         std::thread::sleep(Duration::from_secs(1));
         self.palette("open recipe")?;
         self.user.type_text("wt");
         self.user.key(x11::RETURN);
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(3));
+        self.host_window()?;
         self.shot("asks-again");
-        self.user.key(x11::ESCAPE);
+        if self.screen_shows("gamma-10") {
+            return Err("the edited Recipe ran without asking".into());
+        }
+        // Run.
+        self.user.key(x11::TAB);
+        self.user.key(x11::RETURN);
+        self.wait_screen("gamma-10")?;
         Ok(())
     }
 
@@ -1027,14 +1083,32 @@ impl Walk {
         if let Some(window) = self.window("old — neno") {
             self.user.focus(window.id);
             self.user.ctrl_shift('w');
+            std::thread::sleep(Duration::from_secs(2));
         }
         drop(old);
+        // The window that was under the closed one must show its own
+        // Tab again, not what the closed window left on the screen.
+        self.host_window()?;
+        std::thread::sleep(Duration::from_secs(1));
+        self.shot("uncovered");
+        if self.screen_pixels_show_banner() {
+            self.note(
+                "after the window on top closed, the window under it kept the closed \
+                 window's pixels (no full repaint on expose)",
+            );
+        }
         result
     }
 
     /// Control: a second Client attaches → this window is read-only and
     /// shows it → take Control back.
     fn control(&mut self) -> Outcome {
+        self.host_window()?;
+        self.shot("before");
+        println!(
+            "walkthrough: windows: {:?}",
+            self.user.windows().iter().map(|w| (&w.title, w.x, w.y)).collect::<Vec<_>>()
+        );
         self.run("printf '\\033[H\\033[2J'; echo control-$((9+9))")?;
         let id = self.wait_screen("control-18")?;
         let observer = self.observer_attach(&id)?;
@@ -1148,17 +1222,40 @@ impl Walk {
         self.run("printf '\\033[H\\033[2J'; echo copyme-$((20+22))")?;
         self.wait_screen("copyme-42")?;
         std::thread::sleep(Duration::from_secs(1));
-        // "copyme-42" is the second line of the terminal.
+        // "copyme-42" is the first line of the terminal.
         let (cw, ch) = self.cell_size();
         let top = window.y as i32 + 38;
-        let row = top + ch as i32 + ch as i32 / 2;
+        let row = top + ch as i32 / 2;
         let left = window.x as i32 + 2;
         self.user.drag(
             (left as i16 + 1, row as i16),
             ((left + cw as i32 * 9 - 2) as i16, row as i16),
         );
+        std::thread::sleep(Duration::from_millis(300));
+        self.shot("dragged");
         self.user.ctrl_shift('c');
+        self.user.type_text("echo dragged:");
+        self.user.ctrl_shift('v');
+        std::thread::sleep(Duration::from_millis(500));
+        self.user.key(x11::RETURN);
+        if self
+            .wait("", Duration::from_secs(5), |walk| {
+                walk.screen_shows("dragged:copyme-42").then_some(())
+            })
+            .is_err()
+        {
+            self.note("a drag over the text selected nothing (three clicks did)");
+        }
+        self.run("printf '\\033[H\\033[2J'; echo copyme-$((20+22))")?;
+        self.wait_screen("copyme-42")?;
+        std::thread::sleep(Duration::from_secs(1));
+        // Three clicks select the line.
+        for _ in 0..3 {
+            self.user.click(left as i16 + 10, row as i16);
+        }
+        std::thread::sleep(Duration::from_millis(300));
         self.shot("selected");
+        self.user.ctrl_shift('c');
         self.user.type_text("echo pasted:");
         self.user.ctrl_shift('v');
         std::thread::sleep(Duration::from_millis(500));
