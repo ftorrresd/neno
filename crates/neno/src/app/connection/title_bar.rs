@@ -11,13 +11,13 @@ use neno_render::ui::{
 use neno_vt::Mods;
 
 use super::super::surface::Surface;
-use super::super::tab::{Tab, TabBar};
-use super::{Connection, Next};
+use super::super::tab::Tab;
+use super::{Connection, Next, login};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
-/// The active Tab's bar: read-only under another Client's Control, or
-/// disconnected.
+/// The Control bar: another Client holds Control of the active Tab's
+/// Session.
 const TAB_BANNER: u64 = 2;
 /// The Control bar's button.
 const TAKE_BACK: &str = "take-back";
@@ -94,6 +94,10 @@ impl Connection {
                 id: TAB_BANNER,
                 action: TAKE_BACK,
             } => self.take_control(surface),
+            UiAction::BannerAction {
+                id: login::CONNECTION_BANNER,
+                action,
+            } => self.connection_banner_action(action, surface),
             // Other banners and toasts with buttons come with later
             // tickets (Transfers).
             UiAction::BannerAction { .. } | UiAction::ToastAction { .. } => {}
@@ -180,30 +184,21 @@ impl Connection {
         surface.request_redraw();
     }
 
-    /// Shows the active Tab's bar (another computer holds Control, or the
-    /// link is down), or takes it down.
+    /// Shows the Control bar while another computer holds Control of the
+    /// active Tab's Session, or takes it down. (While the link is down,
+    /// the Connection's banner says so instead.)
     pub(super) fn sync_tab_bar(&mut self, surface: &mut dyn Surface) {
-        let host = &self.host.name;
-        let wanted = self.active_tab().and_then(Tab::bar).map(|bar| match bar {
-            TabBar::ReadOnly { holder } => Banner::new(
-                TAB_BANNER,
-                BannerKind::Control,
-                format!("Controlled from {holder}"),
-            )
-            .with_action(TAKE_BACK, "Take back"),
-            TabBar::Reconnecting => Banner::new(
-                TAB_BANNER,
-                BannerKind::Warning,
-                format!("Disconnected from {host}: typing is off until neno reconnects."),
-            ),
-            TabBar::Disconnected => Banner::new(
-                TAB_BANNER,
-                BannerKind::Warning,
-                format!(
-                    "Disconnected from {host}: typing is off. Close the window and connect again."
-                ),
-            ),
-        });
+        let wanted = self
+            .active_tab()
+            .and_then(Tab::controlled_from)
+            .map(|holder| {
+                Banner::new(
+                    TAB_BANNER,
+                    BannerKind::Control,
+                    format!("Controlled from {holder}"),
+                )
+                .with_action(TAKE_BACK, "Take back")
+            });
         let shown = self
             .view
             .ui()
@@ -219,17 +214,17 @@ impl Connection {
         }
     }
 
-    /// Shows or takes down the banner saying why the config file as saved
-    /// isn't in effect.
+    /// Shows or takes down the banner saying why the config file, or else
+    /// a Theme file, as saved isn't in effect.
     pub(super) fn show_config_problem(&mut self, surface: &mut dyn Surface) {
-        match self.config_problem.clone() {
-            Some(problem) => self.show_banner(
-                Banner::new(
-                    CONFIG_BANNER,
-                    BannerKind::Warning,
-                    format!("The config file isn't applied: {problem}"),
-                )
-                .dismissible(),
+        let text = match (&self.config_problem, &self.theme_problem) {
+            (Some(problem), _) => Some(format!("The config file isn't applied: {problem}")),
+            (None, Some(problem)) => Some(format!("The Theme file isn't applied: {problem}")),
+            (None, None) => None,
+        };
+        match text {
+            Some(text) => self.show_banner(
+                Banner::new(CONFIG_BANNER, BannerKind::Warning, text).dismissible(),
                 surface,
             ),
             None => self.remove_banner(CONFIG_BANNER, surface),

@@ -270,7 +270,7 @@ fn config_file() -> Finding {
             format!("{} doesn't exist: neno uses its defaults", path.display()),
         );
     }
-    match config::load(&path, &CheckContext::for_current_user()) {
+    match config::load(&path, &CheckContext::for_config_file(&path)) {
         Ok(parsed) if parsed.warnings.is_empty() => finding(
             "config",
             Severity::Ok,

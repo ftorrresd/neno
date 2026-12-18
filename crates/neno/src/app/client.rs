@@ -149,7 +149,9 @@ impl Client {
     }
 
     /// Draws windows with this Look (the config file's,
-    /// [`Look::from_config`]) instead of the default one.
+    /// [`Look::from_config`]) instead of the default one. With a config
+    /// file ([`Client::with_config`]), a Host's window takes the file's
+    /// Look for that Host ([`Look::for_host`]).
     pub fn with_look(mut self, look: Look) -> Client {
         self.look = look;
         self
@@ -394,7 +396,12 @@ impl Client {
             return;
         };
         let name = host.name.clone();
-        let mut connection = Connection::open(core, host, (self.fonts)(), &self.look, window);
+        // Drawn in the Host's own Theme from its first frame.
+        let look = match &self.config {
+            Some(config) => Look::for_host(config.config(), config.themes(), &name),
+            None => self.look.clone(),
+        };
+        let mut connection = Connection::open(core, host, (self.fonts)(), &look, window);
         if let Some(config) = &self.config {
             connection.configure(config, window);
         }
@@ -529,8 +536,6 @@ impl Client {
         match config.reload_if_changed() {
             None | Some(Reload::Unchanged) => return,
             Some(Reload::Applied) => {
-                // Windows opened from now on start with it.
-                self.look = Look::from_config(config.config());
                 for warning in config.live().warnings() {
                     eprintln!("neno: {}, {warning}", config.live().path().display());
                 }
@@ -540,6 +545,12 @@ impl Client {
                     eprintln!("neno: the config file isn't applied: {problem}");
                 }
             }
+        }
+        // Windows opened from now on start with it; Theme files may have
+        // changed while the config file can't be used.
+        self.look = Look::from_config(config.config(), config.themes());
+        if let Some(problem) = config.theme_problem() {
+            eprintln!("neno: the Theme file isn't applied: {problem}");
         }
         for (id, window) in &mut self.windows {
             if let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(*id)) {

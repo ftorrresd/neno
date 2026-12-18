@@ -58,7 +58,7 @@ pub fn read_theme_file(file_name: &str, contents: &str) -> Result<LoadedTheme, T
 }
 
 /// A Theme read from the themes folder.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThemeFile {
     pub path: PathBuf,
     pub format: ThemeFormat,
@@ -74,7 +74,7 @@ pub struct ThemeFileFailure {
 }
 
 /// Everything in the themes folder.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemesFolder {
     /// One per Theme name.
     pub themes: Vec<ThemeFile>,
@@ -211,7 +211,7 @@ pub enum ThemeOrigin {
 
 /// The Themes available by name. Names compare case-insensitively, and a
 /// user Theme replaces a bundled Theme with the same name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThemeCatalogue {
     /// Sorted by lower-case name.
     entries: Vec<(String, Theme, ThemeOrigin)>,

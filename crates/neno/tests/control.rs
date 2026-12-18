@@ -2,7 +2,8 @@
 //! the window shows and does), against a Host on this computer: another
 //! Client taking Control makes the Tab read-only under a Control bar,
 //! "Take back" (the bar's button or the palette) brings Control back, and
-//! a lost link turns typing off and says why.
+//! a Tab reattached after a lost link stays read-only if another Client
+//! took Control meanwhile.
 
 mod common;
 
@@ -13,6 +14,8 @@ use common::window::{TIMEOUT, Window};
 use neno_client_core::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeOptions, ClientIdentity, SessionEvent,
 };
+use neno_client_core::config::Host;
+use neno_client_core::connection::ReconnectPolicy;
 use neno_platform::Event;
 use neno_render::Frame;
 use neno_render::ui::{Banner, BannerKind, NoticeHit, PointerButton, PointerEvent};
@@ -244,30 +247,66 @@ fn switching_tabs_shows_each_tabs_own_control_state() {
     window.wait_until("the Control bar", |w| control_bar(w).is_some());
 }
 
+/// A window that tries to reconnect `first_delay` after its link drops.
+fn window_reconnecting_after(first_delay: Duration) -> Window {
+    let policy = ReconnectPolicy {
+        first_delay,
+        max_delay: first_delay,
+        heartbeat_interval: Duration::from_millis(500),
+        heartbeat_timeout: Duration::from_secs(2),
+    };
+    Window::open_with(Host::alias("lab"), 800, 500, |core| {
+        core.with_reconnect_policy(policy)
+    })
+}
+
+fn reconnecting(window: &Window) -> bool {
+    window.connection().ui().title_bar().status() == Some("reconnecting")
+}
+
 #[test]
-fn while_the_host_is_disconnected_typing_is_off_and_the_tab_says_why() {
-    let mut window = Window::open(800, 500);
+fn while_the_host_is_disconnected_typing_is_off_and_the_window_says_why() {
+    let mut window = window_reconnecting_after(Duration::from_secs(4));
     window.wait_for_prompt();
     window.run("echo before-$((40+2))", "before-42");
 
     window.host.cut_bridges();
-    window.wait_until("the disconnected bar", |w| {
-        banner(w).is_some_and(|b| b.kind == BannerKind::Warning)
-    });
-    let bar = banner(&window).unwrap();
+    window.wait_until("reconnecting", reconnecting);
+    // The Connection's banner says why (ticket 27), and no Control bar
+    // shows meanwhile.
+    let banners = window.connection().ui().banners().to_vec();
+    assert_eq!(banners.len(), 1, "{banners:?}");
     assert!(
-        bar.text.starts_with("Disconnected from lab"),
-        "{}",
-        bar.text
+        banners[0]
+            .text
+            .starts_with("The connection to lab was lost"),
+        "{banners:?}"
     );
-    assert!(bar.text.contains("typing is off"), "{}", bar.text);
-    // The Tab still shows its Session's last screen.
+    assert!(!read_only_tab(&window));
+    // The Tab still shows its Session's last screen, and typing is off.
     assert!(window.shown().contains("before-42"), "{}", window.shown());
-
     let shown = window.shown();
     window.type_text("echo after\r");
     window.pump_for(Duration::from_millis(300));
+    assert!(reconnecting(&window), "still reconnecting");
     assert_eq!(window.shown(), shown);
+}
+
+#[test]
+fn a_tab_whose_session_another_computer_took_during_an_outage_is_read_only() {
+    let mut window = window_reconnecting_after(Duration::from_secs(2));
+    window.wait_for_prompt();
+
+    window.host.cut_bridges();
+    window.wait_until("reconnecting", reconnecting);
+    // The laptop attaches while the window is away, which takes Control.
+    let _laptop = Laptop::attach(&mut window);
+
+    // The window's resumed attach leaves Control with the laptop.
+    window.wait_until("the Control bar", |w| control_bar(w).is_some());
+    assert_eq!(control_bar(&window).unwrap().text, "Controlled from laptop");
+    assert!(read_only_tab(&window));
+    assert!(!reconnecting(&window));
 }
 
 /// Compares the window's screen with `tests/golden/<name>.png` (`cargo
@@ -289,14 +328,4 @@ fn the_control_bar_golden() {
     window.wait_until("the Control bar", |w| control_bar(w).is_some());
     window.pump_for(Duration::from_millis(300));
     check_golden(&window, "control_bar");
-}
-
-#[test]
-fn the_disconnected_bar_golden() {
-    let mut window = Window::open(720, 420);
-    window.wait_for_prompt();
-    window.host.cut_bridges();
-    window.wait_until("the disconnected bar", |w| banner(w).is_some());
-    window.pump_for(Duration::from_millis(300));
-    check_golden(&window, "disconnected_bar");
 }

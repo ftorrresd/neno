@@ -17,6 +17,6 @@
 ## Comments
 
 - The Control bar reads "Controlled from <computer>" with a "Take back" button at its right end (the widget kit's banner layout), not one line of text with a dash.
-- "While the Host is disconnected" is built for a Tab whose terminal channel closed (`SessionEvent::Closed`, tested by killing the Host's bridge processes) and for `SessionEvent::Reconnecting`; the GUI still holds `HostSessions`/`Bridge`, not client-core's reconnecting `connection::Connection` (M16), so it never relinks and Reconnecting is unexercised. Wiring that Connection into the window is left to a later ticket.
+- "While the Host is disconnected" is shown by M27's Connection banner and title-bar status (no second bar from this ticket); tests check typing stays off and no Control bar shows while reconnecting, and that a resumed attach after another computer took Control comes back read-only under the Control bar.
 - Typing in a read-only Tab is dropped without a message (the bar already says why).
-- Golden images cover the Control bar and the disconnected bar in Tokyo Night only; not checked on a real display.
+- Golden image `control_bar` covers the Control bar in Tokyo Night only (the disconnected banner's look is M27's); not checked on a real display.
