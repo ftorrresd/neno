@@ -182,8 +182,7 @@ impl Connection {
         }
         self.show_tabs();
         eprintln!("neno: {what}: {error}");
-        let id = self.next_banner;
-        self.next_banner += 1;
+        let id = self.next_banner_id();
         self.show_banner(
             Banner::new(id, BannerKind::Warning, format!("{what}: {error}")).dismissible(),
             surface,

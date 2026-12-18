@@ -144,8 +144,7 @@ impl Connection {
             .map_or_else(|| "the Session".to_owned(), |t| format!("“{}”", t.label()));
         let what = format!("Could not terminate {label} on {}", self.host.name);
         eprintln!("neno: {what}: {error}");
-        let id = self.next_banner;
-        self.next_banner += 1;
+        let id = self.next_banner_id();
         self.show_banner(
             Banner::new(id, BannerKind::Warning, format!("{what}: {error}")).dismissible(),
             surface,

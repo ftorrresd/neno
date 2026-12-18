@@ -177,6 +177,15 @@ impl Connection {
         true
     }
 
+    /// A banner ID of its own, for a banner that more of its kind may
+    /// join (failures, finished Transfers): from [`FIRST_FAILURE_BANNER`]
+    /// up.
+    pub(super) fn next_banner_id(&mut self) -> u64 {
+        let id = self.next_banner;
+        self.next_banner += 1;
+        id
+    }
+
     /// Shows a banner below the title bar (the terminal makes room).
     pub(super) fn show_banner(&mut self, banner: Banner, surface: &mut dyn Surface) {
         self.view.ui_mut().show_banner(banner);

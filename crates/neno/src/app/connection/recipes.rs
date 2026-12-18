@@ -507,8 +507,7 @@ impl Connection {
         }
         if !unrun.is_empty() {
             let text = unrun_notice(&part.recipe.name, &unrun);
-            let id = self.next_banner;
-            self.next_banner += 1;
+            let id = self.next_banner_id();
             self.show_banner(
                 Banner::new(id, BannerKind::Info, text).dismissible(),
                 surface,
@@ -523,8 +522,7 @@ impl Connection {
                 self.show_failure(&what, &error, surface);
             } else {
                 eprintln!("neno: {what}: {error}");
-                let id = self.next_banner;
-                self.next_banner += 1;
+                let id = self.next_banner_id();
                 self.show_banner(
                     Banner::new(id, BannerKind::Warning, format!("{what}: {error}")).dismissible(),
                     surface,

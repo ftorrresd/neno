@@ -80,14 +80,7 @@ impl UpdateAnswers {
     /// The state file: `$XDG_STATE_HOME/neno/updates.json`, or
     /// `~/.local/state/neno/updates.json`. `None` without either variable.
     pub fn default_path() -> Option<PathBuf> {
-        let state_home = match std::env::var_os("XDG_STATE_HOME") {
-            Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
-            _ => std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|home| home.is_absolute())?
-                .join(".local/state"),
-        };
-        Some(state_home.join("neno/updates.json"))
+        crate::base_dirs::state_file("updates.json")
     }
 
     /// Loads the answers saved at `path`. No file means no answers.

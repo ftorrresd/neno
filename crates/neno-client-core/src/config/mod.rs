@@ -53,7 +53,7 @@ mod themes;
 mod watch;
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use neno_commands::{KeyBindings, KeysTable, Registry};
 
@@ -221,12 +221,5 @@ impl std::error::Error for Invalid {}
 /// The config file: `$XDG_CONFIG_HOME/neno/config.toml`, or
 /// `~/.config/neno/config.toml`. `None` without either variable.
 pub fn default_path() -> Option<PathBuf> {
-    let config_home = match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
-        _ => std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute())?
-            .join(".config"),
-    };
-    Some(config_home.join("neno/config.toml"))
+    crate::base_dirs::config_file("config.toml")
 }

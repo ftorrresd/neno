@@ -426,8 +426,7 @@ impl Connection {
         path: Option<String>,
         surface: &mut dyn Surface,
     ) {
-        let id = self.next_banner;
-        self.next_banner += 1;
+        let id = self.next_banner_id();
         eprintln!("neno: {}: {text}", self.host.name);
         let mut banner = Banner::new(id, kind, text).dismissible();
         if let Some(path) = path {

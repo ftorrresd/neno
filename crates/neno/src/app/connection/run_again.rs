@@ -177,8 +177,7 @@ impl Connection {
 
     fn run_again_banner(&mut self, text: String, surface: &mut dyn Surface) {
         eprintln!("neno: {text}");
-        let id = self.next_banner;
-        self.next_banner += 1;
+        let id = self.next_banner_id();
         self.show_banner(
             Banner::new(id, BannerKind::Warning, text).dismissible(),
             surface,
