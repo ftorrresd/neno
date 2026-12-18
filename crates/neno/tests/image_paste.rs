@@ -52,10 +52,16 @@ fn drops_dir(window: &Window, id: &str) -> PathBuf {
     machine.join("drops").join(id)
 }
 
-/// The files in `dir`, sorted; none if it isn't there.
+/// The files that arrived in `dir` (not partial files of Transfers still
+/// copying), sorted; none if it isn't there.
 fn files_in(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = fs::read_dir(dir)
-        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| !path.file_name().unwrap().to_string_lossy().starts_with('.'))
+                .collect()
+        })
         .unwrap_or_default();
     files.sort();
     files
