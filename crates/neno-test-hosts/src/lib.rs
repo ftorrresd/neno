@@ -231,8 +231,33 @@ impl Host {
             .next()
             .and_then(|line| line.parse().ok())
             .ok_or_else(|| io::Error::other(format!("unexpected podman port output {port:?}")))?;
+        host.catch_syslog();
         host.wait_for_sshd(Duration::from_secs(30))?;
         Ok(host)
+    }
+
+    /// Keeps what programs send to `/dev/log` (PAM modules log their reasons
+    /// there, not to sshd's stderr) in `/run/neno-syslog`, for
+    /// [`Host::diagnosis`]. Only where the image has a Python to listen with;
+    /// nothing reads the file otherwise.
+    fn catch_syslog(&self) {
+        const LISTENER: &str = r#"import os, socket
+try:
+    os.unlink("/dev/log")
+except OSError:
+    pass
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+s.bind("/dev/log")
+os.chmod("/dev/log", 0o666)
+with open("/run/neno-syslog", "ab", 0) as f:
+    while True:
+        f.write(s.recv(65536).rstrip(b"\0\n") + b"\n")
+"#;
+        let script = "for py in python3 /usr/libexec/platform-python; do \
+                if command -v \"$py\" >/dev/null; then exec \"$py\" -c \"$1\"; fi; done";
+        let _ = podman(&[
+            "exec", "--detach", "--user", "root", &self.id, "sh", "-c", script, "sh", LISTENER,
+        ]);
     }
 
     /// The distribution it runs.
@@ -373,7 +398,14 @@ grep -E '^(passwd|shadow)' /etc/nsswitch.conf 2>&1
 echo "account stack:"; grep -h '^account' /etc/pam.d/sshd /etc/pam.d/password-auth /etc/pam.d/common-account 2>/dev/null
 echo "kernel: $(uname -r)"
 echo "LSM label: pid 1 $(tr -d '\0' </proc/1/attr/current 2>&1), this shell $(tr -d '\0' </proc/self/attr/current 2>&1)"
-echo "PAM account as root outside sshd: $(su -s /bin/sh -c 'echo ok' neno-test 2>&1)"
+# sshd's own account stack, as root but outside sshd, through su: its PAM
+# file stands in for su's for a moment (su's own lets root through first).
+cp /etc/pam.d/su /tmp/neno-su.pam 2>/dev/null
+{ printf '#%%PAM-1.0\nauth sufficient pam_rootok.so\nsession required pam_permit.so\n'
+  grep '^account' /etc/pam.d/sshd; } >/etc/pam.d/su
+echo "sshd's account stack as root outside sshd: $(su -s /bin/sh -c 'echo ok' neno-test 2>&1)"
+cp /tmp/neno-su.pam /etc/pam.d/su 2>/dev/null
+echo "syslog (PAM's reasons):"; tail -n 40 /run/neno-syslog 2>&1
 # sshd's processes while a connection waits after the banner exchange: the
 # per-connection one (sshd-session on OpenSSH 9.8 and later) runs PAM.
 if command -v bash >/dev/null; then
