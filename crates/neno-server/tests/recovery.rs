@@ -756,6 +756,96 @@ async fn nothing_is_run_again() {
     );
 }
 
+/// Queries, a clipboard write, a bell and a desktop notification a program
+/// printed before the reboot are in the journal that Recovery replays: the
+/// replay must not answer them into the new shell, nor hand the write or an
+/// Alert to the attacher.
+#[tokio::test]
+async fn the_journal_is_replayed_without_side_effects() {
+    let sandbox = Sandbox::booted();
+    let bridge = connect(&sandbox, "desk").await;
+    let id = create(&bridge, &sandbox, None).await;
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    // DA1, a cursor position report, a status report, XTVERSION, an
+    // OSC 52 clipboard write, a bell and an OSC 9 notification; then the
+    // live worker's replies are read away.
+    run(
+        &mut session,
+        "printf '\\033[c\\033[6n\\033[5n\\033[>q\\033]52;c;bmVubw==\\a\\a\\033]9;replayed\\a'; \
+         read -rs -t 1 -d '' junk; echo emitted-$((1+1))",
+        "emitted-2",
+    )
+    .await;
+    bridge.close().await;
+
+    sandbox.reboot();
+    let dir = sandbox.session_dir(&id).unwrap();
+    let journaled = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("journal."))
+        .any(|entry| {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            bytes.windows(7).any(|window| window == b"\x1b]52;c;")
+        });
+    assert!(journaled, "the clipboard write is in a journal to replay");
+
+    // The new login shell reads what is waiting on its terminal, for up to
+    // 2 s, before its first prompt.
+    let profile = sandbox.home.join(".bash_profile");
+    let mut script = std::fs::read_to_string(&profile).unwrap();
+    script.push_str(
+        "if [ -e \"$HOME/probe\" ]; then\n\
+         rm -f \"$HOME/probe\"; saved=$(stty -g)\n\
+         stty raw -echo min 0 time 20\n\
+         dd bs=4096 count=1 2>/dev/null > \"$HOME/stdin.part\"\n\
+         stty \"$saved\"; mv \"$HOME/stdin.part\" \"$HOME/stdin\"\n\
+         fi\n",
+    );
+    std::fs::write(&profile, script).unwrap();
+    std::fs::write(sandbox.home.join("probe"), "").unwrap();
+
+    let bridge = connect(&sandbox, "desk").await;
+    let mut recovered = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    let mut events = Vec::new();
+    let read = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let Ok(bytes) = std::fs::read(sandbox.home.join("stdin")) {
+                return bytes;
+            }
+            tokio::select! {
+                Some(event) = recovered.next_event() => events.push(event),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    })
+    .await
+    .expect("the new shell read its terminal");
+    assert_eq!(
+        String::from_utf8_lossy(&read),
+        "",
+        "no reply reached the new shell"
+    );
+    wait_for_text(&mut recovered, "Nothing was run again.").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Some(event) = recovered.try_next_event() {
+        events.push(event);
+    }
+    let effects: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::Clipboard(_) | SessionEvent::Alert(_)))
+        .collect();
+    assert!(
+        effects.is_empty(),
+        "no clipboard write or Alert comes from the replay: {effects:?}"
+    );
+    // Nothing was typed at the new shell's prompt either: a command typed
+    // now runs as typed.
+    let shell: u32 = ask(&mut recovered, "shell", "$$").await.parse().unwrap();
+    assert!(shell > 0);
+    assert!(!screen(&recovered).contains("62;"), "no reply was echoed");
+}
+
 #[tokio::test]
 async fn programs_get_the_last_presentation_facts_after_recovery() {
     let sandbox = Sandbox::booted();

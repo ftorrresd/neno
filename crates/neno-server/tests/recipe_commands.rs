@@ -436,6 +436,71 @@ async fn a_long_running_last_command_keeps_running() {
 }
 
 #[tokio::test]
+async fn the_run_stops_when_the_session_ends() {
+    let sandbox = Sandbox::new();
+    let bridge = start(&sandbox).await;
+    let created = create(
+        &bridge,
+        &sandbox,
+        &recipe_tab(
+            None,
+            &["echo started >> ~/log", "sleep 2", "echo late >> ~/log"],
+        ),
+    )
+    .await;
+    let id = created.session_id;
+    wait_for_log(&sandbox, 1).await;
+    until("sleep to run", || {
+        !programs_named(&sandbox, &id, "sleep").is_empty()
+    })
+    .await;
+    let worker = sandbox.worker_pid(&id).unwrap();
+    let mut session = attach(&bridge, &id).await;
+
+    bridge.terminate_session(&id).await.expect("terminate");
+    until("the worker to exit", || !common::is_running(worker)).await;
+    let mut events = Vec::new();
+    while let Some(event) = session.next_event().await {
+        events.push(event);
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Alert(_))),
+        "an End is no failed command: {events:?}"
+    );
+    // Past when the last command would have been typed.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(log(&sandbox), ["started"], "nothing more was typed");
+    assert!(bridge.list_sessions().await.unwrap().is_empty());
+    assert!(
+        sandbox.session_dir(&id).is_none(),
+        "nothing more was logged"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_exits_the_shell_ends_the_run_with_the_session() {
+    let sandbox = Sandbox::new();
+    let bridge = start(&sandbox).await;
+    let created = create(
+        &bridge,
+        &sandbox,
+        &recipe_tab(
+            None,
+            &["echo started >> ~/log", "exit", "echo late >> ~/log"],
+        ),
+    )
+    .await;
+    let id = created.session_id;
+    wait_for_log(&sandbox, 1).await;
+    until("the Session to end", || sandbox.session_dir(&id).is_none()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(log(&sandbox), ["started"], "nothing more was typed");
+    assert!(bridge.list_sessions().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_shell_without_integration_gets_its_commands_listed_not_typed() {
     let sandbox = Sandbox::new();
     sandbox.set_shell(Path::new("/bin/sh"));

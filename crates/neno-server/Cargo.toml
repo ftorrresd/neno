@@ -36,4 +36,6 @@ neno-client-core = { path = "../neno-client-core" }
 neno-test-hosts = { path = "../neno-test-hosts" }
 neno-theme = { path = "../neno-theme" }
 neno-vt = { path = "../neno-vt" }
+# Paused clocks in unit tests.
+tokio = { version = "1", features = ["test-util"] }
 rustix = { version = "1", features = ["net", "process", "pty", "termios", "fs"] }
