@@ -41,7 +41,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{SessionState, Size, log, sleep_until_or_never};
-use crate::record::{LOG_FILE, SessionId, write_atomically};
+use crate::record::{LOG_FILE, SessionId, disk_trace, write_atomically};
 use crate::release::ReleaseIdentity;
 use crate::saved::journal::{
     JOURNAL_FORMAT, JournalEvent, JournalHeader, JournalWriter, encode_record,
@@ -339,10 +339,12 @@ impl Saving {
             Ok(file) => file,
             Err(error) => return log(format_args!("cannot sync the journal: {error}")),
         };
-        let dir = (!self.journal_entry_synced).then(|| self.dir.clone());
+        let entry = !self.journal_entry_synced;
         self.journal_entry_synced = true;
+        let dir = self.dir.clone();
+        let name = journal_name(self.journal_start.generation, self.journal_start.sequence);
         self.job = Some(tokio::task::spawn_blocking(move || {
-            JobDone::Synced(sync_journal(&file, dir.as_deref()))
+            JobDone::Synced(sync_journal(&file, &dir, &name, entry))
         }));
     }
 
@@ -539,11 +541,14 @@ impl SessionState {
     }
 }
 
-/// Syncs a journal's data, and the directory entry of a new one.
-fn sync_journal(file: &File, dir: Option<&Path>) -> io::Result<()> {
+/// Syncs the data of the journal `name` in `dir`, and the directory entry
+/// of a new one.
+fn sync_journal(file: &File, dir: &Path, name: &str, entry: bool) -> io::Result<()> {
     file.sync_data()?;
-    if let Some(dir) = dir {
+    disk_trace::record(dir, || format!("sync {name}"));
+    if entry {
         File::open(dir)?.sync_all()?;
+        disk_trace::record(dir, || "sync dir".to_owned());
     }
     Ok(())
 }
@@ -562,6 +567,7 @@ fn write_snapshot(
     };
     if let Some(journal) = old_journal {
         journal.file().sync_data()?;
+        disk_trace::record(dir, || "sync the old journal".to_owned());
     }
     let bytes = encode_snapshot_file(header, data);
     // Syncs the new journal's directory entry too.
@@ -617,5 +623,117 @@ fn remove(path: &Path) {
         && error.kind() != io::ErrorKind::NotFound
     {
         log(format_args!("cannot delete {}: {error}", path.display()));
+    }
+    if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+        disk_trace::record(dir, || format!("delete {}", name.to_string_lossy()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(sequence: u64) -> Vec<u8> {
+        encode_record(1, sequence, JournalEvent::Output(b"hello"))
+    }
+
+    fn start(name: &str) -> (PathBuf, Saving) {
+        let dir = std::env::temp_dir().join(format!("neno-saving-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let session = SessionId::generate().unwrap();
+        let size = Size { cols: 80, rows: 24 };
+        let saving = Saving::start(&dir, &session, SavingOptions::default(), 1, size).unwrap();
+        (dir, saving)
+    }
+
+    /// Runs the work [`Saving::next`] asks for, as the event loop does.
+    async fn next(saving: &mut Saving) -> &'static str {
+        match saving.next().await {
+            Work::Sync => {
+                saving.sync();
+                "sync"
+            }
+            Work::Snapshot => "snapshot",
+            Work::Done(done) => {
+                let what = match &done {
+                    JobDone::Synced(result) => {
+                        result.as_ref().unwrap();
+                        "synced"
+                    }
+                    JobDone::Snapshot(_, result) => {
+                        result.as_ref().unwrap();
+                        "committed"
+                    }
+                };
+                saving.done(done);
+                what
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_journal_is_synced_a_second_after_a_record_and_not_while_idle() {
+        let (dir, mut saving) = start("sync");
+        // Nothing written: nothing is ever due.
+        let idle = tokio::time::timeout(Duration::from_secs(3600), saving.next()).await;
+        assert!(idle.is_err(), "an idle journal is never synced");
+        disk_trace::take(&dir);
+
+        let written = Instant::now();
+        saving.append(&record(1));
+        tokio::time::advance(Duration::from_millis(400)).await;
+        saving.append(&record(2));
+        assert_eq!(next(&mut saving).await, "sync");
+        assert_eq!(
+            written.elapsed(),
+            SYNC_DELAY,
+            "synced a second after the first record, however many follow"
+        );
+        assert_eq!(next(&mut saving).await, "synced");
+        assert_eq!(
+            disk_trace::take(&dir),
+            ["sync journal.1.0", "sync dir"],
+            "the new journal's directory entry is synced with it"
+        );
+
+        let written = Instant::now();
+        saving.append(&record(3));
+        assert_eq!(next(&mut saving).await, "sync");
+        assert_eq!(written.elapsed(), SYNC_DELAY);
+        assert_eq!(next(&mut saving).await, "synced");
+        assert_eq!(disk_trace::take(&dir), ["sync journal.1.0"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_is_synced_and_renamed_into_place_before_what_it_replaces_is_deleted() {
+        let (dir, mut saving) = start("snapshot");
+        saving.append(&record(1));
+        disk_trace::take(&dir);
+        let position = Position {
+            generation: 1,
+            sequence: 1,
+        };
+        saving.save_snapshot(position, Size { cols: 80, rows: 24 }, vec![0; 100]);
+        assert_eq!(next(&mut saving).await, "committed");
+        assert_eq!(
+            disk_trace::take(&dir),
+            [
+                "sync the old journal",
+                "write .snapshot.1.1.tmp",
+                "sync .snapshot.1.1.tmp",
+                "rename .snapshot.1.1.tmp snapshot.1.1",
+                "sync dir",
+                "delete journal.1.0",
+            ]
+        );
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["journal.1.1", "snapshot.1.1"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

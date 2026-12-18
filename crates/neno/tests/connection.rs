@@ -810,6 +810,61 @@ fn a_saved_theme_repaints_the_window_scrollback_included_without_reconnecting() 
     assert_eq!(window.surface.damage_misses, 0);
 }
 
+/// Saving a Theme repaints every Tab, not only the one shown: a Tab in the
+/// background, scrollback included, is in the new Theme when it is shown.
+#[test]
+fn a_saved_theme_repaints_a_background_tab_scrollback_included() {
+    let (tokyo, latte) = (theme("Tokyo Night"), theme("Catppuccin Latte"));
+    let mut config = ConfigFile::new("");
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    // The first Tab: a line on colour 1 (red), scrolled off.
+    let mut bytes = b"\x1b[41mscrolled off\x1b[0m\r\n".to_vec();
+    for n in 0..grid(640, 400).rows {
+        bytes.extend(format!("line {n}\r\n").bytes());
+    }
+    window.show("scroll", &bytes);
+    assert_eq!(window.pixels_of(packed(tokyo.palette()[1])), 0);
+
+    // A second Tab, shown: the first is in the background.
+    let tab_count = |w: &Window| w.connection().ui().title_bar().tabs().len();
+    window.event(Event::Key(ctrl_shift('t')));
+    window.wait_until("a second Tab", |w| tab_count(w) == 2);
+    window.wait_for_prompt();
+    window.run("echo second-$((1+1))", "second-2");
+    assert_eq!(window.corner(), packed(tokyo.background()));
+
+    assert_eq!(
+        config.save("theme = \"Catppuccin Latte\"\n"),
+        Reload::Applied
+    );
+    window.configure(&config.config);
+    assert_eq!(window.corner(), packed(latte.background()));
+
+    // Back to the first Tab: in Latte at once.
+    let mut previous = common::keys::press(neno_vt::Key::PageUp, "", None);
+    previous.mods = neno_vt::Mods::CTRL;
+    window.event(Event::Key(previous));
+    window.wait_until("the first Tab", |w| {
+        w.shown().contains("shown-42") && !w.shown().contains("second-2")
+    });
+    assert_eq!(window.corner(), packed(latte.background()));
+    assert_eq!(window.pixels_of(packed(tokyo.background())), 0);
+    assert!(window.pixels_of(packed(latte.foreground())) > 100);
+    // Its scrolled-off line comes back in Latte's red.
+    window.surface.size = (640, 800);
+    window.event(Event::Resized {
+        width: 640,
+        height: 800,
+    });
+    window.wait_until("the scrolled-off line", |w| {
+        w.pixels_of(packed(latte.palette()[1])) > 0
+    });
+    assert_eq!(window.pixels_of(packed(tokyo.palette()[1])), 0);
+    assert_eq!(window.surface.damage_misses, 0);
+}
+
 #[test]
 fn colours_a_program_set_survive_a_theme_switch() {
     let latte = theme("Catppuccin Latte");

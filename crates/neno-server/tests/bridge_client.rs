@@ -204,6 +204,146 @@ async fn attaches_a_new_session_and_types_into_it() {
     );
 }
 
+/// The `neno-server` processes running with this sandbox's state
+/// directory.
+fn server_processes(sandbox: &Sandbox) -> Vec<u32> {
+    let server = std::fs::canonicalize(common::server_bin()).unwrap();
+    let mut wanted = b"XDG_STATE_HOME=".to_vec();
+    wanted.extend_from_slice(sandbox.state_home.as_os_str().as_encoded_bytes());
+    let mut pids: Vec<u32> = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid: &u32| {
+            std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == server)
+                && common::is_running(*pid)
+                && std::fs::read(format!("/proc/{pid}/environ"))
+                    .is_ok_and(|env| env.split(|&b| b == 0).any(|var| var == wanted))
+        })
+        .collect();
+    pids.sort();
+    pids
+}
+
+/// No daemon (ADR 0001): bridges find each Session's worker by its socket,
+/// and once they exit nothing of neno-server runs but the workers.
+#[tokio::test]
+async fn once_the_bridges_exit_only_the_session_workers_remain() {
+    let sandbox = Sandbox::new();
+    let bridge = start(&sandbox).await;
+    let attached = create(&bridge, &sandbox).await;
+    let detached = create(&bridge, &sandbox).await;
+    let mut session = bridge.attach(&detached, sized(80, 24)).await.unwrap();
+    run(&mut session, "echo here-$((6*7))", "here-42").await;
+    session.detach(TIMEOUT).await.unwrap();
+    let mut session = bridge.attach(&attached, sized(80, 24)).await.unwrap();
+    run(&mut session, "echo here-$((6*7))", "here-42").await;
+    let other = start(&sandbox).await;
+    assert_eq!(other.list_sessions().await.unwrap().len(), 2);
+    other.close().await;
+    // The Client goes away with a Session still attached.
+    drop(session);
+    bridge.close().await;
+
+    let mut workers = vec![
+        sandbox.worker_pid(&attached).unwrap(),
+        sandbox.worker_pid(&detached).unwrap(),
+    ];
+    workers.sort();
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let running = server_processes(&sandbox);
+        if running == workers {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "neno-server processes {:?}, workers {workers:?}",
+            running
+                .iter()
+                .map(|pid| {
+                    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                    format!(
+                        "{pid}: {}",
+                        String::from_utf8_lossy(&cmdline).replace('\0', " ")
+                    )
+                })
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // And it stays so.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server_processes(&sandbox), workers);
+}
+
+/// A bridge started with the test-only override that leaves
+/// `capabilities` out of its Hello (and ignores their requests, as a
+/// Release without them would).
+async fn start_without(sandbox: &Sandbox, capabilities: &[&str]) -> Result<Bridge, BridgeError> {
+    let Launcher::Local { program, mut env } = launcher(sandbox) else {
+        unreachable!()
+    };
+    env.push((
+        "NENO_TEST_HIDE_CAPABILITIES".into(),
+        capabilities.join(",").into(),
+    ));
+    Bridge::start(Launcher::Local { program, env }, options("desk")).await
+}
+
+/// The Client goes by the capabilities the bridge announces: it never sends
+/// a request a bridge left out, and says what is missing instead.
+#[tokio::test]
+async fn features_a_bridge_leaves_out_of_its_hello_are_skipped() {
+    use neno_proto::capability;
+    let sandbox = Sandbox::new();
+    let quick = Duration::from_secs(3);
+    let hidden = [
+        capability::STORAGE,
+        capability::RELEASES,
+        capability::MOVE,
+        capability::DOCTOR,
+    ];
+    // Starting asks for storage only if the bridge offers it.
+    let bridge = tokio::time::timeout(quick, start_without(&sandbox, &hidden))
+        .await
+        .expect("no storage request")
+        .expect("start the bridge");
+    for capability in hidden {
+        assert!(!bridge.server().has(capability), "{capability}");
+    }
+    assert!(bridge.storage().is_none());
+    let removed = tokio::time::timeout(quick, bridge.remove_unused_releases())
+        .await
+        .expect("no clean-up request");
+    assert_eq!(removed.unwrap(), Vec::<String>::new());
+    fn unsupported<T>(result: Result<T, BridgeError>, wanted: &str) {
+        match result {
+            Err(BridgeError::Unsupported { missing, .. }) => assert_eq!(missing, [wanted]),
+            other => panic!("{wanted}: {:?}", other.map(|_| ())),
+        }
+    }
+    let id = create(&bridge, &sandbox).await;
+    unsupported(
+        tokio::time::timeout(quick, bridge.move_session(&id))
+            .await
+            .expect("no Move request"),
+        capability::MOVE,
+    );
+    unsupported(
+        tokio::time::timeout(quick, bridge.diagnose())
+            .await
+            .expect("no Diagnose request"),
+        capability::DOCTOR,
+    );
+    // Everything else still works.
+    let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
+    run(&mut session, "echo still-$((6*7))", "still-42").await;
+
+    // Without Sessions or attaching there is nothing to use.
+    let refused = start_without(&sandbox, &[capability::SESSIONS]).await;
+    unsupported(refused, capability::SESSIONS);
+}
+
 #[tokio::test]
 async fn the_replica_agrees_with_the_worker_during_live_output() {
     let sandbox = Sandbox::new();

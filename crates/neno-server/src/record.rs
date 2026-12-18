@@ -286,12 +286,46 @@ pub fn write_atomically(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> 
             .mode(0o600)
             .open(&temporary)?;
         file.write_all(bytes)?;
+        disk_trace::record(dir, || format!("write .{name}.tmp"));
         file.sync_all()?;
+        disk_trace::record(dir, || format!("sync .{name}.tmp"));
         fs::rename(&temporary, dir.join(name))?;
-        File::open(dir)?.sync_all()
+        disk_trace::record(dir, || format!("rename .{name}.tmp {name}"));
+        File::open(dir)?.sync_all()?;
+        disk_trace::record(dir, || "sync dir".to_owned());
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+/// Test-only: the disk operations that saving does, in order, for each
+/// directory, so that unit tests can check what is synced and when. Records
+/// nothing outside unit tests.
+#[cfg(test)]
+pub(crate) mod disk_trace {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static OPS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(dir: &Path, op: impl FnOnce() -> String) {
+        OPS.lock().unwrap().push((dir.to_owned(), op()));
+    }
+
+    /// The operations recorded in `dir` since the last call, oldest first.
+    pub(crate) fn take(dir: &Path) -> Vec<String> {
+        let mut ops = OPS.lock().unwrap();
+        let (mine, others): (Vec<_>, Vec<_>) = ops.drain(..).partition(|(d, _)| d == dir);
+        *ops = others;
+        mine.into_iter().map(|(_, op)| op).collect()
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) mod disk_trace {
+    #[inline(always)]
+    pub(crate) fn record(_dir: &std::path::Path, _op: impl FnOnce() -> String) {}
 }
