@@ -40,6 +40,17 @@ pub(crate) struct GlyphCache {
     shaped: HashMap<ShapeKey, Arc<[PlacedGlyph]>>,
     raster: SwashCache,
     sprites: HashMap<SpriteKey, Option<Arc<[u8]>>>,
+    stats: CacheStats,
+}
+
+/// How often the cache answered from what it kept, and how often it had
+/// to shape or rasterise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CacheStats {
+    pub shaped_hits: u64,
+    pub shaped_misses: u64,
+    pub raster_hits: u64,
+    pub raster_misses: u64,
 }
 
 impl GlyphCache {
@@ -50,7 +61,13 @@ impl GlyphCache {
             shaped: HashMap::new(),
             raster: SwashCache::new(),
             sprites: HashMap::new(),
+            stats: CacheStats::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn stats(&self) -> CacheStats {
+        self.stats
     }
 
     /// The glyphs for `text` in a span `span` pixels wide, shaped once per
@@ -71,8 +88,10 @@ impl GlyphCache {
             span,
         };
         if let Some(glyphs) = self.shaped.get(&key) {
+            self.stats.shaped_hits += 1;
             return glyphs.clone();
         }
+        self.stats.shaped_misses += 1;
         let glyphs: Arc<[PlacedGlyph]> =
             self.shape_uncached(fonts, text, bold, italic, span).into();
         if self.shaped.len() >= MAX_SHAPED {
@@ -145,6 +164,11 @@ impl GlyphCache {
     }
 
     pub fn raster(&mut self, fonts: &mut FontSystem, key: CacheKey) -> Option<&SwashImage> {
+        if self.raster.image_cache.contains_key(&key) {
+            self.stats.raster_hits += 1;
+        } else {
+            self.stats.raster_misses += 1;
+        }
         self.raster.get_image(fonts, key).as_ref()
     }
 

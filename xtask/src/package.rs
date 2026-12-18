@@ -1062,4 +1062,140 @@ mod tests {
         );
         assert_eq!(spdx_expression("Apache-2.0 OR MIT"), "Apache-2.0 OR MIT");
     }
+
+    /// A version like `1.100.1`: digits and dots, three parts.
+    fn is_exact_version(version: &str) -> bool {
+        let parts: Vec<&str> = version.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    }
+
+    /// The images the release is built and checked in start from a base
+    /// image pinned by digest, never by a tag that moves.
+    #[test]
+    fn the_release_images_bases_are_pinned_by_digest() {
+        for definition in [
+            BUILDER_IMAGE,
+            "tools/images/desktop-almalinux-9",
+            "tools/images/display-almalinux-9",
+        ] {
+            let path = workspace_root().join(definition).join("Containerfile");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let froms: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("FROM "))
+                .collect();
+            assert!(!froms.is_empty(), "{definition} has a FROM line");
+            for from in froms {
+                let digest = from
+                    .trim()
+                    .split_once("@sha256:")
+                    .map(|(_, digest)| digest)
+                    .unwrap_or_else(|| panic!("{definition}: FROM {from} isn't pinned by digest"));
+                assert!(
+                    digest.len() == 64
+                        && digest
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+                    "{definition}: {from}"
+                );
+            }
+        }
+    }
+
+    /// The toolchains mounted into the builder are the pinned ones: Rust
+    /// and Zig are pinned to exact versions, and the builder image itself
+    /// installs neither (they're mounted, so the image never decides them).
+    #[test]
+    fn the_toolchains_are_pinned_to_exact_versions() {
+        let rust = crate::toolchains::pinned_rust().unwrap();
+        assert!(
+            is_exact_version(&rust),
+            "rust-toolchain.toml channel {rust:?}"
+        );
+        let zig = crate::toolchains::pinned_zig().unwrap();
+        assert!(is_exact_version(&zig), ".zig-version {zig:?}");
+
+        let containerfile =
+            std::fs::read_to_string(workspace_root().join(BUILDER_IMAGE).join("Containerfile"))
+                .unwrap();
+        let installs: Vec<&str> = containerfile
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect();
+        for toolchain in ["rustup", "cargo", "rustc", "zig", "sh.rustup.rs", "ziglang"] {
+            assert!(
+                !installs.iter().any(|line| line.contains(toolchain)),
+                "the builder image installs {toolchain}: {installs:?}"
+            );
+        }
+    }
+
+    /// A build in the builder runs Cargo from the workspace (so rustup's
+    /// proxy applies rust-toolchain.toml), with no toolchain override in
+    /// its environment, the Rust toolchains and Zig mounted read-only, and
+    /// `NENO_ZIG` set to the Zig `toolchains::zig` checked.
+    #[test]
+    fn a_build_uses_the_mounted_pinned_toolchains() {
+        let image = Image {
+            tag: "localhost/neno-builder-almalinux-9:test".to_owned(),
+            definition_sha256: String::new(),
+            base_image: String::new(),
+        };
+        let target_dir = tempdir().unwrap();
+        let zig = Path::new("/bin/sh").canonicalize().unwrap();
+        let build = Build {
+            image: &image,
+            zig: &zig,
+            target_dir: target_dir.clone(),
+            release_id: "0.0.0-test",
+            licenses: workspace_root().join("licenses"),
+        };
+        let command = build.command(&["cargo", "build"]).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let _ = std::fs::remove_dir_all(&target_dir);
+
+        let after_image = args
+            .iter()
+            .position(|arg| arg == &image.tag)
+            .expect("the image tag");
+        let shell = &args[after_image + 1..];
+        assert_eq!(
+            &shell[..3],
+            ["env", "--chdir", workspace_root().to_str().unwrap()],
+            "Cargo runs in the workspace"
+        );
+        assert!(
+            !shell.iter().any(|arg| arg.starts_with("RUSTUP_TOOLCHAIN=")
+                || arg.starts_with("RUSTC=")
+                || arg.contains("+stable")
+                || arg.contains("+nightly")),
+            "no toolchain override: {shell:?}"
+        );
+        assert!(
+            shell.contains(&format!("NENO_ZIG={}", zig.display())),
+            "{shell:?}"
+        );
+        let mounts: Vec<&String> = args[..after_image]
+            .iter()
+            .filter(|arg| arg.starts_with("type=bind"))
+            .collect();
+        let rustup_home = Build::rustup_home().unwrap();
+        for read_only in [rustup_home.as_path(), zig.parent().unwrap()] {
+            assert!(
+                mounts.iter().any(|mount| mount.contains(&format!(
+                    "src={},dst={},ro",
+                    read_only.display(),
+                    read_only.display()
+                ))),
+                "{} mounted read-only: {mounts:?}",
+                read_only.display()
+            );
+        }
+    }
 }

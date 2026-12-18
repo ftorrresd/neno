@@ -23,3 +23,4 @@
 - Differences from `ssh`: `Match exec` and the other `Match` criteria neno can't evaluate (`localnetwork`, `tagged`, `command`, `version`, `sessiontype`) skip their block with a warning, and no command is ever run. An unknown keyword produces a warning, not an error (`ssh` refuses the whole file unless `IgnoreUnknown` lists it). A parse error names the file but has no line number, because ssh2-config doesn't report one. ssh's permission check on the config file isn't done.
 - Verified against `ssh -G` (OpenSSH 9.9p1) in a fixture test, and by resolving all 32 aliases in this machine's real `~/.ssh/config`: host name, user and port matched every time.
 
+- Validation (gap round): the window only printed the warnings on standard error. It now shows them in a dismissible banner (`~/.ssh/config for <host>: …`) when the Host is reached; `login_hosts::ssh_config_directives_neno_does_not_honour_are_named_in_the_window_on_almalinux_9`.

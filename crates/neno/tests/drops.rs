@@ -35,6 +35,9 @@ fn drop_at(window: &mut Window, (x, y): (f64, f64), paths: &[PathBuf]) {
     });
 }
 
+/// Files over this size are asked about first (`LARGE_DROP`).
+const LARGE: u64 = 100 * 1024 * 1024;
+
 /// Somewhere over the terminal.
 const TERMINAL: (f64, f64) = (200.0, 200.0);
 
@@ -389,6 +392,140 @@ fn without_control_the_path_is_shown_and_not_typed() {
         let _ = other.detach(Duration::from_secs(2)).await;
         bridge.close().await;
     });
+}
+
+/// The Drop banner that shows `remote`'s path, once the Drop finished.
+fn wait_for_drop_banner(window: &mut Window, remote: &Path) -> (BannerKind, String) {
+    let path = remote.display().to_string();
+    window.wait_until("the path in a banner", |w| {
+        banners(w).iter().any(|(_, text)| text.contains(&path))
+    });
+    banners(window)
+        .into_iter()
+        .find(|(_, text)| text.contains(&path))
+        .unwrap()
+}
+
+/// What Session `id` shows, scrollback included, to another Client that
+/// attaches to it.
+fn seen_by_another_client(window: &Window, id: &str) -> String {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let launcher = window.launcher();
+    runtime.block_on(async {
+        let options = BridgeOptions {
+            client: ClientIdentity::new("laptop"),
+            request_timeout: TIMEOUT,
+            ..BridgeOptions::default()
+        };
+        let bridge = Bridge::start(launcher, options).await.unwrap();
+        let mut other = bridge
+            .attach(
+                id,
+                AttachOptions {
+                    cols: 80,
+                    rows: 24,
+                    ..AttachOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        let text = other.terminal().unwrap().text_with_scrollback().unwrap();
+        let _ = other.detach(Duration::from_secs(2)).await;
+        bridge.close().await;
+        text
+    })
+}
+
+#[test]
+fn a_tab_closed_while_its_drop_copies_gets_the_path_in_a_banner_not_typed() {
+    let desk = desktop();
+    let big = desk.path().join("big.bin");
+    fs::write(&big, vec![3u8; 64 * 1024 * 1024]).unwrap();
+    let mut window = Window::open(800, 400);
+    window.wait_for_prompt();
+    let first = session_id(&window);
+    read_to_space(&mut window, false);
+    // A second Tab keeps the window open; then back to the first.
+    let mut new_tab = typing("T").remove(0);
+    new_tab.mods = Mods::CTRL | Mods::SHIFT;
+    window.event(Event::Key(new_tab));
+    window.wait_until("a second Session", |w| w.host.sessions().len() == 2);
+    window.wait_for_prompt();
+    key(&mut window, Key::PageUp, Mods::CTRL);
+    window.wait_for_text("\nREADY");
+
+    drop_at(&mut window, TERMINAL, &[big]);
+    // At once, the Tab is closed: its Session is detached, not ended.
+    let mut close = typing("W").remove(0);
+    close.mods = Mods::CTRL | Mods::SHIFT;
+    window.event(Event::Key(close));
+    assert_eq!(window.connection().ui().title_bar().tabs().len(), 1);
+
+    let remote = drops_dir(&window, &first).join("big.bin");
+    let (kind, text) = wait_for_drop_banner(&mut window, &remote);
+    assert_eq!(kind, BannerKind::Info);
+    assert!(
+        text.contains("not typed: its Session isn't attached in this window any more"),
+        "{text}"
+    );
+    assert_eq!(fs::metadata(&remote).unwrap().len(), 64 * 1024 * 1024);
+    let detached = window
+        .host
+        .sessions()
+        .into_iter()
+        .find(|s| s["session_id"] == first.as_str())
+        .expect("the first Session goes on");
+    assert_eq!(detached["attachers"], 0, "{detached:?}");
+    // Nothing reached the program still waiting for it.
+    let seen = seen_by_another_client(&window, &first);
+    assert!(seen.lines().any(|line| line == "READY"), "{seen}");
+    assert!(!seen.lines().any(|line| line.starts_with("got=")), "{seen}");
+    assert!(!seen.contains("big.bin"), "{seen}");
+}
+
+#[test]
+fn a_session_recovered_before_its_drop_arrives_gets_the_path_in_a_banner_not_typed() {
+    let desk = desktop();
+    let huge = desk.path().join("huge.bin");
+    // Sparse, and over the size asked about: the Drop waits for the answer.
+    fs::File::create(&huge)
+        .unwrap()
+        .set_len(LARGE + 1024)
+        .unwrap();
+    let mut window = Window::open(800, 400);
+    window.wait_for_prompt();
+    let id = session_id(&window);
+
+    drop_at(&mut window, TERMINAL, &[huge]);
+    let dialog = window.connection().ui().dialog().expect("a question");
+    assert_eq!(dialog.title(), "Drop huge.bin?");
+    // Meanwhile the worker dies; the window attaches again, which Recovers
+    // the Session in its next generation.
+    window.host.interrupt(&id);
+    window.wait_until("the Session Recovered", |w| {
+        w.shown().contains("Recovered with a new shell")
+    });
+    window.wait_for_prompt();
+    assert_eq!(
+        window.connection().ui().dialog().map(|d| d.title()),
+        Some("Drop huge.bin?"),
+        "the question waits through the Recovery"
+    );
+    window.click_dialog_button("Drop");
+
+    let remote = drops_dir(&window, &id).join("huge.bin");
+    let (kind, text) = wait_for_drop_banner(&mut window, &remote);
+    assert_eq!(kind, BannerKind::Info);
+    assert!(
+        text.contains("not typed: its Session was Recovered meanwhile"),
+        "{text}"
+    );
+    window.pump_for(Duration::from_millis(300));
+    assert!(
+        !unwrapped(&window).contains("huge.bin"),
+        "{}",
+        window.shown()
+    );
 }
 
 #[test]
