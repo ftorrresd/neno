@@ -682,6 +682,15 @@ async fn after_a_reboot_recovery_types_nothing_and_running_again_types_the_comma
     sandbox.reboot();
     let bridge = start(&sandbox).await;
     let mut session = attach(&bridge, &id).await;
+    // The attach says which Recipe Tab created the Session, also after
+    // Recovery: what the GUI runs again.
+    assert_eq!(
+        session.recipe(),
+        Some(&RecipeLink {
+            recipe: "api".to_owned(),
+            tab: "dev".to_owned(),
+        })
+    );
     wait_for_text(&mut session, "Nothing was run again.").await;
     // Recovery types nothing: the new shell sits at its prompt.
     let (prompts, _) = sandbox.next_prompt(&id, 0).0;
@@ -800,6 +809,7 @@ async fn running_again_needs_control_and_a_recipe_session() {
     // A Session no Recipe created has no commands to run again.
     let plain = create(&bridge, &sandbox, &NewSession::default()).await;
     let mut plain = attach(&bridge, &plain.session_id).await;
+    assert_eq!(plain.recipe(), None);
     assert_eq!(
         run_again(&mut plain, &["echo plain >> ~/log"]).await,
         Err(ErrorCode::NoRecipe)

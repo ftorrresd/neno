@@ -74,8 +74,18 @@ impl Connection {
             UiAction::RenameTab(id) => self.start_rename(id, surface),
             UiAction::NewTab => self.open_new_tab(surface),
             UiAction::OpenNewTabMenu(below) => self.open_new_tab_menu(below, surface),
-            UiAction::DialogPressed(button) => self.dialog_pressed(button, surface),
-            UiAction::DialogCancelled => self.close_dialog(surface),
+            UiAction::DialogPressed(button) => {
+                self.dialog_pressed(button, surface);
+                if self.close_requested {
+                    return Next::Close;
+                }
+            }
+            UiAction::DialogCancelled => {
+                self.close_dialog(surface);
+                if self.close_requested {
+                    return Next::Close;
+                }
+            }
             UiAction::Picker(outcome) if self.palette.is_some() => {
                 return self.palette_outcome(outcome, surface);
             }

@@ -44,6 +44,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
@@ -122,6 +123,46 @@ impl RecipePlan {
     pub fn host(&self, host: &str) -> Option<&HostTabs> {
         self.hosts.iter().find(|part| part.host == host)
     }
+}
+
+/// The hash an approval of `recipe`'s commands is kept under (ADR 0017):
+/// SHA-256, in hex, of every Tab's Host, starting directory and commands,
+/// in Recipe order. Tab names and focus don't count: they run nothing.
+pub fn approval_hash(recipe: &Recipe) -> String {
+    let mut hasher = Sha256::new();
+    // Every string length-prefixed, so that no two contents read alike.
+    let mut put = |bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+    };
+    put(b"neno recipe approval 1");
+    for tab in &recipe.tabs {
+        put(b"tab");
+        put(tab.host.as_bytes());
+        match &tab.directory {
+            Some(directory) => {
+                put(b"directory");
+                put(directory.as_bytes());
+            }
+            None => put(b"home"),
+        }
+        put(&(tab.commands.len() as u64).to_be_bytes());
+        for command in &tab.commands {
+            put(command.as_bytes());
+        }
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Whether opening `tabs` would run commands: one of them has some. Only
+/// the Tabs whose Session is created now count; a reused Session runs
+/// nothing.
+pub fn runs_commands<'a>(mut tabs: impl Iterator<Item = &'a RecipeTab>) -> bool {
+    tabs.any(|tab| !tab.commands.is_empty())
 }
 
 /// The Session a Recipe's Tab opened before, among `sessions` (a Host's
@@ -599,5 +640,70 @@ mod tests {
             recipe_session(&sessions, "api", "dev").unwrap().session_id,
             "old-attached-late"
         );
+    }
+
+    fn commands_tab(host: &str, directory: Option<&str>, commands: &[&str]) -> RecipeTab {
+        RecipeTab {
+            directory: directory.map(str::to_owned),
+            commands: commands.iter().map(|c| (*c).to_owned()).collect(),
+            ..tab("dev", host, false)
+        }
+    }
+
+    #[test]
+    fn the_approval_hash_covers_every_tabs_host_directory_and_commands() {
+        let base = recipe(vec![
+            commands_tab("web", Some("~/src"), &["make", "make run"]),
+            commands_tab("lab", None, &[]),
+        ]);
+        let hash = approval_hash(&base);
+        assert_eq!(hash.len(), 64);
+        assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(approval_hash(&base.clone()), hash, "the same content");
+
+        let mut changes = Vec::new();
+        let mut changed = base.clone();
+        changed.tabs[0].commands[1] = "make run!".into();
+        changes.push(changed);
+        let mut changed = base.clone();
+        changed.tabs[0].commands.push("ls".into());
+        changes.push(changed);
+        let mut changed = base.clone();
+        changed.tabs[0].host = "web2".into();
+        changes.push(changed);
+        let mut changed = base.clone();
+        changed.tabs[0].directory = Some("~/src2".into());
+        changes.push(changed);
+        let mut changed = base.clone();
+        changed.tabs[1].directory = Some(String::new());
+        changes.push(changed);
+        let mut changed = base.clone();
+        // Commands moved from one Tab to the next.
+        changed.tabs[0].commands = vec!["make".into()];
+        changed.tabs[1].commands = vec!["make run".into()];
+        changes.push(changed);
+        let mut changed = base.clone();
+        // Joined differently.
+        changed.tabs[0].commands = vec!["makemake run".into()];
+        changes.push(changed);
+        for changed in &changes {
+            assert_ne!(approval_hash(changed), hash, "{changed:?}");
+        }
+
+        // What runs nowhere else: names and focus.
+        let mut same = base.clone();
+        same.tabs[0].name = "build".into();
+        same.tabs[1].focus = true;
+        assert_eq!(approval_hash(&same), hash);
+    }
+
+    #[test]
+    fn commands_need_approval_only_in_tabs_that_create_a_session() {
+        let base = recipe(vec![
+            commands_tab("web", None, &["make"]),
+            commands_tab("web", None, &[]),
+        ]);
+        assert!(runs_commands(base.tabs.iter()));
+        assert!(!runs_commands(base.tabs[1..].iter()));
     }
 }

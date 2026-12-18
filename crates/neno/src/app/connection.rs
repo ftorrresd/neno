@@ -15,12 +15,13 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
-//! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
 //! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
 //!   coming back when neno starts.
 //! - `login.rs`: the Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
+//! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
+//! - `run_again.rs`: "Run Recipe commands again".
 //! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
 //!   paths typed into that Tab's Session (Drops).
 //! - `terminate.rs`: terminating a Tab's Session, and showing where the
@@ -30,6 +31,7 @@ mod login;
 mod palette;
 mod recipes;
 mod restore;
+mod run_again;
 mod tabs;
 mod terminate;
 mod title_bar;
@@ -47,7 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::AttachedSession;
-use neno_client_core::config::Host;
+use neno_client_core::config::{Host, Recipe};
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::ssh::Prompter;
 use neno_client_core::workspace::SavedConnection;
@@ -58,6 +60,7 @@ use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_vt::DefaultColors;
 
+use super::approvals::RecipeApprovals;
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
@@ -74,6 +77,8 @@ use palette::Palette;
 use restore::Restore;
 use tabs::NewTabMenu;
 use terminate::WindowDialog;
+
+pub use recipes::RecipeAnswer;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -102,6 +107,10 @@ pub enum WindowRequest {
     /// Open the Recipe with this name (`recipe.open.<name>`, "Open
     /// recipe…"): it may use other Hosts' windows.
     OpenRecipe(String),
+    /// The user answered the approval of the Recipe opened `opening`th
+    /// ([`Client`](super::Client) numbers them): the other windows' parts
+    /// of it go on by the same answer ([`Connection::recipe_answered`]).
+    RecipeAnswered { opening: u64, answer: RecipeAnswer },
 }
 
 /// How far the window got in reaching its Host: `Connected` from the
@@ -194,8 +203,19 @@ pub struct Connection {
     /// Recipes' parts on this Host that haven't finished.
     recipe_parts: Vec<recipes::RecipePart>,
     next_part: u64,
+    /// The approvals of Recipes' commands (the Workspace state file's).
+    approvals: RecipeApprovals,
+    /// The part whose approval dialog is shown, and the dialog's title.
+    approving: Option<(u64, String)>,
+    /// The window has nothing left to show: a Recipe's opening was
+    /// cancelled in a window that had no Tab.
+    close_requested: bool,
     /// What "Open recipe…" lists: the config file's Recipes.
     recipes: Vec<value_step::StepItem>,
+    /// The config file's Recipes, for "Run Recipe commands again".
+    recipe_book: Vec<Recipe>,
+    /// The run-again dialog on screen.
+    run_again: Option<run_again::RunAgain>,
 }
 
 impl Connection {
@@ -266,7 +286,12 @@ impl Connection {
             drops: drops::DropState::default(),
             recipe_parts: Vec::new(),
             next_part: 1,
+            approvals: RecipeApprovals::in_memory(),
+            approving: None,
+            close_requested: false,
             recipes: Vec::new(),
+            recipe_book: Vec::new(),
+            run_again: None,
             host,
         };
         connection
@@ -328,6 +353,7 @@ impl Connection {
         self.commands = config.commands().clone();
         self.recipes = recipes::recipe_items(config.config());
         self.config_path = Some(config.live().path().to_owned());
+        self.recipe_book = config.config().recipes.clone();
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
@@ -556,9 +582,15 @@ impl Connection {
                     result,
                 } => self.terminate_checked(tab, session_id, result, surface),
                 Message::Terminated { tab, result } => self.terminated(tab, result, surface),
+                Message::RecipeChecked {
+                    part,
+                    runs_commands,
+                } => self.recipe_checked(part, runs_commands, surface),
             }
         }
         let next = self.read_sessions(surface);
+        // An approval waits for the dialog or menu that was in its way.
+        self.show_approval(surface);
         // The commands that apply may have changed.
         self.sync_palette(surface);
         // A Tab that went may have taken its rename dialog with it.
@@ -657,6 +689,7 @@ impl Connection {
                 }
             }
             ids::CONFIG_SHOW_PATH => self.show_config_path(surface),
+            ids::RECIPE_RUN_AGAIN => self.run_recipe_again(surface),
             other => {
                 if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
                     self.request_recipe(recipe);
@@ -672,10 +705,13 @@ impl Connection {
     fn command_context(&self) -> Context {
         Context {
             host_connected: self.state == ConnectionState::Connected,
-            // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
-            // in the rest.
+            // Moves (30) fill in the rest.
             tab: self.active_tab().map(|tab| TabContext {
                 session_name: tab.name().map(str::to_owned),
+                read_only: tab
+                    .session()
+                    .is_some_and(|session| session.is_attached() && !session.in_control()),
+                recipe_tab: self.recipe_tab().is_some(),
                 ..TabContext::default()
             }),
         }
@@ -773,8 +809,12 @@ impl Connection {
         let mut lost = Vec::new();
         let mut clipboard_writes = Vec::new();
         let mut alerts = Vec::new();
+        let mut ran_again = Vec::new();
         for tab in &mut self.tabs {
             let mut changes = tab.read_events(deadline, &self.colors);
+            if let Some(result) = changes.ran_again.take() {
+                ran_again.push((tab.id, result));
+            }
             if !changes.alerts.is_empty() {
                 alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
             }
@@ -799,6 +839,9 @@ impl Connection {
         }
         for (tab, alerts) in alerts {
             labels |= self.alerted(tab, &alerts);
+        }
+        for (tab, result) in ran_again {
+            self.ran_again(tab, result, surface);
         }
         if more {
             // Read the rest after the next frame.

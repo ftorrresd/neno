@@ -293,6 +293,9 @@ pub(crate) enum Message {
         tab: u64,
         result: Result<Box<AttachedSession>, String>,
     },
+    /// A Recipe's part on this Host found out whether opening it would
+    /// create a Session with commands to run.
+    RecipeChecked { part: u64, runs_commands: bool },
     /// A Recipe's part on this Host found or created its Tabs' Sessions,
     /// in Recipe order: all of them, or those before `error`.
     RecipeSessions {
