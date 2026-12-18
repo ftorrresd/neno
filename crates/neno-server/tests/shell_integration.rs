@@ -247,6 +247,39 @@ fn history_keeps_timestamps_and_a_profile_that_appends_history_itself() {
     assert!(!sandbox.home.join(".bash_history").exists());
 }
 
+/// The hook waits for the worker to have copied the history, but never for
+/// long: an answer comes at once, a worker that doesn't answer costs half a
+/// second, and an answer to an earlier report doesn't count.
+#[test]
+fn the_prompt_hook_waits_for_the_history_copy_half_a_second_at_most() {
+    let sandbox = Sandbox::new();
+    write(&sandbox.home.join(".bash_profile"), "PS1='$ '\n");
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let seconds = |line: String, label: &str| -> f64 { line[label.len()..].parse().unwrap() };
+
+    // Forgetting the last prompt's $HISTCMD makes the hook wait.
+    attacher.type_bytes(b"unset __neno_histcmd; TIMEFORMAT=answered=%R; time ${__neno_hook-}\n");
+    let line = attacher.wait_for_line("the time with the worker", |line| {
+        line.strip_prefix("answered=")
+            .is_some_and(|t| t.parse::<f64>().is_ok())
+    });
+    let answered = seconds(line, "answered=");
+    assert!(answered < 0.25, "{answered}");
+
+    // A FIFO nobody answers on, holding an answer to another report.
+    attacher.type_bytes(
+        b"mkfifo ~/silent; exec 3<>~/silent; printf '999\\n' >&3; __neno_copied=~/silent; \
+          unset __neno_histcmd; TIMEFORMAT=silent=%R; time ${__neno_hook-}\n",
+    );
+    let line = attacher.wait_for_line("the time without an answer", |line| {
+        line.strip_prefix("silent=")
+            .is_some_and(|t| t.parse::<f64>().is_ok())
+    });
+    let silent = seconds(line, "silent=");
+    assert!((0.4..1.0).contains(&silent), "{silent}");
+}
+
 #[test]
 fn the_session_s_own_history_is_deleted_when_the_session_ends() {
     let sandbox = Sandbox::new();

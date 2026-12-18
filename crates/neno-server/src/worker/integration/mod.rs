@@ -13,7 +13,13 @@
 //!   `bash_history`, the Session's own history, in bash's format. The shell
 //!   appends each prompt's new commands (`history -a`) before it reports;
 //!   on the report the worker appends the same bytes to the user's history
-//!   file.
+//!   file. And `copied`, a FIFO only the shell holds open, while it waits:
+//!   once the worker has copied the history of a report that asks
+//!   (`ack=N`), it writes `N` and a newline there, so the rest of
+//!   `PROMPT_COMMAND` (a profile's `history -n`, say) finds the user's
+//!   history file as bash expects it. The worker opens it without
+//!   blocking, so an answer nobody waits for is dropped, and the shell
+//!   skips answers to earlier reports.
 //! - zsh: `zsh/.zshenv`, the first file zsh reads from `ZDOTDIR`: a
 //!   generated header, then [`ZSH_SCRIPT`], which gives `ZDOTDIR` back to
 //!   the user's files. `entries`, a second FIFO, through which zsh's own
@@ -46,6 +52,8 @@
 //!   commands the shell handed over for the Session's history; empty if
 //!   none. bash: `$HISTFILE`. zsh: `$HISTFILE` only while zsh writes it
 //!   just on exit (and would write these commands then).
+//! - `ack`: a number (above 0) if the shell waits on `copied` (bash) for
+//!   the worker to have copied the history; the answer repeats it.
 //! - zsh only, when zsh wrote the command to the user's history file
 //!   itself: `histsource` (that file), `histinode` (its inode),
 //!   `histfrom` and `histto` (the bytes it covered, while zsh wrote only
@@ -96,6 +104,10 @@ const REPORTS: &str = "reports";
 /// The Session's own bash history, inside [`DIR`].
 const BASH_HISTORY: &str = "bash_history";
 
+/// The FIFO the worker tells bash through that it copied the history,
+/// inside [`DIR`].
+const COPIED: &str = "copied";
+
 /// zsh's `ZDOTDIR` inside [`DIR`]: it holds only `.zshenv`.
 const ZDOTDIR: &str = "zsh";
 
@@ -138,11 +150,12 @@ enum History {
     Zsh(ZshHistory),
 }
 
-/// The Session's own bash history file, and how much of it the user's
-/// history file has been given.
+/// The Session's own bash history file, how much of it the user's
+/// history file has been given, and the FIFO that tells the shell so.
 struct SessionHistory {
     path: PathBuf,
     copied: u64,
+    acks: PathBuf,
 }
 
 /// The Session's own zsh history file, and the FIFO zsh hands new entries
@@ -178,14 +191,20 @@ pub fn prepare(session_dir: &Path, shell: &Path) -> Option<(Injection, Integrati
     }
 }
 
-/// Makes a new FIFO, only for this user, and opens it for reading (and
-/// writing, so that it never reports an end of file).
-fn open_fifo(path: &Path) -> io::Result<pipe::Receiver> {
+/// Makes a new FIFO, only for this user, in place of anything there.
+fn make_fifo(path: &Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
     rustix::fs::mkfifoat(CWD, path, Mode::RUSR | Mode::WUSR)?;
+    Ok(())
+}
+
+/// Makes a new FIFO, only for this user, and opens it for reading (and
+/// writing, so that it never reports an end of file).
+fn open_fifo(path: &Path) -> io::Result<pipe::Receiver> {
+    make_fifo(path)?;
     pipe::OpenOptions::new()
         .read_write(true)
         .open_receiver(path)
@@ -195,6 +214,9 @@ fn prepare_bash(session_dir: &Path, dir: &Path) -> io::Result<(Injection, Integr
     ensure_private_dir(dir)?;
     let reports = dir.join(REPORTS);
     let receiver = open_fifo(&reports)?;
+    // The worker never holds it open: what nobody waits for is dropped.
+    let acks = dir.join(COPIED);
+    make_fifo(&acks)?;
     let script = dir.join(BASH_FILE);
     // bash expands parameters and command substitutions in ENV.
     if script
@@ -212,6 +234,7 @@ fn prepare_bash(session_dir: &Path, dir: &Path) -> io::Result<(Injection, Integr
     let mut text = b"# Written by neno-server for this Session.\n".to_vec();
     assign(&mut text, "__neno_reports", reports.as_os_str());
     assign(&mut text, "__neno_history", history.as_os_str());
+    assign(&mut text, "__neno_copied", acks.as_os_str());
     assign(&mut text, "__neno_session_dir", session_dir.as_os_str());
     assign(
         &mut text,
@@ -228,7 +251,7 @@ fn prepare_bash(session_dir: &Path, dir: &Path) -> io::Result<(Injection, Integr
         Integration {
             reports: receiver,
             pending: Vec::new(),
-            history: History::Bash(SessionHistory::open(history)),
+            history: History::Bash(SessionHistory::open(history, acks)),
         },
     ))
 }
@@ -305,6 +328,9 @@ pub struct PromptReport {
     pub histfile: Option<PathBuf>,
     /// Where zsh wrote this shell's command in the user's history file.
     pub written: Option<Written>,
+    /// What to answer on `copied` once the history is copied, if the shell
+    /// waits for that.
+    pub ack: Option<u64>,
 }
 
 /// Bytes zsh wrote to the user's history file for this shell's command.
@@ -329,6 +355,7 @@ impl PromptReport {
             (None, None, None, None, None);
         let (mut source, mut inode, mut from, mut to, mut last_only) =
             (None, None, None, None, false);
+        let mut ack = None;
         for field in record.split(|&b| b == 0) {
             let Some(eq) = field.iter().position(|&b| b == b'=') else {
                 continue;
@@ -350,6 +377,7 @@ impl PromptReport {
                 b"histfrom" => from = number(),
                 b"histto" => to = number(),
                 b"histlast" => last_only = value == b"1",
+                b"ack" => ack = number().and_then(|n: i64| u64::try_from(n).ok()),
                 _ => {}
             }
         }
@@ -373,6 +401,7 @@ impl PromptReport {
             cwd,
             histfile,
             written,
+            ack,
         })
     }
 }
@@ -433,7 +462,13 @@ impl History {
     /// history and, if the report names one, to the user's history file.
     fn record(&mut self, report: &PromptReport) -> io::Result<()> {
         match self {
-            History::Bash(bash) => bash.copy_new(report.histfile.as_deref(), report.cwd.as_deref()),
+            History::Bash(bash) => {
+                let copied = bash.copy_new(report.histfile.as_deref(), report.cwd.as_deref());
+                if let Some(ack) = report.ack {
+                    bash.acknowledge(ack);
+                }
+                copied
+            }
             History::Zsh(zsh) => zsh.record(report),
         }
     }
@@ -441,9 +476,24 @@ impl History {
 
 impl SessionHistory {
     /// Starts from the end of what the file holds already.
-    fn open(path: PathBuf) -> SessionHistory {
+    fn open(path: PathBuf, acks: PathBuf) -> SessionHistory {
         let copied = std::fs::metadata(&path).map_or(0, |meta| meta.len());
-        SessionHistory { path, copied }
+        SessionHistory { path, copied, acks }
+    }
+
+    /// Tells the shell, if it waits, that its history was copied (or that
+    /// copying failed: it waits no longer either way).
+    fn acknowledge(&self, ack: u64) {
+        use rustix::fs::OFlags;
+        // Without a reader the open fails (ENXIO): nobody waits.
+        let Ok(fifo) = rustix::fs::open(
+            &self.acks,
+            OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        let _ = rustix::io::write(&fifo, format!("{ack}\n").as_bytes());
     }
 
     /// Appends what the shell added to the Session's history since the last
@@ -619,7 +669,7 @@ mod tests {
 
     #[test]
     fn a_record_is_read_whatever_its_paths_hold() {
-        let record = b"shell=bash\0pid=42\0status=130\0cwd=/a\nb=c\0histfile=\0future=x";
+        let record = b"shell=bash\0pid=42\0status=130\0cwd=/a\nb=c\0histfile=\0ack=12\0future=x";
         assert_eq!(
             PromptReport::parse(record),
             Some(PromptReport {
@@ -629,6 +679,7 @@ mod tests {
                 cwd: Some(PathBuf::from("/a\nb=c")),
                 histfile: None,
                 written: None,
+                ack: Some(12),
             })
         );
         assert_eq!(PromptReport::parse(b"shell=bash\0pid=42\0cwd=/"), None);

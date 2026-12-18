@@ -22,6 +22,24 @@ builtin unset ENV
 # the exit status for the rest of PROMPT_COMMAND and the prompt, prints
 # nothing and never forks.
 #
+# history -a counts what it wrote as being in $HISTFILE already: bash keeps
+# one count of the entries in "the history file", whichever file it writes.
+# A profile's own `history -a; history -n`, which runs next, reads $HISTFILE
+# from that count on. Should it run before the worker's copy lands, it finds
+# the file shorter than counted: history -n lowers the count, takes the
+# copied commands for new at the next prompt and, with histappend off,
+# counts this session's entries below zero, so the next command reaches
+# neither history file. That is a race on every bash from 4.2 to 5.2
+# (their history code is the same here), and bash 5.2 nearly always runs
+# history -n first. With the wait, the user's history file ends up as a
+# plain bash with that profile leaves it (checked on bash 4.2 to 5.2). So when the history list may have grown ($HISTCMD
+# changed; before bash 5.1 it stays 1 in PROMPT_COMMAND, so at every
+# prompt), the hook numbers its report and waits for the worker to answer
+# that number on the FIFO $__neno_copied, half a second at most per line
+# read, and skips answers to earlier reports. The FIFO is opened
+# read-write, which never blocks, and only for the wait, so no program run
+# from the shell inherits it.
+#
 # At the first prompt, after bash loaded $HISTFILE, the hook reads back the
 # Session's own history if it has any (the Session was Recovered), so its
 # commands come last, after any other Session's. `history -a` appends as
@@ -29,7 +47,7 @@ builtin unset ENV
 # before the first prompt, so the lines read back are never appended again
 # (checked on bash 4.2 to 5.2).
 __neno_prompt() {
-    builtin local __neno_status=$?
+    builtin local __neno_status=$? __neno_copied_ack __neno_try
     if [[ -n ${__neno_restore-} ]]; then
         builtin unset __neno_restore
         if [[ -s $__neno_history ]]; then
@@ -38,8 +56,23 @@ __neno_prompt() {
     fi
     builtin history -a "$__neno_history" 2>/dev/null
     if [[ -p $__neno_reports ]]; then
-        builtin printf 'shell=bash\0pid=%s\0status=%s\0cwd=%s\0histfile=%s\0\0' \
-            "$$" "$__neno_status" "${PWD-}" "${HISTFILE-}" 2>/dev/null >>"$__neno_reports"
+        if [[ -n ${HISTFILE-} && -p $__neno_copied &&
+            (-z ${__neno_histcmd_counts-} || -z ${HISTCMD-} ||
+            $HISTCMD != "${__neno_histcmd-}") ]]; then
+            __neno_histcmd=${HISTCMD-}
+            __neno_reported=$((${__neno_reported:-0} + 1))
+            {
+                builtin printf 'shell=bash\0pid=%s\0status=%s\0cwd=%s\0histfile=%s\0ack=%s\0\0' \
+                    "$$" "$__neno_status" "${PWD-}" "${HISTFILE-}" "$__neno_reported" >>"$__neno_reports"
+                for __neno_try in 1 2 3 4; do
+                    builtin read -r -t 0.5 __neno_copied_ack || builtin break
+                    [[ $__neno_copied_ack == "$__neno_reported" ]] && builtin break
+                done
+            } <>"$__neno_copied" 2>/dev/null
+        else
+            builtin printf 'shell=bash\0pid=%s\0status=%s\0cwd=%s\0histfile=%s\0\0' \
+                "$$" "$__neno_status" "${PWD-}" "${HISTFILE-}" 2>/dev/null >>"$__neno_reports"
+        fi
     fi
     builtin return "$__neno_status"
 }
@@ -86,8 +119,10 @@ builtin unset __neno_file
 # each of its elements the command's $? and PIPESTATUS.
 __neno_hook=__neno_prompt
 __neno_restore=1
-if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))) &&
-    [[ ${PROMPT_COMMAND@a} == *a* ]]; then
+if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
+    __neno_histcmd_counts=1
+fi
+if [[ -n ${__neno_histcmd_counts-} && ${PROMPT_COMMAND@a} == *a* ]]; then
     PROMPT_COMMAND=('${__neno_hook-}' "${PROMPT_COMMAND[@]}")
 elif [[ -n ${PROMPT_COMMAND-} ]]; then
     PROMPT_COMMAND='${__neno_hook-}'$'\n'$PROMPT_COMMAND
