@@ -17,6 +17,7 @@ use crate::PlatformError;
 use crate::clipboard::{Clipboard, Request};
 use crate::keyboard::Keyboard;
 use crate::pacing::{FramePacer, Pace};
+use crate::repaint::Repaint;
 
 /// Identifies a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +76,8 @@ impl Default for WindowOptions {
 pub struct Window {
     pub(crate) surface: Surface<OwnedDisplayHandle, Box<dyn WinitWindow>>,
     pub(crate) pacer: FramePacer,
+    /// Whether the next frame must go on screen whole.
+    pub(crate) repaint: Repaint,
     pub(crate) keyboard: Keyboard,
     buffer_size: (u32, u32),
     pub(crate) focused: bool,
@@ -95,6 +98,7 @@ impl Window {
         Window {
             surface,
             pacer,
+            repaint: Repaint::default(),
             keyboard: Keyboard::new(),
             buffer_size: (0, 0),
             focused: false,
@@ -185,24 +189,41 @@ impl Window {
     /// again if it's hidden. Many requests before then give one redraw.
     pub fn request_redraw(&mut self) {
         match self.pacer.request(Instant::now()) {
-            Pace::Now => self.winit().request_redraw(),
+            Pace::Now => self.redraw_now(),
             // The event loop wakes at the deadline (see `Runner`).
             Pace::At(_) | Pace::Hidden => {}
         }
     }
 
+    /// Asks winit for a redraw now.
+    pub(crate) fn redraw_now(&mut self) {
+        self.repaint.asked();
+        self.winit().request_redraw();
+    }
+
     /// Presents `frame`, which must be [`Window::size`] big, copying only
     /// the `damage` rectangles when the surface still holds the previous
-    /// frame. Presenting nothing (empty damage) does nothing.
+    /// frame. Presenting nothing (empty damage) does nothing, except after
+    /// a redraw the system asked for (an X11 Expose when a window on top
+    /// went away, a resize, the window shown again): then the whole frame
+    /// goes on screen, whatever the damage.
     pub fn present(&mut self, frame: &Frame, damage: &Damage) -> Result<(), PlatformError> {
-        if damage.is_empty() {
-            return Ok(());
-        }
         let (Some(w), Some(h)) = (
             NonZeroU32::new(frame.width()),
             NonZeroU32::new(frame.height()),
         ) else {
             return Ok(());
+        };
+        let whole = self.repaint.take_whole();
+        if damage.is_empty() && !whole {
+            return Ok(());
+        }
+        let everything;
+        let damage = if whole {
+            everything = Damage::full(w.get(), h.get());
+            &everything
+        } else {
+            damage
         };
         let mut full = damage.is_full();
         if self.buffer_size != (w.get(), h.get()) {
