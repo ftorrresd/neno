@@ -204,7 +204,7 @@ impl ConfigEdit {
             return Err(EditError::Changed { path: self.path });
         }
         let text = self.text();
-        let context = CheckContext::for_current_user();
+        let context = CheckContext::for_config_file(&self.path);
         if let Err(invalid) = Config::parse(&text, &context) {
             let before = self.original.as_deref();
             let errors_before = match before.map(|text| Config::parse(text, &context)) {

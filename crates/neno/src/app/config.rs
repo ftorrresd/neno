@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use neno_client_core::config::{Config, ConfigWatcher, LiveConfig, Reload};
+use neno_theme::ThemeCatalogue;
 
 use super::commands::Commands;
 use super::core::Wake;
@@ -86,5 +87,28 @@ impl AppConfig {
     /// show: its path, the first error's line and message.
     pub fn problem(&self) -> Option<String> {
         self.live.problem().map(ToString::to_string)
+    }
+
+    /// Every Theme by name: bundled, and from the themes folder.
+    pub fn themes(&self) -> &ThemeCatalogue {
+        self.live.themes()
+    }
+
+    /// Why a Theme file as saved isn't in effect, for the windows to show:
+    /// the first such file's path, its first error's line and message, and
+    /// how many other files have errors.
+    pub fn theme_problem(&self) -> Option<String> {
+        let problems = self.live.theme_problems();
+        let first = problems.first()?;
+        let mut shown = first.path.display().to_string();
+        if let Some(error) = first.errors.first() {
+            shown.push_str(&format!(", {error}"));
+        }
+        match problems.len() {
+            1 => {}
+            2 => shown.push_str(" (and 1 more Theme file)"),
+            n => shown.push_str(&format!(" (and {} more Theme files)", n - 1)),
+        }
+        Some(shown)
     }
 }

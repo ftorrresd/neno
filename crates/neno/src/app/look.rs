@@ -3,7 +3,7 @@
 use neno_client_core::config::{self, Config};
 use neno_proto::PresentationFacts;
 use neno_render::{CellSize, FontSettings};
-use neno_theme::{Appearance, Theme};
+use neno_theme::{Appearance, Theme, ThemeCatalogue};
 use neno_vt::{DefaultColors, Rgb};
 
 /// A window's Theme, font settings and bold brightening. The default is
@@ -32,10 +32,14 @@ impl Default for Look {
 
 impl Look {
     /// The Look the config file asks for: its `theme`, `bold-is-bright`
-    /// and `[font]`, defaults for what it leaves out.
-    pub fn from_config(config: &Config) -> Look {
-        // The file was checked: its Theme exists.
-        let theme = neno_theme::bundled_theme(config.theme_name())
+    /// and `[font]`, defaults for what it leaves out. `themes` are the
+    /// Themes by name, bundled and from the themes folder
+    /// ([`LiveConfig::themes`](neno_client_core::config::LiveConfig::themes)).
+    pub fn from_config(config: &Config, themes: &ThemeCatalogue) -> Look {
+        // The file was checked: its Theme exists, unless it is a Theme
+        // file that has never been good (which is reported).
+        let theme = themes
+            .get(config.theme_name())
             .unwrap_or_else(|| neno_theme::default_theme());
         Look {
             theme: theme.clone(),

@@ -27,6 +27,11 @@ pub(super) struct ConfigFile {
     /// matter. Default: `"Tokyo Night"`. The examples are the Themes
     /// bundled with neno. Saving a new Theme repaints every open Tab,
     /// scrollback included; colours that programs set themselves stay.
+    /// Your own Themes are files in the themes folder next to this file
+    /// (`themes/`): `<name>.toml` in neno's format (`$defs.ThemeFile`), or
+    /// a Ghostty theme file as downloaded, named after the whole file name.
+    /// A Theme there replaces a bundled Theme of the same name, and is
+    /// applied again whenever its file is saved.
     #[schemars(
         schema_with = "super::theme::schema",
         extend("default" = neno_theme::DEFAULT_THEME)

@@ -20,6 +20,7 @@ pub fn run(data: &[u8]) {
         ssh_aliases: ["dev".to_owned(), "build-box".to_owned()].into(),
         ssh_config_problem: None,
         font_families: Some(["DejaVu Sans Mono".to_owned()].into()),
+        user_themes: ["Prod Red".to_owned()].into(),
     };
     let lines = text.lines().count().max(1);
     let check = |diagnostic: &Diagnostic| {

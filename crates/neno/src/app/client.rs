@@ -519,8 +519,6 @@ impl Client {
         match config.reload_if_changed() {
             None | Some(Reload::Unchanged) => return,
             Some(Reload::Applied) => {
-                // Windows opened from now on start with it.
-                self.look = Look::from_config(config.config());
                 for warning in config.live().warnings() {
                     eprintln!("neno: {}, {warning}", config.live().path().display());
                 }
@@ -530,6 +528,12 @@ impl Client {
                     eprintln!("neno: the config file isn't applied: {problem}");
                 }
             }
+        }
+        // Windows opened from now on start with it; Theme files may have
+        // changed while the config file can't be used.
+        self.look = Look::from_config(config.config(), config.themes());
+        if let Some(problem) = config.theme_problem() {
+            eprintln!("neno: the Theme file isn't applied: {problem}");
         }
         for (id, window) in &mut self.windows {
             if let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(*id)) {

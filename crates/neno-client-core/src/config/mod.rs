@@ -49,6 +49,7 @@ mod parse;
 mod recipe;
 mod schema;
 mod theme;
+mod themes;
 mod watch;
 
 use std::fmt;
@@ -64,6 +65,7 @@ pub use host::Host;
 pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use recipe::{Recipe, RecipeTab};
 pub use schema::schema;
+pub use themes::{UserThemes, themes_folder};
 pub use watch::ConfigWatcher;
 
 use file::ConfigFile;
@@ -128,7 +130,7 @@ impl Config {
         // reported once, at the Host.
         let host_names: Vec<String> = file.hosts.keys().cloned().collect();
         let mut config = Config {
-            theme: theme::theme(file.theme, &mut problems),
+            theme: theme::theme(file.theme, context, &mut problems),
             bold_is_bright: file.bold_is_bright,
             hosts: host::hosts(file.hosts, &source, &mut problems),
             recipes: recipe::recipes(file.recipes, &host_names, context, &source, &mut problems),
