@@ -25,4 +25,4 @@
 - The client-core container test `moves_a_session_onto_the_newer_release_on_almalinux_9` failed once under load here and passed 3 times after; cause not found.
 
 - A window opened for a Recipe (R05) starts its Tabs at once, without the Update prompt (they land on the Host's current Release); the "Update neno-server" command still works there.
-- Not yet folded into M31's `WindowDialog` (M31 wasn't on the integration branch when this was merged): the Update/Move/lost-Sessions dialogs use `Connection.release_dialog: Option<releases::Asking>`. Whoever merges second should make them `WindowDialog` variants.
+- The Update/Move/lost-Sessions dialogs are `WindowDialog::Release` (M31's enum). A restored window (M28) asks about the Update before its Tabs come back.
