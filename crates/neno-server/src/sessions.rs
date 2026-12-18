@@ -33,7 +33,7 @@ use neno_proto::{
     RenameSession, SessionInfo, Terminate, read_frame, write_frame,
 };
 
-use crate::connect::{ConnectError, connect};
+use crate::connect::{ConnectError, connect_in};
 use crate::identity;
 use crate::layout::Layout;
 use crate::record::{RecipeRecord, SessionId, SessionRecord};
@@ -479,7 +479,16 @@ impl std::error::Error for RequestError {}
 impl WorkerClient {
     /// Connects to the worker of `session` and exchanges `Hello`.
     pub fn open(layout: &Layout, session: &SessionId) -> Result<WorkerClient, RequestError> {
-        let stream = connect(layout, session).map_err(RequestError::Connect)?;
+        WorkerClient::open_in(&layout.session_dir(session), session)
+    }
+
+    /// Connects to the worker of `session`, whose state directory is
+    /// `dir`, and exchanges `Hello`.
+    pub fn open_in(
+        dir: &std::path::Path,
+        session: &SessionId,
+    ) -> Result<WorkerClient, RequestError> {
+        let stream = connect_in(dir, session).map_err(RequestError::Connect)?;
         stream
             .set_write_timeout(Some(REPLY_TIMEOUT))
             .map_err(RequestError::Io)?;

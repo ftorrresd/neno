@@ -33,6 +33,7 @@
 mod alerts;
 mod clients;
 mod control;
+mod downloads;
 mod integration;
 mod outbox;
 mod presentation;
@@ -283,6 +284,9 @@ struct SessionState {
     integration: Option<Integration>,
     /// What the shell's integration last reported at a prompt.
     prompt: Option<PromptState>,
+    /// The working directory the shell's integration last reported, as
+    /// attachers heard it.
+    shell_cwd: Option<PathBuf>,
     /// Types the commands the Session was created with, while it does.
     runner: Option<Runner>,
     /// Alerts raised while nothing was attached, oldest first.
@@ -517,6 +521,7 @@ impl Worker {
                 terminate_requests: Vec::new(),
                 integration,
                 prompt: None,
+                shell_cwd: None,
                 runner,
                 alerts: Vec::new(),
                 last_bell: None,

@@ -72,6 +72,8 @@ struct Client {
     snapshot_format: String,
     /// The peer asked for plain terminal output instead of snapshots.
     plain_output: bool,
+    /// The capabilities the peer named in its `Hello`.
+    capabilities: Vec<String>,
 }
 
 /// Every open connection.
@@ -132,6 +134,7 @@ impl Clients {
                 stage: Stage::Greeting,
                 snapshot_format: String::new(),
                 plain_output: false,
+                capabilities: Vec::new(),
             },
         );
     }
@@ -166,6 +169,15 @@ impl Clients {
                 let _ = client.outbox.push(Kind::Reply, frame.clone(), usize::MAX);
             }
         }
+    }
+
+    /// The attached connection in Control and its name, if it named
+    /// `capability` in its `Hello`.
+    pub(super) fn control_with(&self, capability: &str) -> Option<(ClientId, String)> {
+        let id = self.control.holder()?;
+        let client = self.clients.get(&id)?;
+        (client.stage == Stage::Attached && client.capabilities.iter().any(|c| c == capability))
+            .then(|| (id, self.control.changed_for(id).holder))
     }
 
     /// Sends to the attached connection in Control, if there is one.
@@ -385,6 +397,7 @@ impl SessionState {
             (Stage::Greeting, Body::Hello(peer)) => {
                 if let Some(client) = self.clients.clients.get_mut(&id) {
                     client.snapshot_format = peer.snapshot_format;
+                    client.capabilities = peer.capabilities;
                 }
                 self.clients.set_stage(id, Stage::Ready);
                 self.clients
@@ -451,6 +464,7 @@ impl SessionState {
                 self.terminate_requests.push((id, request_id));
                 Ok(())
             }
+            (_, Body::SendToClient(send)) => self.send_to_client(id, request_id, &send),
             (_, Body::Ping(_)) => {
                 self.clients
                     .send(id, Envelope::request(request_id, Body::Pong(Pong {})));
@@ -480,7 +494,10 @@ impl SessionState {
                 | Body::ControlChanged(_)
                 | Body::Pong(_)
                 | Body::Alert(_)
-                | Body::CommandsRunning(_),
+                | Body::CommandsRunning(_)
+                | Body::WorkingDirectory(_)
+                | Body::SentToClient(_)
+                | Body::DownloadRequest(_),
             ) => Err(unexpected(request_id, "only a worker sends this message")),
             (
                 _,
@@ -595,6 +612,7 @@ impl SessionState {
         self.clients
             .sync(id, std::iter::once(reply).chain(catch_up.frames).collect());
         self.deliver_alerts(id);
+        self.tell_working_directory(id);
         self.record.attached_at = Some(crate::record::now());
         self.save_record();
         if control_token != 0 {

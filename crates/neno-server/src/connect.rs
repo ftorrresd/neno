@@ -60,7 +60,12 @@ impl From<io::Error> for ConnectError {
 
 /// Connects to the worker of `session`.
 pub fn connect(layout: &Layout, session: &SessionId) -> Result<UnixStream, ConnectError> {
-    let dir = layout.session_dir(session);
+    connect_in(&layout.session_dir(session), session)
+}
+
+/// Connects to the worker of `session`, whose state directory is `dir`.
+pub fn connect_in(dir: &Path, session: &SessionId) -> Result<UnixStream, ConnectError> {
+    let dir = dir.to_owned();
     let record = read_record(&dir, session)?;
     if !record.worker.is_running() {
         remove_if_socket(&record.socket);

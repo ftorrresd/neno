@@ -57,6 +57,7 @@ pub use messages::{
     SessionMoved, SessionState, SessionSummary, SnapshotBegin, SnapshotChunk, SnapshotEnd, Storage,
     SyncMethod, TakeControl, Terminate, TransferCancelled,
 };
+pub use messages::{DownloadRequest, MAX_SEND_PATHS, SendToClient, SentToClient, WorkingDirectory};
 pub use snapshot::{
     MAX_SNAPSHOT_LEN, SNAPSHOT_CHUNK_LEN, SnapshotError, SnapshotReceiver, encode_snapshot,
 };

@@ -62,6 +62,10 @@
 //!     CommandsRunning commands_running = 142;
 //!     OpenRecipeSession open_recipe_session = 143;
 //!     RecipeSessionOpened recipe_session_opened = 144;
+//!     WorkingDirectory working_directory = 160;
+//!     SendToClient send_to_client = 161;
+//!     SentToClient sent_to_client = 162;
+//!     DownloadRequest download_request = 163;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -199,6 +203,10 @@
 //! message CommandFailed { string command = 1; int32 exit_status = 2; }
 //! message RunCommands { repeated string commands = 1; uint64 control_token = 50; }
 //! message CommandsRunning {}
+//! message WorkingDirectory { bytes cwd = 1; }
+//! message SendToClient { repeated bytes paths = 1; }
+//! message SentToClient { string client_name = 1; }
+//! message DownloadRequest { repeated bytes paths = 1; }
 //! ```
 //!
 //! # Events and sync
@@ -328,6 +336,23 @@
 //!
 //! A refusal or failure is an [`Error`] with the Transfer's `request_id`.
 //!
+//! # Files to and from where the shell is
+//!
+//! A worker tells its attachers the directory its shell is working in, as
+//! the shell's integration reports it at a prompt ([`WorkingDirectory`]):
+//! after an attach's catch-up, once the shell has reported one, and
+//! whenever a prompt reports another. A Client uploads there on Shift+drop.
+//!
+//! `neno get FILE...` inside a Session asks the Client in Control to
+//! download files: the `neno` command connects to its Session's worker,
+//! says `Hello` and sends [`SendToClient`] with the files' absolute paths.
+//! The worker passes them on to the attacher in Control as a
+//! [`DownloadRequest`] event, if that attacher announced
+//! [`crate::capability::DOWNLOAD_REQUESTS`] in its `Hello`, and replies
+//! [`SentToClient`]; with no such attacher it refuses with
+//! [`ErrorCode::NoClient`]. The Client then downloads them over its own
+//! transfer channel.
+//!
 //! Field numbers are never reused. New messages and fields only add numbers
 //! (ADR 0009).
 
@@ -346,7 +371,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140, 141, 142, 143, 144"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140, 141, 142, 143, 144, 160, 161, 162, 163"
     )]
     pub body: Option<Body>,
 }
@@ -552,6 +577,23 @@ pub enum Body {
     /// Bridge to Client: the reply to [`OpenRecipeSession`].
     #[prost(message, tag = "144")]
     RecipeSessionOpened(RecipeSessionOpened),
+
+    /// Worker to attacher: the directory the Session's shell works in, as
+    /// its integration reported it at a prompt. Not part of the screen's
+    /// event order.
+    #[prost(message, tag = "160")]
+    WorkingDirectory(WorkingDirectory),
+    /// `neno get` to its Session's worker, after `Hello`: ask the Client in
+    /// Control to download these files. The reply is [`SentToClient`].
+    #[prost(message, tag = "161")]
+    SendToClient(SendToClient),
+    /// Worker: the reply to [`SendToClient`].
+    #[prost(message, tag = "162")]
+    SentToClient(SentToClient),
+    /// Worker to the attacher in Control: a program in the Session (`neno
+    /// get`) asks for these files to be downloaded.
+    #[prost(message, tag = "163")]
+    DownloadRequest(DownloadRequest),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -633,6 +675,9 @@ pub enum ErrorCode {
     /// The Session wasn't created by a Recipe, so it has no commands to run
     /// again.
     NoRecipe = 141,
+    /// No attacher in Control can take the request: nothing is attached,
+    /// or the Client in Control is too old for it (`neno get`).
+    NoClient = 160,
 }
 
 /// The first message each side sends.
@@ -1644,3 +1689,39 @@ pub struct RunCommands {
 /// The reply to [`RunCommands`]: the worker's runner has the commands.
 #[derive(Clone, Copy, PartialEq, Eq, ::prost::Message)]
 pub struct CommandsRunning {}
+
+/// The directory a Session's shell works in, as its integration reported
+/// it at a prompt.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct WorkingDirectory {
+    /// The path's bytes, which need not be UTF-8. Absolute.
+    #[prost(bytes = "vec", tag = "1")]
+    pub cwd: Vec<u8>,
+}
+
+/// Ask the Client in Control to download files (`neno get`).
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct SendToClient {
+    /// The files' absolute paths on the Host, at most [`MAX_SEND_PATHS`].
+    #[prost(bytes = "vec", repeated, tag = "1")]
+    pub paths: Vec<Vec<u8>>,
+}
+
+/// The reply to [`SendToClient`]: the files were asked for.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct SentToClient {
+    /// The name of the computer whose Client downloads them.
+    #[prost(string, tag = "1")]
+    pub client_name: String,
+}
+
+/// Files a program in the Session asks the Client to download.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct DownloadRequest {
+    /// The files' absolute paths on the Host.
+    #[prost(bytes = "vec", repeated, tag = "1")]
+    pub paths: Vec<Vec<u8>>,
+}
+
+/// The most files one [`SendToClient`] may ask for.
+pub const MAX_SEND_PATHS: usize = 256;

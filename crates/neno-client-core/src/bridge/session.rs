@@ -109,6 +109,15 @@ pub enum SessionEvent {
     /// ([`ErrorCode::NotInControl`], [`ErrorCode::NoRecipe`],
     /// [`ErrorCode::RunInProgress`]).
     CommandsRunning,
+    /// The Session's shell reported another working directory
+    /// ([`AttachedSession::cwd`]).
+    WorkingDirectory,
+    /// A program in the Session (`neno get`) asks this Client to download
+    /// these files from the Host. Only the Client in Control hears of it.
+    DownloadRequested {
+        /// The files' absolute paths on the Host.
+        paths: Vec<std::path::PathBuf>,
+    },
     /// The worker's digest of its terminal, compared with the replica's
     /// ([`AttachedSession::request_digest`]).
     Digest {
@@ -189,6 +198,8 @@ pub struct AttachedSession {
     replica: Replica,
     control: Control,
     name: Option<String>,
+    /// The directory the shell works in, as its integration last reported.
+    cwd: Option<std::path::PathBuf>,
     size: Option<(u16, u16)>,
     /// The Client's own size, which the Session takes while it holds
     /// Control.
@@ -277,6 +288,7 @@ impl AttachedSession {
             client: bridge.client.clone(),
             replica: Replica::new(),
             name: None,
+            cwd: None,
             size: None,
             wanted: (options.cols, options.rows),
             presentation: options.presentation,
@@ -318,6 +330,13 @@ impl AttachedSession {
     /// The Session's name, if it has one.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// The directory the Session's shell works in, as its shell
+    /// integration reported it at the last prompt; `None` until it has
+    /// (a shell without an integration never does).
+    pub fn cwd(&self) -> Option<&std::path::Path> {
+        self.cwd.as_deref()
     }
 
     /// The Session's size in cells, as the replica has it.
@@ -918,6 +937,24 @@ impl AttachedSession {
             Body::ClipboardWrite(write) => Some(SessionEvent::Clipboard(write)),
             Body::Alert(alert) => Some(SessionEvent::Alert(alert)),
             Body::CommandsRunning(_) => Some(SessionEvent::CommandsRunning),
+            Body::WorkingDirectory(reported) => {
+                use std::os::unix::ffi::OsStrExt;
+                let cwd = std::path::Path::new(std::ffi::OsStr::from_bytes(&reported.cwd));
+                cwd.is_absolute().then(|| {
+                    self.cwd = Some(cwd.to_owned());
+                    SessionEvent::WorkingDirectory
+                })
+            }
+            Body::DownloadRequest(request) => {
+                use std::os::unix::ffi::OsStrExt;
+                let paths: Vec<_> = request
+                    .paths
+                    .iter()
+                    .map(|path| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+                    .filter(|path| path.is_absolute())
+                    .collect();
+                (!paths.is_empty()).then_some(SessionEvent::DownloadRequested { paths })
+            }
             Body::Digest(digest) => Some(SessionEvent::Digest {
                 generation: digest.generation,
                 sequence: digest.sequence,

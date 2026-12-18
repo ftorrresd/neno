@@ -41,6 +41,13 @@ pub const DOCTOR: &str = "doctor";
 /// bridge's (ADR 0009).
 pub const MOVE: &str = "move";
 
+/// Said by an attacher (a Client attaching a Session): it takes
+/// `DownloadRequest` events, so `neno get` may ask it to download files.
+pub const DOWNLOAD_REQUESTS: &str = "download-requests";
+
+/// Everything an attacher of this Release takes.
+pub const ATTACHER: &[&str] = &[DOWNLOAD_REQUESTS];
+
 /// Everything a bridge of this Release offers.
 pub const BRIDGE: &[&str] = &[
     SESSIONS, ATTACH, RECOVER, STORAGE, PING, RELEASES, TRANSFER, DOCTOR, MOVE,
