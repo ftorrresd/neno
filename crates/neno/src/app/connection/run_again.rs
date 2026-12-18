@@ -58,7 +58,7 @@ impl Connection {
         };
         let recipe = recipe.clone();
         let tab_name = tab_name.to_owned();
-        let hash = approval_hash(&recipe);
+        let hash = approval_hash(&recipe, &self.recipe_hosts);
         if self.approvals.is_approved(&recipe.name, &hash) {
             self.send_run_again(tab, &recipe, &tab_name, surface);
             return;

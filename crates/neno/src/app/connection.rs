@@ -252,6 +252,9 @@ pub struct Connection {
     recipes: Vec<value_step::StepItem>,
     /// The config file's Recipes, for "Run Recipe commands again".
     recipe_book: Vec<Recipe>,
+    /// Where the Hosts the Recipes name connect, which their approvals
+    /// cover.
+    recipe_hosts: neno_client_core::recipes::RecipeHosts,
     /// Transfers, their progress view and overwrite questions.
     transfers: transfers::TransferView,
 }
@@ -335,6 +338,7 @@ impl Connection {
             close_requested: false,
             recipes: Vec::new(),
             recipe_book: Vec::new(),
+            recipe_hosts: Default::default(),
             transfers: transfers::TransferView::new(downloads),
             host,
         };
@@ -405,6 +409,10 @@ impl Connection {
         self.recipes = recipes::recipe_items(config.config());
         self.config_path = Some(config.live().path().to_owned());
         self.recipe_book = config.config().recipes.clone();
+        self.recipe_hosts = neno_client_core::recipes::RecipeHosts::from_config(
+            config.config(),
+            config.live().ssh_config(),
+        );
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,

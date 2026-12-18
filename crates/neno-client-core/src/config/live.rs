@@ -176,6 +176,11 @@ impl LiveConfig {
         }
     }
 
+    /// The ssh_config the Recipes' aliases come from (`None`: none).
+    pub fn ssh_config(&self) -> Option<&SshConfig> {
+        self.ssh.as_ref()
+    }
+
     /// The config file.
     pub fn path(&self) -> &Path {
         &self.path

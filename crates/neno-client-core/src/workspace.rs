@@ -35,8 +35,8 @@ pub struct Workspace {
 
 /// An approval of a Recipe's commands: its name, and the hash of what it
 /// runs where ([`crate::recipes::approval_hash`]). Any change to a Tab's
-/// Host, starting directory or commands changes the hash, so it asks
-/// again.
+/// Host, where that Host connects, starting directory or commands changes
+/// the hash, so it asks again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecipeApproval {

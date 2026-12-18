@@ -76,7 +76,7 @@ Opening a Recipe again finds the Sessions it created, by the Recipe's and the Ta
 
 ## Approval
 
-Before neno runs a Recipe's commands the first time, it shows each Tab's Host, starting directory and commands, and asks the user to approve them. Any change to a command, Host or starting directory asks again. After writing or changing a Recipe, tell the user that neno will show its commands for approval when they next open it.
+Before neno runs a Recipe's commands the first time, it shows each Tab's Host, starting directory and commands, and asks the user to approve them. Any change to a command, Host or starting directory asks again, and so does a change to where a Host connects (its `[hosts.<name>]` address, user, port or identity file, or the ssh_config entry behind it). After writing or changing a Recipe, tell the user that neno will show its commands for approval when they next open it.
 
 ## After a reboot
 

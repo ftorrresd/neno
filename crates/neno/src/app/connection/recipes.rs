@@ -186,7 +186,7 @@ impl Connection {
             number,
             opening,
             recipe: recipe.clone(),
-            hash: approval_hash(recipe),
+            hash: approval_hash(recipe, &self.recipe_hosts),
             tabs: tabs.tabs.clone(),
             focus: focus.map(str::to_owned),
             answer: None,
