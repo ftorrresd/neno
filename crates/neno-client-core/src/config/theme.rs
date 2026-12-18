@@ -4,18 +4,22 @@
 
 use schemars::{Schema, SchemaGenerator, json_schema};
 
+use super::CheckContext;
 use super::keys::edit_distance;
 use super::parse::{Part, Problems, Segment};
 
 /// The `theme` setting, checked: a Theme that doesn't exist is an error
 /// (the last good Theme stays in effect), and is left out.
 ///
-/// Only the bundled Themes exist so far; the themes folder next to the
-/// config file (themes ticket 04) will add its Themes through
-/// `CheckContext`.
-pub(super) fn theme(name: Option<String>, problems: &mut Problems<'_, '_>) -> Option<String> {
+/// The Themes are the bundled ones and those of the themes folder, which
+/// `context` lists.
+pub(super) fn theme(
+    name: Option<String>,
+    context: &CheckContext,
+    problems: &mut Problems<'_, '_>,
+) -> Option<String> {
     let path = [Segment::Key("theme".into())];
-    checked(name?, &path, neno_theme::DEFAULT_THEME, problems)
+    checked(name?, &path, neno_theme::DEFAULT_THEME, context, problems)
 }
 
 /// A Host's own `theme` (`[hosts.<host>]`), checked like the top-level
@@ -23,6 +27,7 @@ pub(super) fn theme(name: Option<String>, problems: &mut Problems<'_, '_>) -> Op
 pub(super) fn host_theme(
     host: &str,
     name: Option<String>,
+    context: &CheckContext,
     problems: &mut Problems<'_, '_>,
 ) -> Option<String> {
     let path = [
@@ -30,7 +35,7 @@ pub(super) fn host_theme(
         Segment::Key(host.into()),
         Segment::Key("theme".into()),
     ];
-    checked(name?, &path, "the default Theme", problems)
+    checked(name?, &path, "the default Theme", context, problems)
 }
 
 /// `name` if it names a Theme; else an error at `path`. Leaving the
@@ -39,6 +44,7 @@ fn checked(
     name: String,
     path: &[Segment],
     fallback: &str,
+    context: &CheckContext,
     problems: &mut Problems<'_, '_>,
 ) -> Option<String> {
     if name.is_empty() {
@@ -49,8 +55,8 @@ fn checked(
         );
         return None;
     }
-    if neno_theme::bundled_theme(&name).is_none() {
-        let hint = match suggestions(&name).as_slice() {
+    if !context.has_theme(&name) {
+        let hint = match suggestions(&name, context).as_slice() {
             [] => String::new(),
             names => format!(
                 " (did you mean {}?)",
@@ -61,12 +67,17 @@ fn checked(
                     .join(", ")
             ),
         };
+        let yours = if context.user_themes.is_empty() {
+            ""
+        } else {
+            ", and the themes folder holds yours"
+        };
         problems.error(
             path,
             Part::Value,
             format!(
                 "there is no Theme named {name:?}{hint}; `neno config schema` lists the \
-                 bundled Themes"
+                 bundled Themes{yours}"
             ),
         );
         return None;
@@ -76,12 +87,14 @@ fn checked(
 
 /// The names `name` may have meant: the one closest to it if it is a typo
 /// away, else every Theme of a family it names (`"Gruvbox"`).
-fn suggestions(name: &str) -> Vec<&'static str> {
+fn suggestions<'c>(name: &str, context: &'c CheckContext) -> Vec<&'c str> {
     let wanted = name.to_lowercase();
     let names = || {
-        neno_theme::bundled_themes()
-            .iter()
-            .map(|bundled| bundled.theme().name())
+        context.user_themes.iter().map(String::as_str).chain(
+            neno_theme::bundled_themes()
+                .iter()
+                .map(|bundled| bundled.theme().name()),
+        )
     };
     let closest = names()
         .map(|known| (edit_distance(&wanted, &known.to_lowercase()), known))

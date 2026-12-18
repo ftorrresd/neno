@@ -26,7 +26,8 @@ const RETRY: Duration = Duration::from_secs(1);
 /// Calls a function whenever the config file may have changed: written,
 /// replaced by a rename (as most editors save), deleted or created. A
 /// symlinked file (dotfiles) is followed to its target, also after the
-/// link changes. Pair it with [`super::LiveConfig::reload`], which tells
+/// link changes. Any change of a file in the themes folder next to it
+/// ([`super::themes_folder`]) counts too, also once the folder is made. Pair it with [`super::LiveConfig::reload`], which tells
 /// whether the contents really changed.
 ///
 /// The function runs on the watcher's own thread, so it should only hand
@@ -52,6 +53,7 @@ impl ConfigWatcher {
         let (stop_reader, stop) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
         let mut watches = Watches {
             path: path.to_owned(),
+            themes: super::themes_folder(path),
             names: HashMap::new(),
             complete: false,
         };
@@ -80,8 +82,11 @@ impl Drop for ConfigWatcher {
 /// the path itself, and the file a symlink there points to.
 struct Watches {
     path: PathBuf,
-    /// Watch descriptor → the names in that folder that matter.
-    names: HashMap<i32, Vec<OsString>>,
+    /// The themes folder: every name in it matters.
+    themes: PathBuf,
+    /// Watch descriptor → the names in that folder that matter (`None`:
+    /// all of them).
+    names: HashMap<i32, Option<Vec<OsString>>>,
     /// Whether every folder could be watched.
     complete: bool,
 }
@@ -91,7 +96,7 @@ impl Watches {
     /// they are now. Watches of folders that no longer matter stay, but
     /// their events are ignored.
     fn update(&mut self, inotify: &OwnedFd) {
-        let mut files = vec![self.path.clone()];
+        let mut files = vec![self.path.clone(), self.themes.clone()];
         if let Ok(target) = std::fs::canonicalize(&self.path)
             && target != self.path
         {
@@ -99,6 +104,14 @@ impl Watches {
         }
         self.names.clear();
         self.complete = true;
+        let flags = WatchFlags::CLOSE_WRITE
+            | WatchFlags::MOVED_TO
+            | WatchFlags::MOVED_FROM
+            | WatchFlags::CREATE
+            | WatchFlags::DELETE
+            | WatchFlags::DELETE_SELF
+            | WatchFlags::MOVE_SELF
+            | WatchFlags::ONLYDIR;
         for file in files {
             let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
                 continue;
@@ -108,18 +121,19 @@ impl Watches {
             } else {
                 dir
             };
-            let flags = WatchFlags::CLOSE_WRITE
-                | WatchFlags::MOVED_TO
-                | WatchFlags::MOVED_FROM
-                | WatchFlags::CREATE
-                | WatchFlags::DELETE
-                | WatchFlags::DELETE_SELF
-                | WatchFlags::MOVE_SELF
-                | WatchFlags::ONLYDIR;
             match inotify::add_watch(inotify, dir, flags) {
-                Ok(watch) => self.names.entry(watch).or_default().push(name.to_owned()),
+                Ok(watch) => {
+                    if let Some(names) = self.names.entry(watch).or_insert(Some(Vec::new())) {
+                        names.push(name.to_owned());
+                    }
+                }
                 Err(_) => self.complete = false,
             }
+        }
+        // A missing themes folder is noticed when it is made (its name is
+        // watched in the config folder), so it leaves the watches complete.
+        if let Ok(watch) = inotify::add_watch(inotify, &self.themes, flags) {
+            self.names.insert(watch, None);
         }
     }
 
@@ -134,7 +148,10 @@ impl Watches {
         if flags.intersects(ReadFlags::IGNORED | ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF) {
             return true;
         }
-        name.is_some_and(|name| names.iter().any(|known| known == name))
+        match names {
+            None => true,
+            Some(names) => name.is_some_and(|name| names.iter().any(|known| known == name)),
+        }
     }
 }
 

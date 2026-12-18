@@ -118,6 +118,8 @@ pub struct Connection {
     router: KeyRouter,
     /// Why the config file as saved isn't in effect.
     config_problem: Option<String>,
+    /// Why a Theme file as saved isn't in effect (its last good Theme is).
+    theme_problem: Option<String>,
     /// The Tab whose Session the open rename dialog renames.
     renaming: Option<u64>,
     /// The open new-tab menu.
@@ -188,6 +190,7 @@ impl Connection {
             commands: Commands::default(),
             router: KeyRouter::default(),
             config_problem: None,
+            theme_problem: None,
             renaming: None,
             menu: None,
             menus: 0,
@@ -233,10 +236,15 @@ impl Connection {
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
         self.recipes = recipes::recipe_items(config.config());
-        self.set_look(&Look::for_host(config.config(), &self.host.name), surface);
+        self.set_look(
+            &Look::for_host(config.config(), config.themes(), &self.host.name),
+            surface,
+        );
         let problem = config.problem();
-        if problem != self.config_problem {
+        let theme_problem = config.theme_problem();
+        if problem != self.config_problem || theme_problem != self.theme_problem {
             self.config_problem = problem;
+            self.theme_problem = theme_problem;
             self.show_title(surface);
             self.show_config_problem(surface);
         }
@@ -252,6 +260,11 @@ impl Connection {
     /// Why the config file as saved isn't in effect, if it isn't.
     pub fn config_problem(&self) -> Option<&str> {
         self.config_problem.as_deref()
+    }
+
+    /// Why a Theme file as saved isn't in effect, if one isn't.
+    pub fn theme_problem(&self) -> Option<&str> {
+        self.theme_problem.as_deref()
     }
 
     /// The window's widgets: the title bar with the Tabs, banners and any
@@ -579,6 +592,8 @@ impl Connection {
         let mut title = format!("{} — neno", self.host.name);
         if self.config_problem.is_some() {
             title.push_str(" — config file error (`neno config check` shows it)");
+        } else if self.theme_problem.is_some() {
+            title.push_str(" — Theme file error (`neno config check` shows it)");
         }
         surface.set_title(&title);
     }

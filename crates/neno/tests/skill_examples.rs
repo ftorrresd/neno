@@ -19,9 +19,13 @@
 //!
 //! New topics in the skill (like [keys] and Recipes) need nothing here: their
 //! `config.toml` examples are checked like the Hosts ones. An example names
-//! the Hosts it uses in its own `[hosts]` (the home has no ~/.ssh/config). Theme files
-//! become examples by adding their folder to [`example_file`], once `neno
-//! config check` reads the themes folder (themes 04).
+//! the Hosts it uses in its own `[hosts]` (the home has no ~/.ssh/config).
+//!
+//! A Theme file is an example named `themes/<file>` (```` ```toml
+//! themes/prod-red.toml ```` or ```` ```text themes/Harbour-Night ````; no
+//! spaces in the name). It is checked with a config file that uses it
+//! (`theme = "<its Theme name>"`), so it must be a good Theme without
+//! warnings, under the name neno gives it.
 
 mod common;
 
@@ -32,12 +36,16 @@ use common::{Sandbox, run, stderr, stdout};
 /// The files an example can be, relative to the config file's folder.
 const EXAMPLE_FILES: &[&str] = &["config.toml"];
 
+/// The folder whose files are Theme examples, relative to the config
+/// file's folder.
+const THEMES: &str = "themes/";
+
 /// The file an example in a block with this word after the language is.
 fn example_file(word: &str) -> Option<&Path> {
-    EXAMPLE_FILES
-        .iter()
-        .find(|file| **file == word)
-        .map(Path::new)
+    let theme = word
+        .strip_prefix(THEMES)
+        .is_some_and(|file| neno_theme::theme_file_name(file).is_some());
+    (theme || EXAMPLE_FILES.contains(&word)).then(|| Path::new(word))
 }
 
 /// A fenced code block: where it starts, its info string and its text.
@@ -105,7 +113,8 @@ fn examples(name: &str, markdown: &str) -> (Vec<Example>, Vec<String>) {
             }),
             None if language == "toml" => problems.push(format!(
                 "{place}: a TOML block must name the file it is, after the language \
-                 (one of {EXAMPLE_FILES:?}), like ```toml config.toml; found ```{}",
+                 (one of {EXAMPLE_FILES:?}, or {THEMES}<file>), like ```toml config.toml; \
+                 found ```{}",
                 block.info
             )),
             None => {}
@@ -118,6 +127,10 @@ fn examples(name: &str, markdown: &str) -> (Vec<Example>, Vec<String>) {
 fn check(example: &Example) -> Result<(), String> {
     let sandbox = Sandbox::new();
     sandbox.write_in_config_dir(&example.file, &example.text);
+    if let Some(file) = example.file.to_str().and_then(|f| f.strip_prefix(THEMES)) {
+        let (name, _) = neno_theme::theme_file_name(file).expect("a Theme file name");
+        sandbox.write_config(&format!("theme = {name:?}\n"));
+    }
     let output = run(&mut sandbox.neno(&["config", "check"]));
     let clean = format!(
         "{}: no problems found\n",
@@ -199,6 +212,14 @@ fn every_example_in_the_skill_passes_neno_config_check() {
         .filter(|text| text.starts_with("theme = "))
         .count();
     assert!(themes >= 2, "only {themes} Theme examples in the skill");
+    let theme_files = checked
+        .iter()
+        .filter(|text| text.contains("background = "))
+        .count();
+    assert!(
+        theme_files >= 3,
+        "only {theme_files} Theme file examples in the skill"
+    );
     let host_themes = checked
         .iter()
         .filter(|text| {
@@ -248,17 +269,29 @@ neno config check
 address = \"mail.example.com\"
 user = \"\"
 ````
+
+```toml themes/prod-red.toml
+background = \"#300000\"
+foreground = \"#ffffff\"
+```
+
+```text themes/Broken
+background = #300000
+foreground = white
+```
 ";
     let files = [("guide.md".to_owned(), markdown.to_owned())];
 
     let (checked, failures) = check_skill(&files);
 
-    assert_eq!(checked.len(), 3, "{failures:#?}");
-    assert_eq!(failures.len(), 4, "{failures:#?}");
+    assert_eq!(checked.len(), 5, "{failures:#?}");
+    assert_eq!(failures.len(), 5, "{failures:#?}");
     assert!(failures[0].starts_with("guide.md:14: a TOML block must name"));
     assert!(failures[1].starts_with("guide.md:18: a TOML block must name"));
     assert!(failures[2].starts_with("guide.md:9: this config.toml example fails"));
     assert!(failures[2].contains(":2:8: error: hosts.web.port"));
     assert!(failures[3].starts_with("guide.md:26: this config.toml example fails"));
     assert!(failures[3].contains("hosts.mail.user"));
+    assert!(failures[4].starts_with("guide.md:37: this themes/Broken example fails"));
+    assert!(failures[4].contains("Broken:2: error: "), "{}", failures[4]);
 }
