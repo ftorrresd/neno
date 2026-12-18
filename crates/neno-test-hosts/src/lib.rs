@@ -213,7 +213,7 @@ impl Host {
         if options.root_setup.is_some() || !options.sshd_args.is_empty() {
             // The image's own entry point, after the setup, with the options.
             script = format!(
-                "{}\nmkdir -p /run/sshd && exec /usr/sbin/sshd -D -e \"$@\"",
+                "{}\nmkdir -p /run/sshd && exec /usr/sbin/sshd -D -e -o LogLevel=DEBUG3 \"$@\"",
                 options.root_setup.as_deref().unwrap_or(":")
             );
             args.extend(["sh", "-c", &script, "sshd"]);
@@ -346,10 +346,33 @@ chmod 600 "$home/.ssh/authorized_keys""#;
         checked_stdout(podman(&["unpause", &self.id])?, "podman unpause").map(drop)
     }
 
-    /// The container's output so far: sshd's log (`sshd -D -e`), at most its
-    /// last 200 lines.
+    /// The container's output so far: sshd's log (`sshd -D -e`, at
+    /// `LogLevel DEBUG3`).
     pub fn logs(&self) -> io::Result<String> {
-        let output = podman(&["logs", "--tail", "200", &self.id])?;
+        let output = podman(&["logs", &self.id])?;
+        Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+
+    /// What decides whether sshd lets the test account in, as root in the
+    /// Host sees it: sshd's capabilities, the user namespace, the account's
+    /// shadow entry and the files PAM's account checks read.
+    pub fn diagnosis(&self) -> io::Result<String> {
+        const SCRIPT: &str = r#"
+echo "sshd (pid 1):"; grep -E '^(Cap|NoNewPrivs|Seccomp)' /proc/1/status
+echo "uid_map:"; cat /proc/self/uid_map
+echo "today: $(( $(date +%s) / 86400 )) days since 1970 ($(date -u))"
+echo "shadow entry (no hash):"; getent shadow neno-test | cut -d: -f1,3-
+head -c0 /etc/shadow && echo "/etc/shadow: root reads it"
+ls -ln /etc/shadow /etc/passwd /usr/sbin/unix_chkpwd /etc/nologin /run/nologin /var/run/nologin 2>&1
+echo "selinux: $(ls -d /sys/fs/selinux 2>&1) $(grep -c selinux /proc/filesystems) in /proc/filesystems"
+grep -E '^(passwd|shadow)' /etc/nsswitch.conf 2>&1
+echo "account stack:"; grep -h '^account' /etc/pam.d/sshd /etc/pam.d/password-auth /etc/pam.d/common-account 2>/dev/null
+"#;
+        let output = podman(&["exec", "--user", "root", &self.id, "sh", "-c", SCRIPT])?;
         Ok(format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -379,11 +402,19 @@ chmod 600 "$home/.ssh/authorized_keys""#;
 impl Drop for Host {
     fn drop(&mut self) {
         // A failing test shows what sshd said (it logs to the container's
-        // stderr), next to the panic: why a login was refused, say.
-        if thread::panicking()
-            && let Ok(logs) = self.logs()
-        {
-            eprintln!("--- {} Host's log (sshd) ---\n{logs}", self.distro.name());
+        // stderr) and how the Host looks to root, next to the panic: why a
+        // login was refused, say.
+        if thread::panicking() {
+            let name = self.distro.name();
+            if let Ok(logs) = self.logs() {
+                eprintln!(
+                    "--- {name} Host's log (sshd) ---\n{}",
+                    sshd_log_summary(&logs)
+                );
+            }
+            if let Ok(diagnosis) = self.diagnosis() {
+                eprintln!("--- {name} Host, as root sees it ---\n{diagnosis}");
+            }
         }
         let _ = podman(&["rm", "--force", "--time", "0", &self.id]);
     }
@@ -421,4 +452,17 @@ fn checked_stdout(output: Output, what: &str) -> io::Result<String> {
             String::from_utf8_lossy(&output.stderr).trim()
         )))
     }
+}
+
+/// sshd's log at DEBUG3 without its noise: every line that isn't a debug
+/// line, and the debug lines about PAM, authentication and fatal errors;
+/// at most the last 300.
+fn sshd_log_summary(log: &str) -> String {
+    const KEEP: [&str; 6] = ["PAM", "auth", "fatal", "denied", "refused", "error"];
+    let lines = log
+        .lines()
+        .filter(|line| !line.starts_with("debug") || KEEP.iter().any(|k| line.contains(k)))
+        .collect::<Vec<_>>();
+    // The end of a long log: the failure is usually last.
+    lines[lines.len().saturating_sub(300)..].join("\n")
 }

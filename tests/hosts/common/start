@@ -1,4 +1,6 @@
 #!/bin/sh
-# Container entry point: sshd in the foreground, logging to stderr.
+# Container entry point: sshd in the foreground, logging to stderr. At
+# DEBUG3 it says why it refused a login (the PAM results, say), which a
+# failed test prints (neno-test-hosts' Host::logs).
 mkdir -p /run/sshd
-exec /usr/sbin/sshd -D -e
+exec /usr/sbin/sshd -D -e -o LogLevel=DEBUG3
