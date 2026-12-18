@@ -18,9 +18,11 @@
 //! - `login.rs`: the Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
+//! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
 
 mod login;
 mod palette;
+mod recipes;
 mod tabs;
 mod title_bar;
 mod value_step;
@@ -82,6 +84,9 @@ pub enum WindowRequest {
     /// Show the host picker (`host.choose`): another Host's window opens
     /// from it.
     ChooseHost,
+    /// Open the Recipe with this name (`recipe.open.<name>`, "Open
+    /// recipe…"): it may use other Hosts' windows.
+    OpenRecipe(String),
 }
 
 /// How far the window got in reaching its Host: `Connected` from the
@@ -162,6 +167,11 @@ pub struct Connection {
     /// Whether the window has the keyboard focus: the user is looking at
     /// its active Tab.
     focused: bool,
+    /// Recipes' parts on this Host that haven't finished.
+    recipe_parts: Vec<recipes::RecipePart>,
+    next_part: u64,
+    /// What "Open recipe…" lists: the config file's Recipes.
+    recipes: Vec<value_step::StepItem>,
 }
 
 impl Connection {
@@ -226,6 +236,9 @@ impl Connection {
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
             focused: true,
+            recipe_parts: Vec::new(),
+            next_part: 1,
+            recipes: Vec::new(),
             host,
         };
         connection
@@ -268,6 +281,7 @@ impl Connection {
     /// why); the last good configuration stays in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
+        self.recipes = recipes::recipe_items(config.config());
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
@@ -477,6 +491,11 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::RecipeSessions {
+                    part,
+                    sessions,
+                    error,
+                } => self.recipe_sessions(part, sessions, error, surface),
             }
         }
         let next = self.read_sessions(surface);
@@ -490,6 +509,7 @@ impl Connection {
     /// Closes the window: every Session is detached and keeps running on
     /// the Host. The work finishes on the client core.
     pub fn close(mut self) -> Closing {
+        self.cancel_recipe_parts();
         let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
         // Questions still open are declined.
         self.asking = None;
@@ -571,7 +591,11 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
-            _ => {}
+            other => {
+                if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
+                    self.request_recipe(recipe);
+                }
+            }
         }
         Next::Open
     }

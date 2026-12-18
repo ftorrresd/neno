@@ -11,8 +11,9 @@
 //! `NENO_TEST_INSTANCE_DIR` puts the socket in another folder, for tests.
 //!
 //! The protocol is one JSON line each way. A later process sends
-//! `{"format":1,"open":"<host>"|null,"activation_token":"…"|null}`, where
-//! `open: null` asks for the host picker, and the instance answers
+//! `{"format":1,"open":"<host>"|null,"recipe":"<name>"|null,
+//! "activation_token":"…"|null}`, where `open: null` asks for the host
+//! picker (unless `recipe` names a Recipe to open), and the instance answers
 //! `ok`. Fields are only ever added; unknown ones are ignored. A process
 //! that gets no `ok` (the instance is quitting) becomes the instance.
 //!
@@ -43,6 +44,8 @@ pub struct Opening {
     /// The Host whose window to open or focus (a name from the config
     /// file, an ssh_config alias or an address); `None`: the host picker.
     pub host: Option<String>,
+    /// The Recipe to open (`neno --recipe NAME`), instead of `host`.
+    pub recipe: Option<String>,
     /// The desktop's activation token for the user's action that started
     /// the process, so that the window it opens gets focus.
     pub activation_token: Option<String>,
@@ -58,7 +61,16 @@ impl Opening {
             .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
         Opening {
             host,
+            recipe: None,
             activation_token,
+        }
+    }
+
+    /// A request for the Recipe `name` (`neno --recipe NAME`).
+    pub fn recipe_from_env(name: String) -> Opening {
+        Opening {
+            recipe: Some(name),
+            ..Opening::from_env(None)
         }
     }
 
@@ -66,6 +78,7 @@ impl Opening {
         let mut line = serde_json::json!({
             "format": FORMAT,
             "open": self.host,
+            "recipe": self.recipe,
             "activation_token": self.activation_token,
         })
         .to_string();
@@ -82,6 +95,7 @@ impl Opening {
         };
         Some(Opening {
             host: text("open")?,
+            recipe: text("recipe")?,
             activation_token: text("activation_token")?,
         })
     }
@@ -309,6 +323,7 @@ mod tests {
     fn a_request_line_reads_back() {
         let opening = Opening {
             host: Some("web".to_owned()),
+            recipe: None,
             activation_token: Some("token".to_owned()),
         };
         assert_eq!(
@@ -317,6 +332,7 @@ mod tests {
         );
         let picker = Opening {
             host: None,
+            recipe: None,
             activation_token: None,
         };
         assert_eq!(
@@ -326,11 +342,25 @@ mod tests {
     }
 
     #[test]
+    fn a_recipe_request_reads_back() {
+        let opening = Opening {
+            host: None,
+            recipe: Some("work".to_owned()),
+            activation_token: None,
+        };
+        assert_eq!(
+            Opening::from_line(opening.to_line().trim_end()),
+            Some(opening)
+        );
+    }
+
+    #[test]
     fn unknown_fields_are_ignored_and_wrong_types_refused() {
         assert_eq!(
             Opening::from_line(r#"{"format":2,"open":"web","later":true}"#),
             Some(Opening {
                 host: Some("web".to_owned()),
+                recipe: None,
                 activation_token: None
             })
         );
