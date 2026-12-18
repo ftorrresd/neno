@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 /// Identifies one `neno-server` Release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseIdentity {
-    /// The crate version, such as `0.1.0`.
+    /// The crate version, such as `0.0.1`.
     pub version: &'static str,
     /// The immutable ID shared by a Release's Client and server, set at
     /// build time; `<version>-dev` for unreleased builds.
