@@ -20,6 +20,8 @@
 //!   keyboard-interactive rounds).
 //! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
 //!   paths typed into that Tab's Session (Drops).
+//! - `image_paste.rs`: Ctrl+Shift+V with only an image on the clipboard
+//!   Drops it as a PNG file and types its path.
 
 mod login;
 mod palette;
@@ -30,6 +32,7 @@ mod value_step;
 mod alerts;
 mod clipboard;
 mod drops;
+mod image_paste;
 
 pub(crate) use drops::DropDone;
 
@@ -387,6 +390,10 @@ impl Connection {
                 if !self.paste_into_field(clipboard, text.as_deref(), surface) {
                     self.clipboard_text(clipboard, text, surface);
                 }
+                Next::Open
+            }
+            Event::ClipboardImage { image } => {
+                self.clipboard_image(image, surface);
                 Next::Open
             }
             Event::Focused(focused) => {

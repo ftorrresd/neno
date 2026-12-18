@@ -8,7 +8,14 @@
 
 **Status:** ready-for-agent
 
-- [ ] Ctrl+Shift+V with only an image on the clipboard creates a PNG Drop and types its path, following the rules from ticket 33.
-- [ ] With text on the clipboard, Ctrl+Shift+V pastes text as before.
-- [ ] Ctrl+V is never intercepted, so vim's visual-block mode keeps working.
+- [x] Ctrl+Shift+V with only an image on the clipboard creates a PNG Drop and types its path, following the rules from ticket 33.
+- [x] With text on the clipboard, Ctrl+Shift+V pastes text as before.
+- [x] Ctrl+V is never intercepted, so vim's visual-block mode keeps working.
 - [ ] It works on GNOME Wayland, KDE and X11.
+
+## Comments
+
+- Verified at Seam 2 (`crates/neno/tests/image_paste.rs`) and on X11 under a private Xvfb (`NENO_DISPLAY_TESTS=1 cargo test -p neno-platform --test x11_image_paste`: a 1 MiB PNG, a BMP-only and a non-PNG offer refused, text preferred over an image) and XWayland in WSLg (`--test clipboard`). "Works on GNOME Wayland, KDE and X11" left unticked: Wayland image reads were not exercised (no way to set a Wayland selection headlessly; WSLg's clipboard held no image), GNOME/KDE untested — release checklist.
+- Only `image/png` is taken; a clipboard with only other image formats gets a banner ("isn't a PNG image") rather than a conversion. Images are bounded to 64 MiB (`MAX_CLIPBOARD_IMAGE`) and must start with the PNG signature and IHDR; never decoded. winit reads the whole selection into memory before neno sees it, so the bound limits what neno keeps and uploads, not what winit reads.
+- File name is `screenshot-YYYY-MM-DD-HHMMSS.png` in UTC; KeepBoth puts a second one of the same second beside it (`-1`).
+
