@@ -41,7 +41,7 @@ const REVIEW_KEY: &str = "review-host-key";
 /// What the window's dialog is asking, if it asks for the login.
 pub(super) enum Asking {
     /// A question from the SSH layer.
-    Prompt(Prompt),
+    Prompt(Box<Prompt>),
     /// Whether to trust the key a Host presents in place of the one known.
     ChangedKey(Box<ChangedHostKey>),
 }
@@ -116,7 +116,7 @@ impl Connection {
                 let text = format!("Could not connect to {}: {error}", self.host.name);
                 eprintln!("neno: {text}");
                 self.not_connected();
-                let changed = changed_key(&error).cloned();
+                let changed = changed_key(&error).cloned().map(Box::new);
                 let banner = Banner::new(CONNECTION_BANNER, BannerKind::Warning, text);
                 let banner = match &changed {
                     Some(_) => banner.with_action(REVIEW_KEY, "Review the new key"),
@@ -186,7 +186,13 @@ impl Connection {
         match action {
             RETRY | LOG_IN => self.remote.connection().retry(),
             REVIEW_KEY => {
-                if let Some(changed) = self.state.error().and_then(changed_key).cloned() {
+                if let Some(changed) = self
+                    .state
+                    .error()
+                    .and_then(changed_key)
+                    .cloned()
+                    .map(Box::new)
+                {
                     self.ask_about_changed_key(changed, surface);
                 }
             }
@@ -206,7 +212,7 @@ impl Connection {
         };
         let answered = button == Some(ANSWER) || button == Some(TRUST_CHANGED);
         match asking {
-            Asking::Prompt(prompt) => self.answer(prompt, answered),
+            Asking::Prompt(prompt) => self.answer(*prompt, answered),
             Asking::ChangedKey(changed) if answered => self.trust_changed_key(*changed),
             // The window stays as it is: not connected, saying why.
             Asking::ChangedKey(_) => {}
@@ -264,7 +270,7 @@ impl Connection {
                 keyboard_interactive_dialog(&self.host.name, request)
             }
         };
-        self.open_login_dialog(dialog, Asking::Prompt(prompt), surface);
+        self.open_login_dialog(dialog, Asking::Prompt(Box::new(prompt)), surface);
     }
 
     /// The changed host key's dialog: the window can't connect until the
@@ -281,7 +287,7 @@ impl Connection {
     /// login comes first).
     fn open_login_dialog(&mut self, dialog: Dialog, asking: Asking, surface: &mut dyn Surface) {
         if let Some(Asking::Prompt(previous)) = self.asking.take() {
-            self.answer(previous, false);
+            self.answer(*previous, false);
         }
         self.renaming = None;
         self.menu = None;
@@ -361,7 +367,7 @@ fn status(state: &ConnectionState) -> Option<&'static str> {
 }
 
 /// The changed host key behind a failure, if that is what it is.
-fn changed_key(error: &ConnectError) -> Option<&Box<ChangedHostKey>> {
+fn changed_key(error: &ConnectError) -> Option<&ChangedHostKey> {
     match error {
         ConnectError::Ssh(SshError::HostKeyChanged(changed)) => Some(changed),
         _ => None,
