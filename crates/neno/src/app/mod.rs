@@ -23,7 +23,11 @@
 //!   reach it ([`crate::instance`]). The host picker is a window of its
 //!   own ([`PickerWindow`]); a Host chosen there takes it over. The
 //!   Client drives windows through a [`Desktop`]: the event loop, or a
-//!   stand-in in tests.
+//!   stand-in in tests. It saves the Workspace (its Host windows and the
+//!   Sessions their Tabs show) whenever it changes and restores it at
+//!   start ([`Client::with_workspace`]); a restored Tab attaches at once,
+//!   which Recovers an Interrupted Session, and no other Session is
+//!   Recovered.
 //! - [`Core`] is the client core's tokio runtime. Anything that waits on
 //!   the network (connecting, starting and attaching Sessions, detaching)
 //!   runs there as a task, which posts its result to the window's inbox

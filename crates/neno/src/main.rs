@@ -34,6 +34,7 @@ use neno_client_core::releases::{
     ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER, UpdateAnswers,
 };
 use neno_client_core::ssh::SshConfig;
+use neno_client_core::workspace::Workspace;
 use neno_render::Fonts;
 use sha2::Digest;
 
@@ -266,6 +267,9 @@ fn run(host: Option<String>, recipe: Option<String>) -> ExitCode {
     }
     if let Some(name) = recipe {
         app = app.with_recipe(name);
+    }
+    if let Some(path) = Workspace::default_path() {
+        app = app.with_workspace(path);
     }
     match neno_platform::run(app) {
         Ok(()) => ExitCode::SUCCESS,

@@ -294,6 +294,8 @@ pub(crate) enum Message {
         sessions: Vec<SessionSummary>,
         error: Option<String>,
     },
+    /// The Host's Sessions, for the Tabs the Workspace restores.
+    Restorable(Result<Vec<SessionSummary>, String>),
     /// The Host's Sessions, for the new-tab menu opened `menu`th.
     Sessions {
         menu: u64,
