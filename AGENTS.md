@@ -1,5 +1,13 @@
 # neno
 
+## Subagent setting
+
+Unless explicitly mentioned, all subagents should be started with Opus 5.5, medium effort level.
+
+## Worktrees and disk
+
+Every ticket is built in its own git worktree, and each worktree's `target/` grows to tens of GB. As soon as a ticket's branch is merged and the checks after the merge pass, delete its worktree and keep the branch: `git worktree remove -f -f <path>` (find the path with `git worktree list`), then `git worktree prune`. Whoever merges the ticket does this. Remove the test containers and `/tmp/neno-*` folders your tests leave behind.
+
 ## Agent skills
 
 ### Issue tracker
