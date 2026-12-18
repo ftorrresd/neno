@@ -323,6 +323,14 @@ impl Connection {
         }
     }
 
+    /// The directory the active Tab's shell works in, as its shell
+    /// integration last reported it: where Shift+drop copies files to.
+    pub fn shell_directory(&self) -> Option<&Path> {
+        self.active_tab()
+            .and_then(|tab| tab.session())
+            .and_then(|session| session.cwd())
+    }
+
     fn active_cwd(&self) -> Option<PathBuf> {
         self.active_tab()
             .and_then(|tab| tab.session())

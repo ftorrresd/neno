@@ -25,6 +25,11 @@ fn window_in(dir: &str) -> Window {
         window.run(&format!("cd {dir} && echo now-in-$((40+2))"), "now-in-42");
         window.wait_for_prompt();
     }
+    // The shell's report of its directory comes apart from its output.
+    let cwd = window.host.home.canonicalize().unwrap().join(dir);
+    window.wait_until("the shell's directory", |w| {
+        w.connection().shell_directory() == Some(cwd.as_path())
+    });
     window
 }
 
