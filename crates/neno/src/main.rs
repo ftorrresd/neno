@@ -1,7 +1,8 @@
 //! `neno`: the neno Client.
 //!
 //! `neno --connect <host>` opens a window on a Host, showing a new Session
-//! there, or brings that Host's window forward; `neno --new-window` and
+//! there, or brings that Host's window forward; `neno --recipe <name>`
+//! opens a Recipe's Tabs in each Host's window; `neno --new-window` and
 //! `neno` alone show the host picker (the desktop app is the library's
 //! [`neno::app`]). A `neno` already running on this display does it: this
 //! process only asks it ([`neno::instance`]).
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use neno::app::{AppConfig, Client, Connector, Look};
+use neno::app::{AppConfig, Client, Connector, Look, no_such_recipe};
 use neno::instance::{self, Opening, Reached};
 use neno_client_core::bridge::BridgeOptions;
 use neno_client_core::config::{
@@ -55,10 +56,15 @@ struct Cli {
     /// running does it.
     #[arg(long, conflicts_with = "connect")]
     new_window: bool,
+    /// Open the Recipe NAME from the config file: each Host it uses gets
+    /// its window (or brings it forward) with the Recipe's Tabs in it. A
+    /// neno already running does it.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["connect", "new_window"])]
+    recipe: Option<String>,
     /// Check this computer for what keeps neno from working (the display,
     /// display libraries, the config file) and explain each problem. Works
     /// without a display. Exits with status 1 if anything is an error.
-    #[arg(long, conflicts_with_all = ["connect", "new_window"])]
+    #[arg(long, conflicts_with_all = ["connect", "new_window", "recipe"])]
     doctor: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -151,16 +157,31 @@ fn main() -> ExitCode {
         Some(Command::EmbeddedServer { extract }) => embedded_server(extract),
         None if cli.doctor => doctor::run(),
         // `--new-window` and `neno` alone: the host picker.
-        None => run(cli.connect),
+        None => run(cli.connect, cli.recipe),
     }
 }
 
-/// `neno --connect HOST` (`host`), or the host picker (`None`): hands it
-/// to the neno already running on this display, else checks what it can
-/// without a display and runs the desktop app until its last window
-/// closes.
-fn run(host: Option<String>) -> ExitCode {
-    let opening = Opening::from_env(host.clone());
+/// `neno --connect HOST` (`host`), `neno --recipe NAME` (`recipe`), or
+/// the host picker (neither): hands it to the neno already running on
+/// this display, else checks what it can without a display and runs the
+/// desktop app until its last window closes. An unknown Recipe is an
+/// error that lists the config file's Recipes.
+fn run(host: Option<String>, recipe: Option<String>) -> ExitCode {
+    if let Some(name) = &recipe {
+        let path = match default_config_path() {
+            Ok(path) => path,
+            Err(code) => return code,
+        };
+        let live = LiveConfig::load(&path);
+        if live.problem().is_none() && live.config().recipe(name).is_none() {
+            eprintln!("neno: {}", no_such_recipe(name, Some(live.config())));
+            return ExitCode::FAILURE;
+        }
+    }
+    let opening = match &recipe {
+        Some(name) => Opening::recipe_from_env(name.clone()),
+        None => Opening::from_env(host.clone()),
+    };
     let listener = match instance::socket_path() {
         Some(path) => match instance::reach_or_listen(&path, &opening) {
             Ok(Reached::Delivered) => return ExitCode::SUCCESS,
@@ -237,6 +258,9 @@ fn run(host: Option<String>) -> ExitCode {
         .with_ssh_config(ssh_config);
     if let Some(listener) = listener {
         app = app.with_instance(listener);
+    }
+    if let Some(name) = recipe {
+        app = app.with_recipe(name);
     }
     match neno_platform::run(app) {
         Ok(()) => ExitCode::SUCCESS,

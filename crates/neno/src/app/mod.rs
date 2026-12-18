@@ -68,7 +68,7 @@ mod surface;
 mod tab;
 mod view;
 
-pub use client::{Client, Desktop};
+pub use client::{Client, Desktop, no_such_recipe};
 pub use commands::Commands;
 pub use config::AppConfig;
 pub use connection::{Closing, Connection, Next, WindowRequest};
