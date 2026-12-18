@@ -30,6 +30,7 @@ use super::connection::{Closing, Connection, Next, WindowRequest};
 use super::core::{Connector, Core, Wake};
 use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
+use super::notify::{DesktopNotifications, Notifier};
 use super::recent::RecentList;
 use super::surface::Surface;
 use crate::instance::{Listener, Opening};
@@ -109,6 +110,7 @@ pub struct Client {
     kept: Option<SavedConnection>,
     /// The Workspace's Connections as last saved.
     saved: Vec<SavedConnection>,
+    notifier: Arc<dyn Notifier>,
 }
 
 impl Client {
@@ -136,6 +138,7 @@ impl Client {
             opened: Vec::new(),
             kept: None,
             saved: Vec::new(),
+            notifier: Arc::new(DesktopNotifications::new()),
         }
     }
 
@@ -146,6 +149,13 @@ impl Client {
     /// [`Client::with_recent_list`] says otherwise.
     pub fn with_workspace(mut self, path: PathBuf) -> Client {
         self.workspace = Some(path);
+        self
+    }
+
+    /// Sends Alerts' desktop notifications to `notifier` instead of the
+    /// desktop's notification service.
+    pub fn with_notifier(mut self, notifier: Arc<dyn Notifier>) -> Client {
+        self.notifier = notifier;
         self
     }
 
@@ -197,7 +207,7 @@ impl Client {
     pub fn start(&mut self, desktop: &mut dyn Desktop, wake: Wake) {
         let connector = self.connector.take().expect("started once");
         match Core::new(connector, wake.clone()) {
-            Ok(core) => self.core = Some(core),
+            Ok(core) => self.core = Some(core.with_notifier(self.notifier.clone())),
             Err(error) => {
                 eprintln!("neno: cannot start the client core: {error}");
                 desktop.exit();
