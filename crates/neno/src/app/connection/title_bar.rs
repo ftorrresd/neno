@@ -11,7 +11,7 @@ use neno_render::ui::{
 use neno_vt::Mods;
 
 use super::super::surface::Surface;
-use super::{Connection, Next};
+use super::{Connection, Next, login};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
@@ -84,8 +84,12 @@ impl Connection {
             UiAction::ToastDismissed(id) => {
                 self.view.ui_mut().toasts_mut().dismiss(id);
             }
-            // Banners and toasts with buttons come with later tickets
-            // (reconnecting, Transfers).
+            UiAction::BannerAction {
+                id: login::CONNECTION_BANNER,
+                action,
+            } => self.connection_banner_action(action, surface),
+            // Other banners and toasts with buttons come with later
+            // tickets (Transfers).
             UiAction::BannerAction { .. } | UiAction::ToastAction { .. } => {}
         }
         surface.request_redraw();

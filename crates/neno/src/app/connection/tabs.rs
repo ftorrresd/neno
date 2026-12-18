@@ -289,6 +289,9 @@ impl Connection {
 
     /// A button of the open dialog.
     pub(super) fn dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
+        if self.login_dialog_pressed(Some(button), surface) {
+            return;
+        }
         match (self.renaming, button) {
             (Some(id), RENAME) => self.rename(id, surface),
             _ => self.close_dialog(surface),
@@ -296,6 +299,9 @@ impl Connection {
     }
 
     pub(super) fn close_dialog(&mut self, surface: &mut dyn Surface) {
+        if self.login_dialog_pressed(None, surface) {
+            return;
+        }
         self.renaming = None;
         self.view.ui_mut().close_overlay();
         surface.request_redraw();

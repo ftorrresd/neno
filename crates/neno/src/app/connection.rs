@@ -15,7 +15,11 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
+//! - `login.rs`: the Connection's state as the window shows it, and the
+//!   login's dialogs (host keys, passphrases, passwords,
+//!   keyboard-interactive rounds).
 
+mod login;
 mod palette;
 mod tabs;
 mod title_bar;
@@ -30,6 +34,8 @@ use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::AttachedSession;
 use neno_client_core::config::Host;
+use neno_client_core::connection::ConnectionState;
+use neno_client_core::ssh::Prompter;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
@@ -42,11 +48,13 @@ use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
 use super::input::{Input, Sent};
 use super::look::Look;
+use super::prompts::WindowPrompter;
 use super::recent::RecentList;
 use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
 use clipboard::ClipboardState;
+use login::{Asking, Waiting};
 use palette::Palette;
 use tabs::NewTabMenu;
 
@@ -76,7 +84,9 @@ pub enum WindowRequest {
     ChooseHost,
 }
 
-/// How far the window got in reaching its Host.
+/// How far the window got in reaching its Host: `Connected` from the
+/// first time it was, through reconnects (the Connection's state says
+/// whether it is connected now).
 enum Link {
     Connecting,
     Connected(Arc<HostLink>),
@@ -91,6 +101,17 @@ pub struct Connection {
     core: CoreHandle,
     inbox: Arc<Inbox>,
     link: Link,
+    /// The client core's Connection to the Host: it logs in, reconnects
+    /// and brings the Sessions back by itself.
+    remote: Arc<HostLink>,
+    /// Where it is, as last heard.
+    state: ConnectionState,
+    /// Asks the login's questions in this window.
+    prompter: Arc<WindowPrompter>,
+    /// What the open dialog asks for the login, if it does.
+    asking: Option<Asking>,
+    /// The login's questions waiting for that dialog to close.
+    waiting: Waiting,
     /// The Tabs, left to right.
     tabs: Vec<Tab>,
     /// The Tab shown.
@@ -154,6 +175,13 @@ impl Connection {
         surface: &mut dyn Surface,
     ) -> Connection {
         let core = core.handle();
+        let inbox = Inbox::new(core.wake.clone());
+        let prompter = Arc::new(WindowPrompter::new(inbox.clone()));
+        let remote = {
+            // The client core's Connection runs its tasks on the runtime.
+            let _runtime = core.runtime.enter();
+            Arc::new(core.connector.open(&host, prompter.clone(), &core.link))
+        };
         let mut view = View::new(
             fonts,
             look,
@@ -164,9 +192,14 @@ impl Connection {
         let grid = view.fit(surface.size());
         let cell = view.cell_size();
         let mut connection = Connection {
-            inbox: Inbox::new(core.wake.clone()),
+            inbox,
             core,
             link: Link::Connecting,
+            remote,
+            state: ConnectionState::Connecting,
+            prompter,
+            asking: None,
+            waiting: Waiting::new(),
             tabs: Vec::new(),
             active: None,
             next_tab: 1,
@@ -195,13 +228,26 @@ impl Connection {
             focused: true,
             host,
         };
+        connection
+            .view
+            .ui_mut()
+            .title_bar_mut()
+            .set_status(Some("connecting".to_owned()));
         connection.view.fit_notice(grid);
         connection.show_notice();
         connection.show_title(surface);
         surface.enable_ime(connection.view.first_cell());
         surface.request_redraw();
-        connection.connect();
+        connection.watch_state();
         connection
+    }
+
+    /// The window's Prompter: what the SSH layer asks while logging in to
+    /// the Host (a new host key, a passphrase, the password, one-time
+    /// codes) comes to this window's dialogs, and the user's answer goes
+    /// back.
+    pub fn prompter(&self) -> Arc<dyn Prompter> {
+        self.prompter.clone()
     }
 
     /// The Host.
@@ -270,7 +316,7 @@ impl Connection {
         let terminal = self
             .active_tab()
             .and_then(|tab| tab.session())
-            .filter(|session| session.is_attached())
+            .filter(|session| session.is_attached() || session.is_reconnecting())
             .and_then(|session| session.terminal());
         match terminal {
             Some(terminal) => terminal.screen_text().unwrap_or_default(),
@@ -419,18 +465,9 @@ impl Connection {
     pub fn woken(&mut self, surface: &mut dyn Surface) -> Next {
         for message in self.inbox.take() {
             match message {
-                Message::Connected(Ok(reached)) => {
-                    for warning in &reached.warnings {
-                        eprintln!("neno: {}: {warning}", self.host.name);
-                    }
-                    self.link = Link::Connected(Arc::new(reached.link));
-                    self.open_new_tab(surface);
-                }
-                Message::Connected(Err(error)) => {
-                    self.link = Link::Failed;
-                    let what = format!("Could not connect to {}", self.host.name);
-                    self.show_failure(&what, &error, surface);
-                }
+                Message::State(state) => self.link_state(state, surface),
+                Message::Prompt(prompt) => self.prompt(prompt, surface),
+                Message::Trusted(result) => self.trusted(result, surface),
                 Message::Attached {
                     tab,
                     result: Ok(session),
@@ -454,10 +491,10 @@ impl Connection {
     /// the Host. The work finishes on the client core.
     pub fn close(mut self) -> Closing {
         let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
-        let link = match std::mem::replace(&mut self.link, Link::Failed) {
-            Link::Connected(link) => Some(link),
-            _ => None,
-        };
+        // Questions still open are declined.
+        self.asking = None;
+        self.waiting.clear();
+        let link = self.remote.connection().clone();
         let done = Arc::new(AtomicBool::new(false));
         let finished = done.clone();
         let wake = self.inbox.wake();
@@ -473,9 +510,7 @@ impl Connection {
             for detach in detaches {
                 let _ = detach.await;
             }
-            if let Some(link) = link.and_then(|link| Arc::try_unwrap(link).ok()) {
-                link.close().await;
-            }
+            link.disconnect().await;
             finished.store(true, Ordering::Release);
             wake();
         });
@@ -546,7 +581,7 @@ impl Connection {
     /// and closed.
     fn command_context(&self) -> Context {
         Context {
-            host_connected: matches!(self.link, Link::Connected(_)),
+            host_connected: self.state == ConnectionState::Connected,
             // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
             // in the rest.
             tab: self.active_tab().map(|tab| TabContext {
@@ -568,25 +603,20 @@ impl Connection {
         surface.set_title(&title);
     }
 
-    fn connect(&mut self) {
+    /// Tells the window whenever the Connection to the Host is somewhere
+    /// new.
+    fn watch_state(&self) {
+        let mut states = self.remote.connection().states();
         let inbox = self.inbox.clone();
-        let connector = self.core.connector.clone();
-        let host = self.host.clone();
-        let runtime = self.core.runtime.clone();
-        // The client core's SSH login isn't `Send` (its authentication
-        // holds a non-`Sync` closure across awaits), so it can't be a task
-        // of its own: run it on a thread, inside the runtime.
-        let started = std::thread::Builder::new()
-            .name("neno-connect".to_owned())
-            .spawn(move || {
-                let result = runtime.block_on(connector.connect(&host));
-                inbox.post(Message::Connected(result));
-            });
-        if let Err(error) = started {
-            self.inbox.post(Message::Connected(Err(format!(
-                "cannot start a thread: {error}"
-            ))));
-        }
+        self.core.runtime.spawn(async move {
+            loop {
+                let state = states.borrow_and_update().clone();
+                inbox.post(Message::State(state));
+                if states.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     fn detach_later(&self, mut session: Box<neno_client_core::bridge::AttachedSession>) {
@@ -631,7 +661,7 @@ impl Connection {
             .find(|tab| Some(tab.id) == *active)
             .and_then(|tab| {
                 let id = tab.id;
-                tab.attached()
+                tab.shown()
                     .and_then(|session| session.terminal_mut())
                     .map(|terminal| (id, terminal))
             });
@@ -687,8 +717,8 @@ impl Connection {
         for (tab, reason) in lost {
             let what = format!("The connection to {} was lost", self.host.name);
             let detail = format!(
-                "{reason}\n\nThe Session keeps running on {}. Reconnecting comes \
-                 with a later version of neno: close this window and connect again.",
+                "{reason}\n\nThe Session keeps running on {}: open it again from the \
+                 new-tab menu.",
                 self.host.name
             );
             eprintln!("neno: {what}: {detail}");
@@ -727,7 +757,7 @@ impl Connection {
     fn show_notice(&mut self) {
         let text = match self.active_tab() {
             Some(tab) => tab.notice.clone(),
-            None => self.notice.clone(),
+            None => self.link_notice(),
         };
         self.view.set_notice(&text);
     }

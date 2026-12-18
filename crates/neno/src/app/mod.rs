@@ -62,6 +62,7 @@ mod core;
 mod host_picker;
 mod input;
 mod look;
+mod prompts;
 mod notify;
 mod recent;
 mod surface;
