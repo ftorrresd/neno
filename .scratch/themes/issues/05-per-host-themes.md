@@ -8,7 +8,13 @@
 
 **Status:** ready-for-agent
 
-- [ ] A `theme` setting in a Host's entry overrides the default for that Host's window, chrome included.
-- [ ] A Host without its own Theme uses the default Theme.
-- [ ] A Host that is only a `~/.ssh/config` alias can have an entry holding just the alias and its Theme.
-- [ ] The configuration skill covers per-Host Themes, and CI checks the examples.
+- [x] A `theme` setting in a Host's entry overrides the default for that Host's window, chrome included.
+- [x] A Host without its own Theme uses the default Theme.
+- [x] A Host that is only a `~/.ssh/config` alias can have an entry holding just the alias and its Theme.
+- [x] The configuration skill covers per-Host Themes, and CI checks the examples.
+
+## Comments
+
+- `ConfigEdit::set_host` (the Add host form) leaves a Host's `theme` as it is; the picker (ticket 06) writes it with `ConfigEdit::set(&["hosts", name, "theme"], …)`, which creates a minimal entry for an alias-only Host (tested in `config_edit.rs`).
+- Verified at Seam 2 in `crates/neno/tests/windows.rs` (title bar and terminal pixels of two Host windows, and saves that change one Host's Theme or the default); no golden image for a per-Host Theme (the Theme goldens already cover the drawing).
+- A Host's `theme` is checked against the bundled Themes only, like the top-level one; themes 04 extends both through the same `config/theme.rs` check.

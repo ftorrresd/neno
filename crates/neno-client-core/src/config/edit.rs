@@ -120,7 +120,8 @@ impl ConfigEdit {
     /// Writes `host` as `[hosts.<name>]`: adds the entry, or changes the
     /// existing one. Settings the Host leaves unset are removed (and
     /// `clipboard-write` when it is on, the default); other keys in the
-    /// entry stay.
+    /// entry stay, `theme` among them: the Host's Theme is set on its own,
+    /// with [`ConfigEdit::set`] (`["hosts", name, "theme"]`).
     pub fn set_host(&mut self, host: &Host) {
         let path = ["hosts", host.name.as_str()];
         self.table(&path);
