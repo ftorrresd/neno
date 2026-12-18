@@ -17,6 +17,7 @@ use neno_client_core::ssh::SshConfig;
 use neno_platform::{App, Event, Platform, WindowId, WindowOptions};
 use neno_render::Fonts;
 
+use super::approvals::RecipeApprovals;
 use super::commands::Commands;
 use super::config::AppConfig;
 use super::connection::{Closing, Connection, Next, RecipeAnswer, WindowRequest};
@@ -24,7 +25,6 @@ use super::core::{Connector, Core, Wake};
 use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
 use super::notify::{DesktopNotifications, Notifier};
-use super::approvals::RecipeApprovals;
 use super::recent::RecentList;
 use super::surface::Surface;
 use crate::instance::{Listener, Opening};
@@ -382,6 +382,14 @@ impl Client {
     /// A Host window's Connection.
     pub fn connection(&self, window: WindowId) -> Option<&Connection> {
         match self.windows.get(&window) {
+            Some(AppWindow::Host(connection)) => Some(connection),
+            _ => None,
+        }
+    }
+
+    /// A Host window's Connection, to drive it (tests).
+    pub fn connection_mut(&mut self, window: WindowId) -> Option<&mut Connection> {
+        match self.windows.get_mut(&window) {
             Some(AppWindow::Host(connection)) => Some(connection),
             _ => None,
         }

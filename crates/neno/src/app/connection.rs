@@ -45,13 +45,13 @@ use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_vt::DefaultColors;
 
+use super::approvals::RecipeApprovals;
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
 use super::input::{Input, Sent};
 use super::look::Look;
 use super::prompts::WindowPrompter;
-use super::approvals::RecipeApprovals;
 use super::recent::RecentList;
 use super::surface::Surface;
 use super::tab::Tab;
@@ -93,10 +93,7 @@ pub enum WindowRequest {
     /// The user answered the approval of the Recipe opened `opening`th
     /// ([`Client`](super::Client) numbers them): the other windows' parts
     /// of it go on by the same answer ([`Connection::recipe_answered`]).
-    RecipeAnswered {
-        opening: u64,
-        answer: RecipeAnswer,
-    },
+    RecipeAnswered { opening: u64, answer: RecipeAnswer },
 }
 
 /// How far the window got in reaching its Host: `Connected` from the

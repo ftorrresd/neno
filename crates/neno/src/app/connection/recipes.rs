@@ -39,13 +39,14 @@ use std::sync::Arc;
 
 use neno_client_core::bridge::{NewSession, RecipeLink, SessionSummary};
 use neno_client_core::config::{Config, Recipe, RecipeTab};
+use neno_client_core::connection::ConnectionState;
 use neno_client_core::recipes::{HostTabs, approval_hash, recipe_session, runs_commands};
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 use tokio::task::AbortHandle;
 
 use super::super::approvals::RecipeApprovals;
 
-use super::super::core::Message;
+use super::super::core::{HostLink, Message};
 use super::super::surface::Surface;
 use super::tabs::Start;
 use super::value_step::StepItem;
@@ -127,6 +128,41 @@ pub(super) fn recipe_items(config: &Config) -> Vec<StepItem> {
             item
         })
         .collect()
+}
+
+/// How often a Tab is tried again after the link dropped midway.
+const ATTEMPTS: u32 = 5;
+
+/// Finds or creates a Tab's Session. When the link drops midway, it
+/// waits until the Host's Connection is back and tries again (opening is
+/// idempotent); `Err` once it gives up or the Connection is disconnected.
+async fn open_session(link: &HostLink, new: &NewSession) -> Result<SessionSummary, String> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let error = match link.open_recipe_session(new).await {
+            Ok(found) => return Ok(found.session),
+            Err(error) => error,
+        };
+        let connection = link.connection();
+        if attempt >= ATTEMPTS || connection.state() == ConnectionState::Connected {
+            return Err(error);
+        }
+        let mut states = connection.states();
+        let state = states
+            .wait_for(|state| {
+                matches!(
+                    state,
+                    ConnectionState::Connected | ConnectionState::Disconnected
+                )
+            })
+            .await
+            .map(|state| state.clone())
+            .unwrap_or(ConnectionState::Disconnected);
+        if state != ConnectionState::Connected {
+            return Err(error);
+        }
+    }
 }
 
 impl Connection {
@@ -225,9 +261,9 @@ impl Connection {
             let link = link.clone();
             let task = self.core.runtime.spawn(async move {
                 let result = link.list_sessions().await.map(|sessions| {
-                    let created = tabs.iter().filter(|tab| {
-                        recipe_session(&sessions, &recipe, &tab.name).is_none()
-                    });
+                    let created = tabs
+                        .iter()
+                        .filter(|tab| recipe_session(&sessions, &recipe, &tab.name).is_none());
                     runs_commands(created)
                 });
                 inbox.post(Message::RecipeChecked {
@@ -242,12 +278,7 @@ impl Connection {
 
     /// A part found out whether opening it would run commands: it opens,
     /// or asks first.
-    pub(super) fn recipe_checked(
-        &mut self,
-        number: u64,
-        runs: bool,
-        surface: &mut dyn Surface,
-    ) {
+    pub(super) fn recipe_checked(&mut self, number: u64, runs: bool, surface: &mut dyn Surface) {
         let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
             return;
         };
@@ -293,14 +324,18 @@ impl Connection {
                     directory: tab.directory.as_ref().map(PathBuf::from),
                     // Typed only in a Session created now, and only if
                     // the user approved them.
-                    commands: if run { tab.commands.clone() } else { Vec::new() },
+                    commands: if run {
+                        tab.commands.clone()
+                    } else {
+                        Vec::new()
+                    },
                     recipe: Some(RecipeLink {
                         recipe: recipe.clone(),
                         tab: tab.name.clone(),
                     }),
                 };
-                match link.open_recipe_session(&new).await {
-                    Ok(found) => sessions.push(found.session),
+                match open_session(&link, &new).await {
+                    Ok(found) => sessions.push(found),
                     Err(message) => {
                         error = Some(format!("the Tab {}: {message}", tab.name));
                         break;
