@@ -372,7 +372,7 @@ impl SessionState {
 
     /// Whether the shell runs nothing in the terminal's foreground: no job
     /// of it, and no subshell, reads the terminal now.
-    fn shell_in_foreground(&self) -> bool {
+    pub(super) fn shell_in_foreground(&self) -> bool {
         let shell = self.record.shell.pid;
         tcgetpgrp(&self.pty_master).is_ok_and(|group| {
             let group = group.as_raw_nonzero().get() as u32;

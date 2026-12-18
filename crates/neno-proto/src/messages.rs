@@ -100,7 +100,10 @@
 //!   bytes cwd = 4; uint32 attachers = 5; PromptState prompt = 40;
 //!   repeated Alert alerts = 140;
 //! }
-//! message PromptState { string shell = 1; uint64 prompts = 2; int32 exit_status = 3; }
+//! message PromptState {
+//!   string shell = 1; uint64 prompts = 2; int32 exit_status = 3;
+//!   bool at_prompt = 150;
+//! }
 //! message RenameSession { string name = 1; string session_id = 60; }
 //! message SessionChanged { string name = 1; }
 //! message Terminate { string session_id = 60; }
@@ -141,6 +144,7 @@
 //!   Interruption interruption = 130; optional uint64 stopped_at = 131;
 //!   RecipeLink recipe = 140; repeated Alert alerts = 141;
 //!   optional uint64 attached_at = 142;
+//!   bool at_prompt = 150;
 //! }
 //! enum SessionState { SESSION_STATE_UNSPECIFIED = 0; RUNNING = 1; INTERRUPTED = 2; }
 //! enum Interruption {
@@ -1038,6 +1042,12 @@ pub struct PromptState {
     /// The exit status of the last command, as the prompt saw it (`$?`).
     #[prost(int32, tag = "3")]
     pub exit_status: i32,
+    /// Whether the shell waits at its prompt now: it reported one and no
+    /// program it started reads the terminal (none is in the terminal's
+    /// foreground). `false` while a command runs, and from Releases that
+    /// don't say.
+    #[prost(bool, tag = "150")]
+    pub at_prompt: bool,
 }
 
 /// Gives the Session a name, or removes it when `name` is empty. The worker
@@ -1165,6 +1175,12 @@ pub struct SessionSummary {
     /// epoch; absent if nothing ever did.
     #[prost(uint64, optional, tag = "142")]
     pub attached_at: Option<u64>,
+    /// Whether its shell waits at its prompt now, as its shell integration
+    /// and the terminal's foreground say ([`PromptState::at_prompt`]).
+    /// `false` while a program runs, for a shell without an integration,
+    /// an Interrupted Session, and from Releases that don't say.
+    #[prost(bool, tag = "150")]
+    pub at_prompt: bool,
 }
 
 /// What Interrupted a Session: how its worker stopped.

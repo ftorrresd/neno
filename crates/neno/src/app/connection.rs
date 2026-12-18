@@ -13,13 +13,17 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
+//! - `terminate.rs`: terminating a Tab's Session, and showing where the
+//!   config file is.
 
 mod palette;
 mod tabs;
+mod terminate;
 mod title_bar;
 
 mod clipboard;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -45,6 +49,7 @@ use super::view::{Source, View};
 use clipboard::ClipboardState;
 use palette::Palette;
 use tabs::NewTabMenu;
+use terminate::WindowDialog;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -102,6 +107,11 @@ pub struct Connection {
     config_problem: Option<String>,
     /// The Tab whose Session the open rename dialog renames.
     renaming: Option<u64>,
+    /// The open dialog that isn't the rename dialog: Terminate's
+    /// confirmation, or the config file's location.
+    dialog: Option<WindowDialog>,
+    /// The config file, once the window is configured.
+    config_path: Option<PathBuf>,
     /// The open new-tab menu.
     menu: Option<NewTabMenu>,
     /// How many new-tab menus were opened (to drop a late Session list).
@@ -161,6 +171,8 @@ impl Connection {
             router: KeyRouter::default(),
             config_problem: None,
             renaming: None,
+            dialog: None,
+            config_path: None,
             menu: None,
             menus: 0,
             palette: None,
@@ -193,6 +205,7 @@ impl Connection {
     /// in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
+        self.config_path = Some(config.live().path().to_owned());
         self.set_look(&Look::from_config(config.config()), surface);
         let problem = config.problem();
         if problem != self.config_problem {
@@ -398,6 +411,12 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::TerminateChecked {
+                    tab,
+                    session_id,
+                    result,
+                } => self.terminate_checked(tab, session_id, result, surface),
+                Message::Terminated { tab, result } => self.terminated(tab, result, surface),
             }
         }
         let next = self.read_sessions(surface);
@@ -493,6 +512,12 @@ impl Connection {
                     self.start_rename(active, surface);
                 }
             }
+            ids::SESSION_TERMINATE => {
+                if let Some(active) = self.active {
+                    self.terminate(active);
+                }
+            }
+            ids::CONFIG_SHOW_PATH => self.show_config_path(surface),
             _ => {}
         }
         Next::Open

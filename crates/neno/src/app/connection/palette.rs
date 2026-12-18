@@ -45,6 +45,7 @@ impl Connection {
         }
         // It replaces any other dialog or menu.
         self.renaming = None;
+        self.dialog = None;
         self.menu = None;
         let (items, rows) = self.palette_results("");
         let mut picker = ListPicker::with_search(PLACEHOLDER);

@@ -796,7 +796,10 @@ impl SessionState {
                 .map(|cwd| cwd.as_os_str().as_bytes().to_vec())
                 .unwrap_or_default(),
             attachers: self.clients.attached(),
-            prompt: self.prompt.clone(),
+            prompt: self.prompt.clone().map(|prompt| PromptState {
+                at_prompt: self.shell_in_foreground(),
+                ..prompt
+            }),
             alerts: self.alerts.clone(),
         }
     }

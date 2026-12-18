@@ -77,6 +77,18 @@ impl HostLink {
         }
     }
 
+    /// Terminates a Session (through its own Release): its programs and
+    /// shell end, and so does the Session.
+    pub async fn terminate_session(&self, session_id: &str) -> Result<(), String> {
+        match self {
+            HostLink::Releases(sessions) => sessions
+                .terminate_session(session_id)
+                .await
+                .map_err(message),
+            HostLink::Bridge(bridge) => bridge.terminate_session(session_id).await.map_err(message),
+        }
+    }
+
     /// Closes the control channels; attached Sessions keep theirs.
     pub async fn close(self) {
         match self {
@@ -218,6 +230,18 @@ pub(crate) enum Message {
     Sessions {
         menu: u64,
         result: Result<Vec<SessionSummary>, String>,
+    },
+    /// Whether Tab `tab`'s Session waits at its shell's prompt, asked
+    /// before terminating it.
+    TerminateChecked {
+        tab: u64,
+        session_id: String,
+        result: Result<bool, String>,
+    },
+    /// Terminating Tab `tab`'s Session finished.
+    Terminated {
+        tab: u64,
+        result: Result<(), String>,
     },
 }
 
