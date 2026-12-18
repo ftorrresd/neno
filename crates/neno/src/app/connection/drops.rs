@@ -530,7 +530,7 @@ async fn settle(transfers: Vec<neno_client_core::transfer::Transfer>) -> Result<
                 failures.push(format!("{}: interrupted ({reason})", status.name))
             }
             TransferState::Cancelled => failures.push(format!("{}: cancelled", status.name)),
-            TransferState::Queued | TransferState::Running => {}
+            TransferState::Queued | TransferState::Running | TransferState::Cancelling => {}
         }
     }
     if !failures.is_empty() {

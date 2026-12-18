@@ -344,6 +344,70 @@ async fn a_cancelled_transfer_leaves_nothing_behind() {
     assert!(partials(local.as_path()).is_empty());
 }
 
+/// Names of the files created in the directory `inotify` watches since
+/// the last call.
+fn created(inotify: &rustix::fd::OwnedFd) -> Vec<String> {
+    use rustix::fs::inotify::{ReadFlags, Reader};
+    let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
+    let mut reader = Reader::new(inotify, &mut buf);
+    let mut names = Vec::new();
+    loop {
+        match reader.next() {
+            Ok(event) if event.events().contains(ReadFlags::CREATE) => names.push(
+                event
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            Ok(_) => {}
+            Err(rustix::io::Errno::WOULDBLOCK) => return names,
+            Err(error) => panic!("reading inotify: {error}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_upload_is_gone_from_the_host_when_it_says_cancelled() {
+    use rustix::fs::inotify;
+    let sandbox = Sandbox::new();
+    let local = local_dir(&sandbox);
+    let source = local.join("big.bin");
+    fs::write(&source, content(16 * 1024 * 1024)).unwrap();
+    let transfers = transfers_with(
+        &sandbox,
+        TransferOptions {
+            window: 256 * 1024,
+            ..TransferOptions::default()
+        },
+    );
+    let up_dir = sandbox.home.join("up");
+    fs::create_dir(&up_dir).unwrap();
+    fs::create_dir(sandbox.home.join("later")).unwrap();
+
+    let mut up = transfers.upload(upload_file(&source, Path::new("up")));
+    wait_for_progress(&mut up, 1024 * 1024).await;
+    // Every file created in the destination folder from now on.
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &up_dir, inotify::WatchFlags::CREATE).unwrap();
+    up.cancel();
+    assert_eq!(settled(&mut up).await.state, TransferState::Cancelled);
+    assert!(partials(&up_dir).is_empty(), "{:?}", partials(&up_dir));
+
+    // The queue runs one Transfer at a time, in order: once a later one
+    // has finished, nothing more of the cancelled one happens.
+    let mut later = transfers.upload(Upload {
+        source: UploadSource::Bytes {
+            name: "later.txt".to_owned(),
+            data: Arc::from(&b"later"[..]),
+        },
+        destination: RemoteDestination::Path("later".into()),
+        if_exists: IfExists::Refuse,
+    });
+    finished_path(&settled(&mut later).await);
+    assert_eq!(created(&watch), Vec::<String>::new());
+    assert!(partials(&up_dir).is_empty(), "{:?}", partials(&up_dir));
+}
+
 #[tokio::test]
 async fn interrupted_transfers_resume_where_they_stopped() {
     let sandbox = Sandbox::new();
@@ -463,14 +527,14 @@ async fn cancelling_an_interrupted_upload_deletes_what_reached_the_host() {
         "the partial file stays for a resume"
     );
 
+    // Cancelled only once the queue has deleted it on the Host.
     up.cancel();
-    assert_eq!(up.status().state, TransferState::Cancelled);
-    let cleaned = tokio::time::timeout(TIMEOUT, async {
-        while !partials(&sandbox.home).is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-    assert!(cleaned.is_ok(), "left: {:?}", partials(&sandbox.home));
+    assert_eq!(up.status().state, TransferState::Cancelling);
+    assert_eq!(settled(&mut up).await.state, TransferState::Cancelled);
+    assert!(
+        partials(&sandbox.home).is_empty(),
+        "{:?}",
+        partials(&sandbox.home)
+    );
     assert!(!sandbox.home.join("big.bin").exists());
 }

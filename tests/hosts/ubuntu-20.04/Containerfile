@@ -2,13 +2,12 @@ FROM docker.io/library/ubuntu:20.04
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server zsh \
  && rm -rf /var/lib/apt/lists/*
-# zsh frameworks for the zsh integration tests, pinned and checked. Keep
-# these lines the same in every Containerfile.
-ADD --checksum=sha256:6a81f128901457a26c0c263e1d913446fe474a8ba63b5d8e3b2c01e1a8df61ff \
-    https://github.com/ohmyzsh/ohmyzsh/archive/00c141115932577ef6b619e18e9238bf3ffdb283.tar.gz \
+# zsh frameworks for the zsh integration tests, pinned, and checked by
+# setup.sh against common/zsh.sha256 (podman 4 has no `ADD --checksum`).
+# Keep these lines the same in every Containerfile.
+ADD https://github.com/ohmyzsh/ohmyzsh/archive/00c141115932577ef6b619e18e9238bf3ffdb283.tar.gz \
     /tmp/neno-host/zsh/ohmyzsh.tar.gz
-ADD --checksum=sha256:c1316f3b812baa45c0f28feef8856f3e68f5f3d174c4d7253094761926208a64 \
-    https://github.com/romkatv/powerlevel10k/archive/35833ea15f14b71dbcebc7e54c104d8d56ca5268.tar.gz \
+ADD https://github.com/romkatv/powerlevel10k/archive/35833ea15f14b71dbcebc7e54c104d8d56ca5268.tar.gz \
     /tmp/neno-host/zsh/powerlevel10k.tar.gz
 COPY common/ /tmp/neno-host/
 RUN sh /tmp/neno-host/setup.sh && rm -rf /tmp/neno-host

@@ -49,7 +49,8 @@ other builds:
 `cargo xtask ci perf` builds the release artifacts, measures their sizes,
 then runs `crates/neno/tests/perf.rs` (`NENO_PERF_TESTS=1`) on release
 builds. It needs podman (a container Host, as the `hosts` job does), `Xvfb`,
-`strip`, `ssh-keygen` and `ssh-keyscan`. `--sizes-only` measures just the
+the X11 libraries neno loads (`neno --doctor` lists them), `strip`,
+`ssh-keygen` and `ssh-keyscan`. `--sizes-only` measures just the
 sizes, with none of those but `strip`.
 
 - **Builds.** The static `neno-server` (`cargo xtask build-server`),

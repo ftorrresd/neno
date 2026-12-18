@@ -28,8 +28,8 @@ xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 rustix = { version = "1", features = ["pty", "termios", "process", "fs", "stdio"] }
 # The X11 input test types and clicks through XTEST (pure Rust, no libX11).
 x11rb = { version = "0.14", features = ["xtest"] }
-# The dependency test reads `cargo metadata`.
-serde_json = "1"
+# The dependency test reads the manifests and `Cargo.lock`.
+toml = "1.2.3"
 
 [lints]
 workspace = true

@@ -25,7 +25,10 @@ builtin unset ZDOTDIR
 # - zsh writes $HISTFILE at each command (share_history,
 #   inc_append_history, inc_append_history_time): the hooks below note
 #   where $HISTFILE was before and after zsh wrote this shell's command,
-#   and the worker copies those bytes to the Session's history.
+#   and the worker copies those bytes to the Session's history. But zsh
+#   puts that write off while another shell holds $HISTFILE.LOCK (it
+#   never waits there); then the commands it didn't write go as below,
+#   and the worker writes them to $HISTFILE.
 # - Otherwise zsh writes $HISTFILE only on exit, or never (no HISTFILE, or
 #   SAVEHIST 0). zsh's own writer appends the new commands to the FIFO
 #   $__neno_entries (`fc -AI` writes what the user's options let through,
@@ -61,29 +64,36 @@ __neno_precmd() {
     fi
 
     builtin local __neno_from= __neno_to= __neno_last= __neno_source= __neno_inode= __neno_userfile=
+    builtin local __neno_handover=
     if [[ -z $__neno_histfile ]] || ((__neno_savehist <= 0)); then
         __neno_writer=none
     fi
-    if [[ $__neno_writer == exit || $__neno_writer == none ]]; then
-        if [[ -p $__neno_entries ]]; then
-            if [[ $__neno_writer == none ]]; then
-                # zsh's writer writes nothing with SAVEHIST 0; the
-                # Session's history still keeps the commands.
-                builtin local SAVEHIST=$((__neno_histsize > 0 ? __neno_histsize : 1))
-            else
-                # Relative to $PWD, as zsh takes it; the worker knows $PWD.
-                __neno_userfile=$__neno_histfile
-            fi
-            builtin fc -AI "$__neno_entries" 2>/dev/null
+    if [[ -p $__neno_entries ]]; then
+        if [[ $__neno_writer == none ]]; then
+            # zsh's writer writes nothing with SAVEHIST 0; the
+            # Session's history still keeps the commands.
+            builtin local SAVEHIST=$((__neno_histsize > 0 ? __neno_histsize : 1))
+        else
+            # Relative to $PWD, as zsh takes it; the worker knows $PWD.
+            __neno_userfile=$__neno_histfile
         fi
-    elif [[ $__neno_writer == command ]]; then
+        # Every command zsh hasn't written to $HISTFILE: all of them while
+        # it writes only on exit. A zsh that writes at each command puts a
+        # write off when another shell holds $HISTFILE.LOCK; it never
+        # waits for it. Then the worker writes those commands instead.
+        # A NUL, which no entry holds, ends this prompt's.
+        builtin fc -AI "$__neno_entries" 2>/dev/null
+        builtin printf '\0' 2>/dev/null >>"$__neno_entries"
+        __neno_handover=1
+    fi
+    if [[ $__neno_writer == command ]]; then
         # zsh wrote the command between the zshaddhistory hook and preexec.
         if ((${#__neno_hist_added} && ${#__neno_hist_run})) &&
             [[ $__neno_hist_added[1] == ($__neno_hist_run[1]|none) ]]; then
             __neno_source=$__neno_hist_added[3] __neno_inode=$__neno_hist_run[1]
             __neno_from=$__neno_hist_added[2] __neno_to=$__neno_hist_run[2]
         fi
-    else
+    elif [[ $__neno_writer == finished ]]; then
         # zsh wrote it after the command finished, just before this hook:
         # the last entry since preexec is this shell's.
         __neno_histat "$__neno_histfile"
@@ -96,9 +106,9 @@ __neno_precmd() {
     __neno_hist_added=() __neno_hist_run=()
 
     if [[ -p $__neno_reports ]]; then
-        builtin printf 'shell=zsh\0pid=%s\0status=%s\0cwd=%s\0histfile=%s\0histsource=%s\0histinode=%s\0histfrom=%s\0histto=%s\0histlast=%s\0\0' \
+        builtin printf 'shell=zsh\0pid=%s\0status=%s\0cwd=%s\0histfile=%s\0histsource=%s\0histinode=%s\0histfrom=%s\0histto=%s\0histlast=%s\0handover=%s\0\0' \
             "$$" "$__neno_status" "$PWD" "$__neno_userfile" "$__neno_source" "$__neno_inode" \
-            "$__neno_from" "$__neno_to" "$__neno_last" 2>/dev/null >>"$__neno_reports"
+            "$__neno_from" "$__neno_to" "$__neno_last" "$__neno_handover" 2>/dev/null >>"$__neno_reports"
     fi
 }
 

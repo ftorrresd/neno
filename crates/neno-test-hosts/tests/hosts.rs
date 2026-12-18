@@ -85,6 +85,10 @@ fn ssh_login_runs_id(host: &Host, distro: Distro) -> Output {
             "BatchMode=yes",
             "-o",
             "IdentitiesOnly=yes",
+            "-o",
+            "ConnectTimeout=10",
+            // Shown only when the login fails: how far it got.
+            "-v",
         ])
         .args([
             "-o",

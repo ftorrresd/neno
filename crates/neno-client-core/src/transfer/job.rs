@@ -116,10 +116,14 @@ pub(super) async fn run_queue(shared: Arc<Shared>) {
     // Whatever didn't finish is Interrupted, keeping what it copied.
     let queue = shared.lock();
     for job in &queue.jobs {
-        if !job.status.borrow().state.is_settled() {
+        let state = job.status.borrow().state.clone();
+        if !state.is_settled() {
             job.status.send_modify(|status| {
-                status.state = TransferState::Interrupted {
-                    reason: "the Transfer queue was closed".to_owned(),
+                status.state = match state {
+                    TransferState::Cancelling => TransferState::Cancelled,
+                    _ => TransferState::Interrupted {
+                        reason: "the Transfer queue was closed".to_owned(),
+                    },
                 };
             });
         }
@@ -139,10 +143,15 @@ fn take_next(
         queue.relaunch = false;
         *channel = None;
     }
-    let job = queue
-        .jobs
-        .iter_mut()
-        .find(|job| job.discard || matches!(job.status.borrow().state, TransferState::Queued))?;
+    // Cancelled uploads' partial files go first: their Transfers wait.
+    let next = match queue.jobs.iter().position(|job| job.discard) {
+        Some(index) => index,
+        None => queue
+            .jobs
+            .iter()
+            .position(|job| matches!(job.status.borrow().state, TransferState::Queued))?,
+    };
+    let job = &mut queue.jobs[next];
     let discard = job.discard;
     if !discard {
         job.status
@@ -174,7 +183,16 @@ fn settle(shared: &Shared, run: Run, outcome: Outcome) {
         return;
     };
     if run.discard {
-        job.memo.remote_partial = false;
+        // Deleted, or the Host is out of reach: it deletes partial files
+        // untouched for seven days itself.
+        if matches!(outcome, Outcome::Cancelled) {
+            job.memo.remote_partial = false;
+        }
+        job.status
+            .send_modify(|status| status.state = TransferState::Cancelled);
+        drop(queue);
+        shared.wake.notify_one();
+        shared.activity();
         return;
     }
     job.memo = run.memo;
@@ -189,9 +207,12 @@ fn settle(shared: &Shared, run: Run, outcome: Outcome) {
         Outcome::Cancelled => TransferState::Cancelled,
         Outcome::Interrupted(reason) => TransferState::Interrupted { reason },
     };
-    if matches!(state, TransferState::Cancelled) && job.memo.remote_partial {
+    let state = if matches!(state, TransferState::Cancelled) && job.memo.remote_partial {
         job.discard = true;
-    }
+        TransferState::Cancelling
+    } else {
+        state
+    };
     job.status.send_modify(|status| status.state = state);
     drop(queue);
     shared.wake.notify_one();
@@ -217,10 +238,19 @@ enum Event {
 
 impl Channel {
     async fn open(launcher: &Launcher, options: &TransferOptions) -> Result<Channel, Outcome> {
-        let link = launcher
-            .launch_program(Program::Transfer, options.storage_quota, None)
-            .await
-            .map_err(|error| Outcome::Interrupted(error.to_string()))?;
+        // A stuck SSH connection may never answer a channel request.
+        let launched = tokio::time::timeout(
+            options.request_timeout,
+            launcher.launch_program(Program::Transfer, options.storage_quota, None),
+        )
+        .await
+        .map_err(|_| {
+            Outcome::Interrupted(format!(
+                "the Host didn't open a transfer channel in {} s",
+                options.request_timeout.as_secs()
+            ))
+        })?;
+        let link = launched.map_err(|error| Outcome::Interrupted(error.to_string()))?;
         let mut channel = Channel {
             link,
             next_request: 1,
@@ -517,7 +547,16 @@ async fn upload_attempt(
         let event = match channel.try_reply(request_id) {
             Some(event) => Some(event),
             None if *cancel.borrow() => {
-                return Done(cancel_transfer(channel, request_id).await);
+                return Done(match cancel_on_host(channel, request_id).await {
+                    // The Host deletes the partial file before it answers,
+                    // and a finished upload has none.
+                    Ok(Body::TransferCancelled(_) | Body::PutDone(_)) => {
+                        run.memo.remote_partial = false;
+                        Outcome::Cancelled
+                    }
+                    Ok(_) => Outcome::Cancelled,
+                    Err(reason) => Outcome::Interrupted(reason),
+                });
             }
             None if sent < size && sent - acked < window => {
                 let len = (MAX_FILE_DATA as u64)
@@ -586,17 +625,29 @@ async fn upload_attempt(
 /// Cancels the Transfer on the Host (deleting an upload's partial file)
 /// and waits until nothing more of it comes.
 async fn cancel_transfer(channel: &mut Channel, request_id: u64) -> Outcome {
-    let cancel = Body::CancelTransfer(CancelTransfer {});
-    if let Err(reason) = channel.send(request_id, cancel).await {
-        return Outcome::Interrupted(reason);
+    match cancel_on_host(channel, request_id).await {
+        Ok(_) => Outcome::Cancelled,
+        Err(reason) => Outcome::Interrupted(reason),
     }
+}
+
+/// Cancels the Transfer on the Host and waits until nothing more of it
+/// comes. Returns the message that ended it: `TransferCancelled` once the
+/// Host has deleted an upload's partial file, or the end or error that
+/// crossed the cancel.
+async fn cancel_on_host(channel: &mut Channel, request_id: u64) -> Result<Body, String> {
+    let cancel = Body::CancelTransfer(CancelTransfer {});
+    channel.send(request_id, cancel).await?;
     loop {
         match channel.reply(request_id).await {
             Event::Message(
-                Body::TransferCancelled(_) | Body::PutDone(_) | Body::GetEnd(_) | Body::Error(_),
-            ) => return Outcome::Cancelled,
+                end @ (Body::TransferCancelled(_)
+                | Body::PutDone(_)
+                | Body::GetEnd(_)
+                | Body::Error(_)),
+            ) => return Ok(end),
             Event::Message(_) => {}
-            Event::Lost(reason) => return Outcome::Interrupted(reason),
+            Event::Lost(reason) => return Err(reason),
         }
     }
 }

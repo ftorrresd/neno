@@ -18,11 +18,22 @@ fi
 # systemd leaves these behind in some images; they block non-root logins.
 rm -f /run/nologin /var/run/nologin
 
+# RHEL-family images keep /etc/shadow at mode 0000, which root reads only
+# through CAP_DAC_OVERRIDE. On Ubuntu 24.04 machines (GitHub's runners) the
+# AppArmor profile `unix-chkpwd` attaches by path inside containers too and
+# grants no such capability, so PAM's helper can't read the account and
+# every login is refused. With its owner's read bit, root reads it without
+# the capability, as on Debian and Ubuntu.
+chmod u+r /etc/shadow
+
 install -m 0755 /tmp/neno-host/start /usr/local/sbin/neno-host-start
 
 # The zsh frameworks the Containerfile fetched: /opt/neno-zsh/<name>, for
 # every account to read and none to write (oh-my-zsh refuses group-writable
-# directories).
+# directories). They must match their pinned hashes first.
+if [ -d /tmp/neno-host/zsh ]; then
+    (cd /tmp/neno-host/zsh && sha256sum -c /tmp/neno-host/zsh.sha256)
+fi
 for archive in /tmp/neno-host/zsh/*.tar.gz; do
     [ -e "$archive" ] || continue
     name=$(basename "$archive" .tar.gz)

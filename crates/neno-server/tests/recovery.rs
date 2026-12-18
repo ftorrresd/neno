@@ -768,11 +768,13 @@ async fn the_journal_is_replayed_without_side_effects() {
     let mut session = bridge.attach(&id, sized(80, 24)).await.unwrap();
     // DA1, a cursor position report, a status report, XTVERSION, an
     // OSC 52 clipboard write, a bell and an OSC 9 notification; then the
-    // live worker's replies are read away.
+    // live worker's replies are read away. Echo is off before the queries
+    // go out: a reply that arrived before `read -s` turned it off would be
+    // echoed onto the screen the Recovery restores.
     run(
         &mut session,
-        "printf '\\033[c\\033[6n\\033[5n\\033[>q\\033]52;c;bmVubw==\\a\\a\\033]9;replayed\\a'; \
-         read -rs -t 1 -d '' junk; echo emitted-$((1+1))",
+        "stty -echo; printf '\\033[c\\033[6n\\033[5n\\033[>q\\033]52;c;bmVubw==\\a\\a\\033]9;replayed\\a'; \
+         read -rs -t 1 -d '' junk; stty echo; echo emitted-$((1+1))",
         "emitted-2",
     )
     .await;
@@ -843,7 +845,11 @@ async fn the_journal_is_replayed_without_side_effects() {
     // now runs as typed.
     let shell: u32 = ask(&mut recovered, "shell", "$$").await.parse().unwrap();
     assert!(shell > 0);
-    assert!(!screen(&recovered).contains("62;"), "no reply was echoed");
+    let text = screen(&recovered);
+    assert!(
+        !text.contains("62;"),
+        "no reply was echoed; the screen:\n{text}"
+    );
 }
 
 #[tokio::test]

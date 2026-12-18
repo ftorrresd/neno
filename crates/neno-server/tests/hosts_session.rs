@@ -5,7 +5,9 @@
 //! a program started in a detached Session gets answers to its terminal
 //! queries. And Control moves between two logins attached at once. And the
 //! Host's own bash, with neno's shell integration, starts up and draws its
-//! prompts as a plain login bash does, and reports them. And a Session's
+//! prompts as a plain login bash does, and reports them; with a profile
+//! that shares history (`history -a; history -n`) it leaves the history
+//! file as plain bash does. And a Session's
 //! saved screen can be exported once its worker was killed. And after a
 //! simulated reboot, attaching Recovers a Session with its screen, working
 //! directory and history.
@@ -591,6 +593,111 @@ fn integrates_bash_on_debian_11() {
 #[test]
 fn integrates_bash_on_centos_7() {
     check_bash_integration_over_ssh(Distro::CentOS7);
+}
+
+/// The Host's bash with a `.bashrc` that shares history between terminals
+/// the common way (`history -a; history -n` at each prompt, timestamps,
+/// histappend off, its own history file): neno's Session leaves in that
+/// file what the same bash started plainly does. From bash 5.0 on that is
+/// each command once with its timestamp; bash 4.4 by itself writes each
+/// twice, and bash 4.2 the last one only at a later prompt.
+fn check_history_shared_by_the_profile(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let ssh = Ssh::connect(distro);
+    // One history file per shell: `-bash` and `-bash-plain`.
+    ssh.run(
+        "printf '%s\\n' 'shopt -u histappend' \"PROMPT_COMMAND='history -a; history -n'\" \
+         \"HISTTIMEFORMAT='%F %T '\" 'HISTFILE=~/.history$0' >>~/.bashrc; \
+         mkdir ~/plain; ln -s /bin/bash ~/plain/bash-plain",
+    );
+    let neno = ssh
+        .run(&format!("{SERVER} session create"))
+        .trim()
+        .to_owned();
+    let plain = ssh
+        .run(&format!(
+            "SHELL=$HOME/plain/bash-plain {SERVER} session create"
+        ))
+        .trim()
+        .to_owned();
+    let commands = ["echo one-$((1))", "echo two-$((2))", "echo three-$((3))"];
+    let mut histories = Vec::new();
+    for (session, file) in [
+        (&neno, "~/.history-bash"),
+        (&plain, "~/.history-bash-plain"),
+    ] {
+        let mut attach = ssh.attach(session);
+        for (command, output) in commands.iter().zip(["one-1", "two-2", "three-3"]) {
+            attach.type_bytes(format!("{command}\r").as_bytes());
+            attach.wait_for_line("the command's output", |line| line == output);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let history = loop {
+            let history = ssh.run(&format!("cat {file} 2>/dev/null; true"));
+            if history.lines().any(|line| line == commands[2]) || Instant::now() > deadline {
+                break history;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        attach.detach();
+        let entries: Vec<String> = history
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect();
+        let stamps = history
+            .lines()
+            .filter(|line| line.len() > 1 && line[1..].bytes().all(|b| b.is_ascii_digit()))
+            .count();
+        histories.push((entries, stamps, history));
+    }
+    let (neno, plain) = (&histories[0], &histories[1]);
+    assert_eq!(
+        (&neno.0, neno.1),
+        (&plain.0, plain.1),
+        "neno's bash wrote\n{}\nwhere plain bash wrote\n{}",
+        neno.2,
+        plain.2
+    );
+    // bash 4.2 writes the last command only at a later prompt.
+    if !matches!(distro, Distro::CentOS7) {
+        for command in commands {
+            assert!(neno.0.iter().any(|entry| entry == command), "{}", neno.2);
+        }
+    }
+}
+
+#[test]
+fn keeps_history_a_profile_shares_on_almalinux_8() {
+    check_history_shared_by_the_profile(Distro::AlmaLinux8);
+}
+
+#[test]
+fn keeps_history_a_profile_shares_on_almalinux_9() {
+    check_history_shared_by_the_profile(Distro::AlmaLinux9);
+}
+
+#[test]
+fn keeps_history_a_profile_shares_on_ubuntu_20_04() {
+    check_history_shared_by_the_profile(Distro::Ubuntu2004);
+}
+
+#[test]
+fn keeps_history_a_profile_shares_on_ubuntu_24_04() {
+    check_history_shared_by_the_profile(Distro::Ubuntu2404);
+}
+
+#[test]
+fn keeps_history_a_profile_shares_on_debian_11() {
+    check_history_shared_by_the_profile(Distro::Debian11);
+}
+
+#[test]
+fn keeps_history_a_profile_shares_on_centos_7() {
+    check_history_shared_by_the_profile(Distro::CentOS7);
 }
 
 /// Ctrl+]: takes Control back in a read-only debug attach.
