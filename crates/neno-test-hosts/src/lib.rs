@@ -371,6 +371,28 @@ ls -ln /etc/shadow /etc/passwd /usr/sbin/unix_chkpwd /etc/nologin /run/nologin /
 echo "selinux: $(ls -d /sys/fs/selinux 2>&1) $(grep -c selinux /proc/filesystems) in /proc/filesystems"
 grep -E '^(passwd|shadow)' /etc/nsswitch.conf 2>&1
 echo "account stack:"; grep -h '^account' /etc/pam.d/sshd /etc/pam.d/password-auth /etc/pam.d/common-account 2>/dev/null
+echo "kernel: $(uname -r)"
+echo "LSM label: pid 1 $(tr -d '\0' </proc/1/attr/current 2>&1), this shell $(tr -d '\0' </proc/self/attr/current 2>&1)"
+echo "PAM account as root outside sshd: $(su -s /bin/sh -c 'echo ok' neno-test 2>&1)"
+# sshd's processes while a connection waits after the banner exchange: the
+# per-connection one (sshd-session on OpenSSH 9.8 and later) runs PAM.
+if command -v bash >/dev/null; then
+    bash -c '
+exec 3<>/dev/tcp/127.0.0.1/22 || exit
+printf "SSH-2.0-neno-diagnosis\r\n" >&3
+sleep 2
+for dir in /proc/[0-9]*; do
+    case "$(cat "$dir/comm" 2>/dev/null)" in
+    sshd*)
+        echo "${dir#/proc/} $(tr "\0" " " <"$dir/cmdline") [$(tr -d "\0" <"$dir/attr/current" 2>&1)]"
+        grep -E "^(Uid|Gid|CapEff|CapBnd|NoNewPrivs|Seccomp)" "$dir/status" | tr "\n\t" "  "
+        echo
+        ;;
+    esac
+done
+exec 3>&-
+' 2>&1
+fi
 "#;
         let output = podman(&["exec", "--user", "root", &self.id, "sh", "-c", SCRIPT])?;
         Ok(format!(
