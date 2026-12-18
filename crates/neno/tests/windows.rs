@@ -404,6 +404,7 @@ fn opening_a_host_again_focuses_its_one_window_without_a_second_login() {
         &mut app.desktop,
         Opening {
             host: Some("lab".to_owned()),
+            recipe: None,
             activation_token: Some("token".to_owned()),
         },
     );
@@ -450,6 +451,7 @@ fn each_host_gets_a_window_of_its_own_in_the_one_process() {
             &mut app.desktop,
             Opening {
                 host: Some("db".to_owned()),
+                recipe: None,
                 activation_token: Some("token".to_owned()),
             },
         )
@@ -479,6 +481,7 @@ fn the_host_picker_is_one_window_that_comes_forward_again() {
         &mut app.desktop,
         Opening {
             host: None,
+            recipe: None,
             activation_token: None,
         },
     );
