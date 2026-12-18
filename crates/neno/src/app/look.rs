@@ -34,9 +34,19 @@ impl Look {
     /// The Look the config file asks for: its `theme`, `bold-is-bright`
     /// and `[font]`, defaults for what it leaves out.
     pub fn from_config(config: &Config) -> Look {
-        // The file was checked: its Theme exists.
-        let theme = neno_theme::bundled_theme(config.theme_name())
-            .unwrap_or_else(|| neno_theme::default_theme());
+        Look::with_theme(config, config.theme_name())
+    }
+
+    /// The Look of `host`'s window: [`Look::from_config`] with the Host's
+    /// own Theme, if its entry names one.
+    pub fn for_host(config: &Config, host: &str) -> Look {
+        Look::with_theme(config, config.theme_name_for(host))
+    }
+
+    fn with_theme(config: &Config, theme: &str) -> Look {
+        // The file was checked: its Themes exist.
+        let theme =
+            neno_theme::bundled_theme(theme).unwrap_or_else(|| neno_theme::default_theme());
         Look {
             theme: theme.clone(),
             font: font_settings(&config.font),

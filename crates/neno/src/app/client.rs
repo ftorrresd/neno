@@ -139,7 +139,9 @@ impl Client {
     }
 
     /// Draws windows with this Look (the config file's,
-    /// [`Look::from_config`]) instead of the default one.
+    /// [`Look::from_config`]) instead of the default one. With a config
+    /// file ([`Client::with_config`]), a Host's window takes the file's
+    /// Look for that Host ([`Look::for_host`]).
     pub fn with_look(mut self, look: Look) -> Client {
         self.look = look;
         self
@@ -384,7 +386,12 @@ impl Client {
             return;
         };
         let name = host.name.clone();
-        let mut connection = Connection::open(core, host, (self.fonts)(), &self.look, window);
+        // Drawn in the Host's own Theme from its first frame.
+        let look = match &self.config {
+            Some(config) => Look::for_host(config.config(), &name),
+            None => self.look.clone(),
+        };
+        let mut connection = Connection::open(core, host, (self.fonts)(), &look, window);
         if let Some(config) = &self.config {
             connection.configure(config, window);
         }
