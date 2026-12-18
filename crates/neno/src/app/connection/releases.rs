@@ -115,7 +115,7 @@ impl Connection {
 
     /// The "Update neno-server" command: Updates the Host whether or not
     /// it was asked about.
-    pub(super) fn update_server(&mut self, surface: &mut dyn Surface) {
+    pub(super) fn update_release(&mut self, surface: &mut dyn Surface) {
         let Some(link) = self.link() else {
             return;
         };
@@ -381,7 +381,7 @@ impl Connection {
         surface: &mut dyn Surface,
     ) {
         match (asking, button) {
-            (Asking::Update { .. }, UPDATE) => self.update_server(surface),
+            (Asking::Update { .. }, UPDATE) => self.update_release(surface),
             (Asking::Update { required: false }, NEVER) => self.decline_update(true, surface),
             (Asking::Update { required: false }, _) => self.decline_update(false, surface),
             (Asking::Update { required: true }, _) => {}

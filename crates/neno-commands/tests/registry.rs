@@ -46,7 +46,7 @@ fn every_action_of_the_specs_is_a_command_with_a_stable_id_and_title() {
         ("session.terminate", "Terminate session"),
         ("session.take_control", "Take back Control"),
         ("session.move", "Move to {release}"),
-        ("server.update", "Update neno-server"),
+        ("release.update", "Update neno-server"),
         ("transfer.upload", "Upload…"),
         ("transfer.download", "Download…"),
         ("theme.choose", "Theme…"),
@@ -82,7 +82,7 @@ fn the_ids_module_names_the_builtin_commands() {
         ids::SESSION_TERMINATE,
         ids::SESSION_TAKE_CONTROL,
         ids::SESSION_MOVE,
-        ids::SERVER_UPDATE,
+        ids::RELEASE_UPDATE,
         ids::TRANSFER_UPLOAD,
         ids::TRANSFER_DOWNLOAD,
         ids::THEME_CHOOSE,
@@ -263,7 +263,7 @@ fn while_the_host_is_not_connected_its_commands_are_disabled_and_local_ones_work
         "tab.new",
         "session.rename",
         "session.terminate",
-        "server.update",
+        "release.update",
         "transfer.upload",
     ] {
         let command = registry.get(needs_host).unwrap();

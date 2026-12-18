@@ -30,3 +30,4 @@
 - Resolved: merged into integration/all-specs in 2f56ede (branch ticket/P01); acceptance criteria traced in .scratch/validation/trace-themes-palette-recipes.md.
 - Validation (564e0fc, fddeaa5): `config_cli::config_check_suggests_the_new_id_for_an_old_one` goes through `neno config check`; vacuous until a built-in command has an alias.
 - Validation fixes (50728dc, 12f219c): a `[keys]` ID with more dots than a split mask has bits crashed debug builds (fuzz `config`); paths split only at the first 8 dots, with `fuzz/regressions/config/keys-id-with-more-dots-than-a-mask-has-bits`.
+- After validation, at the user's request: the Update command's ID is `release.update`, not `server.update` (the glossary avoids "Server" for anything but the `neno-server` program). Renamed before the first release, so no alias is kept.

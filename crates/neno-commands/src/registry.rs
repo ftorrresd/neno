@@ -24,7 +24,7 @@ pub mod ids {
     pub const SESSION_TERMINATE: &str = "session.terminate";
     pub const SESSION_TAKE_CONTROL: &str = "session.take_control";
     pub const SESSION_MOVE: &str = "session.move";
-    pub const SERVER_UPDATE: &str = "server.update";
+    pub const RELEASE_UPDATE: &str = "release.update";
     pub const TRANSFER_UPLOAD: &str = "transfer.upload";
     pub const TRANSFER_DOWNLOAD: &str = "transfer.download";
     pub const THEME_CHOOSE: &str = "theme.choose";
@@ -513,7 +513,7 @@ fn builtin_commands() -> Vec<Command> {
         Command::new(id(ids::SESSION_MOVE), "Move to {release}")
             .when(OlderRelease)
             .needing_host(),
-        Command::new(id(ids::SERVER_UPDATE), "Update neno-server").needing_host(),
+        Command::new(id(ids::RELEASE_UPDATE), "Update neno-server").needing_host(),
         Command::new(id(ids::TRANSFER_UPLOAD), "Upload…")
             .needing_host()
             .with_value_step(text("Remote path", Prefill::Empty)),

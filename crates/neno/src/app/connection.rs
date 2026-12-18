@@ -795,7 +795,7 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
-            ids::SERVER_UPDATE => self.update_server(surface),
+            ids::RELEASE_UPDATE => self.update_release(surface),
             ids::SESSION_MOVE => self.start_move_of_active_tab(surface),
             ids::SESSION_TERMINATE => {
                 if let Some(active) = self.active {
