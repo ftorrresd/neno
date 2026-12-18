@@ -7,12 +7,20 @@
 //! so a second window never logs in to the same Host again. The host
 //! picker is a window of its own ([`PickerWindow`]), at most one; a Host
 //! chosen there takes over its window.
+//!
+//! The Workspace (the Host windows and the Sessions their Tabs show) is
+//! saved in its state file whenever it changes, and restored when the
+//! Client starts. Closing a window takes it out of the Workspace, except
+//! the last one: closing that quits neno, and it comes back next time
+//! (unless its last Tab was closed).
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use neno_client_core::config::{Host, Reload};
 use neno_client_core::ssh::SshConfig;
+use neno_client_core::workspace::{SavedConnection, Workspace, WorkspaceError};
 use neno_platform::{App, Event, Platform, WindowId, WindowOptions};
 use neno_render::Fonts;
 
@@ -92,12 +100,22 @@ pub struct Client {
     instance: Option<Listener>,
     /// What other `neno` processes asked for.
     requests: Arc<Mutex<Vec<Opening>>>,
+    /// The Workspace state file; `None`: the Workspace isn't kept.
+    workspace: Option<PathBuf>,
+    /// The Host windows, in the order they opened.
+    opened: Vec<WindowId>,
+    /// The last Host window closed while no other was open: it stays in
+    /// the Workspace until another Host window opens.
+    kept: Option<SavedConnection>,
+    /// The Workspace's Connections as last saved.
+    saved: Vec<SavedConnection>,
 }
 
 impl Client {
-    /// A Client that reaches Hosts with `connector` and opens a window on
-    /// each of `hosts` when it starts; with none, it shows the host picker
-    /// (there is nothing to restore).
+    /// A Client that reaches Hosts with `connector` and, when it starts,
+    /// restores the Workspace ([`Client::with_workspace`]) and opens (or
+    /// brings forward) a window on each of `hosts`; with no window open
+    /// then, it shows the host picker.
     pub fn new(connector: Connector, hosts: Vec<Host>) -> Client {
         Client {
             connector: Some(connector),
@@ -114,7 +132,21 @@ impl Client {
             closing: Vec::new(),
             instance: None,
             requests: Arc::new(Mutex::new(Vec::new())),
+            workspace: None,
+            opened: Vec::new(),
+            kept: None,
+            saved: Vec::new(),
         }
+    }
+
+    /// Keeps the Workspace in the state file at `path`
+    /// ([`Workspace::default_path`] in the app): restores it when the
+    /// Client starts, and saves it whenever it changes. The palette's
+    /// recent items are kept there too, unless
+    /// [`Client::with_recent_list`] says otherwise.
+    pub fn with_workspace(mut self, path: PathBuf) -> Client {
+        self.workspace = Some(path);
+        self
     }
 
     /// Uses the config file's configuration, reloading it whenever it is
@@ -194,14 +226,97 @@ impl Client {
                 eprintln!("neno: other neno commands can't reach this one: {error}");
             }
         }
+        if self.recent.is_none()
+            && let Some(path) = &self.workspace
+        {
+            self.recent = Some(RecentList::load(path.clone()));
+        }
+        self.restore_workspace(desktop);
         let hosts = std::mem::take(&mut self.at_start);
-        if hosts.is_empty() {
+        if hosts.is_empty() && self.opened.is_empty() {
             self.choose_host(desktop, None);
         }
         for host in hosts {
             self.open_host(desktop, host, None);
         }
+        self.save_workspace();
         self.exit_when_done(desktop);
+    }
+
+    /// Opens the Host windows of the saved Workspace, each with its Tabs.
+    fn restore_workspace(&mut self, desktop: &mut dyn Desktop) {
+        let Some(path) = &self.workspace else {
+            return;
+        };
+        let workspace = match Workspace::load(path) {
+            Ok(workspace) => workspace,
+            Err(error @ (WorkspaceError::Newer { .. } | WorkspaceError::Read { .. })) => {
+                // Left as it is, for the neno that can read it.
+                eprintln!("neno: the Workspace isn't restored or kept: {error}");
+                self.workspace = None;
+                return;
+            }
+            Err(error) => {
+                eprintln!("neno: the Workspace isn't restored: {error}");
+                return;
+            }
+        };
+        self.saved = workspace.connections.clone();
+        for saved in &workspace.connections {
+            if saved.host.is_empty() || self.hosts.contains_key(&saved.host) {
+                continue;
+            }
+            let host = self.host_named(&saved.host);
+            self.open_window(desktop, host, Some(saved), None);
+        }
+    }
+
+    /// What the Workspace is now: every Host window, in the order they
+    /// opened, else the last one closed.
+    fn workspace_now(&self) -> Vec<SavedConnection> {
+        let open: Vec<SavedConnection> = self
+            .opened
+            .iter()
+            .filter_map(|id| match self.windows.get(id) {
+                Some(AppWindow::Host(connection)) => Some(connection.saved()),
+                _ => None,
+            })
+            .collect();
+        if open.is_empty() {
+            self.kept.iter().cloned().collect()
+        } else {
+            open
+        }
+    }
+
+    /// Saves the Workspace if it changed, keeping what else the state
+    /// file holds (the palette's recent items).
+    fn save_workspace(&mut self) {
+        let Some(path) = &self.workspace else {
+            return;
+        };
+        let now = self.workspace_now();
+        if now == self.saved {
+            return;
+        }
+        let saved = match Workspace::load(path) {
+            Ok(mut workspace) => {
+                workspace.connections = now.clone();
+                workspace.save(path)
+            }
+            // A damaged file is replaced.
+            Err(WorkspaceError::Invalid { .. }) => Workspace {
+                connections: now.clone(),
+                ..Workspace::default()
+            }
+            .save(path),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = saved {
+            eprintln!("neno: the Workspace isn't kept: {error}");
+        }
+        // Tried once per change.
+        self.saved = now;
     }
 
     /// Opens or focuses what another `neno` process (or the command line)
@@ -231,6 +346,17 @@ impl Client {
             }
             return Some(id);
         }
+        self.open_window(desktop, host, None, activation_token)
+    }
+
+    /// Opens a new window on `host`, restoring `saved`'s Tabs if given.
+    fn open_window(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        host: Host,
+        saved: Option<&SavedConnection>,
+        activation_token: Option<String>,
+    ) -> Option<WindowId> {
         let options = WindowOptions {
             title: format!("{} — neno", host.name),
             // neno draws its own title bar, with the Tabs in it.
@@ -245,7 +371,7 @@ impl Client {
                 return None;
             }
         };
-        self.show_host(desktop, id, host);
+        self.show_host(desktop, id, host, saved);
         self.picker_choices_changed(desktop);
         Some(id)
     }
@@ -341,6 +467,7 @@ impl Client {
             }
             None => {}
         }
+        self.save_workspace();
         self.exit_when_done(desktop);
     }
 
@@ -372,19 +499,31 @@ impl Client {
             }
             self.window_requests(desktop, requests);
         }
+        self.save_workspace();
         self.exit_when_done(desktop);
     }
 
     /// Puts `host`'s Connection in window `id` (a new one, or the host
     /// picker's).
-    fn show_host(&mut self, desktop: &mut dyn Desktop, id: WindowId, host: Host) {
+    fn show_host(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        id: WindowId,
+        host: Host,
+        saved: Option<&SavedConnection>,
+    ) {
         // The core exists once the Client has started.
         let core = self.core.as_ref().expect("the Client has started");
         let Some(window) = desktop.window(id) else {
             return;
         };
         let name = host.name.clone();
-        let mut connection = Connection::open(core, host, (self.fonts)(), &self.look, window);
+        let mut connection = match saved {
+            Some(saved) => {
+                Connection::restore(core, host, saved, (self.fonts)(), &self.look, window)
+            }
+            None => Connection::open(core, host, (self.fonts)(), &self.look, window),
+        };
         if let Some(config) = &self.config {
             connection.configure(config, window);
         }
@@ -396,6 +535,8 @@ impl Client {
         self.windows
             .insert(id, AppWindow::Host(Box::new(connection)));
         self.hosts.insert(name, id);
+        self.opened.push(id);
+        self.kept = None;
     }
 
     fn picker_next(&mut self, desktop: &mut dyn Desktop, id: WindowId, next: PickerNext) {
@@ -415,7 +556,7 @@ impl Client {
                         // The form may have just added it: read it now.
                         config.mark_changed();
                     }
-                    self.show_host(desktop, id, host);
+                    self.show_host(desktop, id, host, None);
                     if let Some(window) = desktop.window(id) {
                         window.request_redraw();
                     }
@@ -499,6 +640,13 @@ impl Client {
         match window {
             AppWindow::Host(connection) => {
                 self.hosts.retain(|_, window| *window != id);
+                self.opened.retain(|window| *window != id);
+                if self.opened.is_empty() {
+                    // Closing the last window quits neno: it comes back
+                    // next time, unless its last Tab was closed.
+                    let saved = connection.saved();
+                    self.kept = (!saved.tabs.is_empty()).then_some(saved);
+                }
                 self.closing.push(connection.close());
                 self.picker_choices_changed(desktop);
             }

@@ -13,8 +13,11 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
+//! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
+//!   coming back when neno starts.
 
 mod palette;
+mod restore;
 mod tabs;
 mod title_bar;
 
@@ -26,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::AttachedSession;
 use neno_client_core::config::Host;
+use neno_client_core::workspace::SavedConnection;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
@@ -44,6 +48,7 @@ use super::tab::Tab;
 use super::view::{Source, View};
 use clipboard::ClipboardState;
 use palette::Palette;
+use restore::Restore;
 use tabs::NewTabMenu;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
@@ -132,6 +137,8 @@ pub struct Connection {
     clipboard: ClipboardState,
     /// What the window asks of the app, until it takes it.
     requests: Vec<WindowRequest>,
+    /// The Tabs the Workspace restores, until the Host is reached.
+    restore: Option<Restore>,
 }
 
 impl Connection {
@@ -182,6 +189,7 @@ impl Connection {
             field_paste: None,
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
+            restore: None,
             host,
         };
         connection.view.fit_notice(grid);
@@ -190,6 +198,23 @@ impl Connection {
         surface.enable_ime(connection.view.first_cell());
         surface.request_redraw();
         connection.connect();
+        connection
+    }
+
+    /// Opens `host`'s window as the Workspace saved it (`saved`): once
+    /// the Host is reached, its Tabs attach their Sessions again (an
+    /// Interrupted one Recovers), and the Tab that was shown is shown.
+    /// Without Tabs to restore, it opens as [`Connection::open`] does.
+    pub fn restore(
+        core: &Core,
+        host: Host,
+        saved: &SavedConnection,
+        fonts: Fonts,
+        look: &Look,
+        surface: &mut dyn Surface,
+    ) -> Connection {
+        let mut connection = Connection::open(core, host, fonts, look, surface);
+        connection.restore = Restore::of(saved);
         connection
     }
 
@@ -400,7 +425,7 @@ impl Connection {
                         eprintln!("neno: {}: {warning}", self.host.name);
                     }
                     self.link = Link::Connected(Arc::new(reached.link));
-                    self.open_new_tab(surface);
+                    self.reached(surface);
                 }
                 Message::Connected(Err(error)) => {
                     self.link = Link::Failed;
@@ -416,6 +441,7 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::Restorable(result) => self.restore_tabs(result, surface),
             }
         }
         let next = self.read_sessions(surface);

@@ -214,6 +214,8 @@ pub(crate) enum Message {
         tab: u64,
         result: Result<Box<AttachedSession>, String>,
     },
+    /// The Host's Sessions, for the Tabs the Workspace restores.
+    Restorable(Result<Vec<SessionSummary>, String>),
     /// The Host's Sessions, for the new-tab menu opened `menu`th.
     Sessions {
         menu: u64,
