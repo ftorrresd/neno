@@ -59,6 +59,7 @@ fn adding_a_host_keeps_everything_else_as_it_was() {
         port: Some(2222),
         identity_file: Some("~/.ssh/db_ed25519".into()),
         clipboard_write: true,
+        theme: None,
     });
     edit.save().unwrap();
 
@@ -87,6 +88,7 @@ fn changing_a_host_keeps_its_comments_and_other_keys() {
         port: Some(22),
         identity_file: None,
         clipboard_write: true,
+        theme: None,
     });
     edit.save().unwrap();
 
@@ -140,6 +142,43 @@ fn setting_a_value_adds_an_entry_for_a_host_that_is_only_an_alias() {
         format!(
             "{HAND_WRITTEN}\n[hosts.staging]\nport = 2200\n\n[hosts.\"my.box\"]\nuser = \"root\"\naddress = \"box.example.com\"\n"
         )
+    );
+}
+
+#[test]
+fn an_alias_only_host_gets_an_entry_holding_just_its_theme() {
+    let dir = Dir::new();
+    dir.write(HAND_WRITTEN);
+
+    let mut edit = ConfigEdit::open(dir.path()).unwrap();
+    edit.set(&["hosts", "prod", "theme"], "Dracula");
+    edit.save().unwrap();
+
+    assert_eq!(
+        dir.read(),
+        format!("{HAND_WRITTEN}\n[hosts.prod]\ntheme = \"Dracula\"\n")
+    );
+    let config = config::load(&dir.path(), &CheckContext::default())
+        .unwrap()
+        .config;
+    assert_eq!(config.theme_name_for("prod"), "Dracula");
+}
+
+#[test]
+fn writing_a_host_from_the_form_keeps_its_theme() {
+    let dir = Dir::new();
+    dir.write("[hosts.prod]\ntheme = \"Dracula\" # red for production\n");
+
+    let mut edit = ConfigEdit::open(dir.path()).unwrap();
+    edit.set_host(&Host {
+        port: Some(2222),
+        ..Host::alias("prod")
+    });
+    edit.save().unwrap();
+
+    assert_eq!(
+        dir.read(),
+        "[hosts.prod]\ntheme = \"Dracula\" # red for production\nport = 2222\n"
     );
 }
 

@@ -38,6 +38,7 @@ identity-file = "~/.ssh/web_ed25519"
                 port: Some(2222),
                 identity_file: Some(PathBuf::from("~/.ssh/web_ed25519")),
                 clipboard_write: true,
+                theme: None,
             },
             Host::alias("dev"),
         ]

@@ -51,6 +51,7 @@ fn the_schema_is_draft_2020_12_and_describes_hosts() {
             "clipboard-write",
             "identity-file",
             "port",
+            "theme",
             "user"
         ]
     );
@@ -233,6 +234,13 @@ fn the_schema_describes_the_theme_settings() {
     assert_eq!(bold["default"], false);
     let description = bold["description"].as_str().unwrap();
     assert!(description.contains("8–15"), "{description}");
+
+    let host_theme = &schema["$defs"]["Host"]["properties"]["theme"];
+    assert_eq!(host_theme["type"], "string");
+    assert_eq!(host_theme["examples"], theme["examples"]);
+    let description = host_theme["description"].as_str().unwrap();
+    assert!(description.contains("production"), "{description}");
+    assert!(description.contains("~/.ssh/config"), "{description}");
 }
 
 #[test]
@@ -270,6 +278,11 @@ fn the_schema_and_the_parser_agree() {
         "[hosts.web]\nclipboard-write = false\n",
         "[hosts.web]\nclipboard-write = true\n",
         "[hosts.web]\nclipboard-write = \"no\"\n",
+        // A Host's own Theme.
+        "[hosts.prod]\ntheme = \"Dracula\"\n",
+        "[hosts.prod]\naddress = \"10.0.0.9\"\ntheme = \"catppuccin latte\"\n",
+        "[hosts.prod]\ntheme = \"\"\n",
+        "[hosts.prod]\ntheme = 7\n",
         // Recipes, on a Host the file defines (the schema can't know which
         // Hosts exist, so unknown Hosts are left to the parser's tests).
         "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\ndirectory = \"~/api\"\ncommands = [\"make run\"]\nfocus = true\n",

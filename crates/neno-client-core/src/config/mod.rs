@@ -156,6 +156,15 @@ impl Config {
         self.theme.as_deref().unwrap_or(neno_theme::DEFAULT_THEME)
     }
 
+    /// The name of the Theme of `host`'s window: the Host's own `theme`,
+    /// else the default ([`Config::theme_name`]). A Host without an entry
+    /// (an ssh_config alias) has the default.
+    pub fn theme_name_for(&self, host: &str) -> &str {
+        self.host(host)
+            .and_then(|host| host.theme.as_deref())
+            .unwrap_or_else(|| self.theme_name())
+    }
+
     /// The Host with an entry named `name`.
     pub fn host(&self, name: &str) -> Option<&Host> {
         self.hosts.iter().find(|host| host.name == name)
