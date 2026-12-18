@@ -145,17 +145,31 @@ async fn digest_agrees(session: &mut AttachedSession) -> Option<bool> {
 
 /// The shell's PID, from `echo $$` with a fresh marker.
 async fn shell_pid(session: &mut AttachedSession, marker: &str) -> u32 {
-    run(session, &format!("echo {marker}=$$"), &format!("{marker}=")).await;
-    // Let the rest of the line arrive.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    while session.try_next_event().is_some() {}
-    let text = screen(session);
-    let line = text
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix(&format!("{marker}=")))
-        .unwrap();
-    line.trim().parse().unwrap()
+    session
+        .input(format!("echo {marker}=$$\n").into_bytes())
+        .expect("type");
+    // The output line is whole once a line (the next prompt) follows it.
+    let prefix = format!("{marker}=");
+    let pid = |text: &str| -> Option<u32> {
+        let lines: Vec<&str> = text.lines().collect();
+        lines.iter().enumerate().rev().find_map(|(i, line)| {
+            let pid = line.strip_prefix(&prefix)?.trim().parse().ok()?;
+            (i + 1 < lines.len()).then_some(pid)
+        })
+    };
+    let found = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let Some(pid) = pid(&screen(session)) {
+                return Some(pid);
+            }
+            session.next_event().await?;
+        }
+    })
+    .await;
+    match found {
+        Ok(Some(pid)) => pid,
+        _ => panic!("no {prefix} line; the screen:\n{}", screen(session)),
+    }
 }
 
 #[tokio::test]
@@ -570,16 +584,14 @@ async fn login_scripts_that_print_are_explained() {
     let sandbox = Sandbox::new();
     // A "login shell" that greets before neno-server starts.
     let script = sandbox.root.join("noisy-server");
-    std::fs::write(
+    common::write_executable(
         &script,
         format!(
             "#!/bin/sh\necho 'Welcome to the build farm!'\nexec '{}' \"$@\"\n",
             common::server_bin()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        )
+        .as_bytes(),
+    );
     let launcher = Launcher::Local {
         program: script,
         env: sandbox

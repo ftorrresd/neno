@@ -11,7 +11,6 @@ mod common;
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -138,7 +137,7 @@ fn install_own(sandbox: &Sandbox) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     let installed = dir.join("neno-server");
     if fs::hard_link(server_bin(), &installed).is_err() {
-        fs::copy(server_bin(), &installed).unwrap();
+        common::copy_executable(Path::new(&server_bin()), &installed);
     }
     installed
 }
@@ -148,8 +147,7 @@ fn add_release(sandbox: &Sandbox, id: &str) {
     let dir = releases_dir(sandbox).join(id);
     fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("neno-server");
-    fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    common::write_executable(&binary, b"#!/bin/sh\nexit 0\n");
 }
 
 /// The installed Releases, sorted by name.
@@ -210,7 +208,7 @@ fn removes_older_releases_that_nothing_uses() {
     add_session_record(&machines.join("other-machine"), "0000000000000003", "0.0.3");
     // A program runs from 0.0.4's binary (a bridge of it, say).
     let busy = releases_dir(&sandbox).join("0.0.4/neno-server");
-    fs::copy("/bin/sleep", &busy).unwrap();
+    common::copy_executable(Path::new("/bin/sleep"), &busy);
     let mut program = Command::new(&busy).arg("60").spawn().unwrap();
 
     let removed = bridge.remove_unused();
@@ -257,7 +255,7 @@ fn an_ending_worker_does_not_keep_its_release() {
     let worker = |release: &str, session: &str| {
         add_release(&sandbox, release);
         let binary = releases_dir(&sandbox).join(release).join("neno-server");
-        fs::copy("/bin/sh", &binary).unwrap();
+        common::copy_executable(Path::new("/bin/sh"), &binary);
         Command::new(&binary)
             .args(["worker", "--session", session])
             .current_dir(&sandbox.root)

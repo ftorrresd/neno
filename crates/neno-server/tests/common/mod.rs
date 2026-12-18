@@ -593,3 +593,31 @@ pub fn is_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
 }
+
+/// Writes an executable file through a child process, so that no file
+/// descriptor open for writing it is ever in this process: another test
+/// thread forking meanwhile would carry one into its child, and running
+/// the file would then fail with "Text file busy" (ETXTBSY).
+#[allow(dead_code)]
+pub fn write_executable(path: &Path, contents: &[u8]) {
+    use std::io::Write as _;
+    let mut child = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("run sh");
+    child.stdin.take().unwrap().write_all(contents).unwrap();
+    assert!(child.wait().unwrap().success(), "writing {path:?} failed");
+}
+
+/// Copies an executable file the same way as [`write_executable`].
+#[allow(dead_code)]
+pub fn copy_executable(from: &Path, to: &Path) {
+    let status = Command::new("cp")
+        .arg(from)
+        .arg(to)
+        .status()
+        .expect("run cp");
+    assert!(status.success(), "copying {from:?} to {to:?} failed");
+}
