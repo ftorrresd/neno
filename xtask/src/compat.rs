@@ -24,8 +24,8 @@ use std::process::{Command, Stdio};
 use neno_proto::release::compare;
 
 use super::{
-    OLDER_RELEASE_ID, OLDER_SNAPSHOT_FORMAT, build_server, build_server_claiming, option_value,
-    run, run_container_tests, target_dir, workspace_root,
+    OLDER_RELEASE_ID, OLDER_SNAPSHOT_FORMAT, build_server, build_server_claiming, executable,
+    option_value, run, run_container_tests, target_dir, workspace_root,
 };
 
 /// The container test targets the matrix runs: (package, test).
@@ -244,24 +244,6 @@ fn release_id_of_binary(bin: &Path) -> Result<String, String> {
         .find_map(|line| line.strip_prefix("release-id: "))
         .map(str::to_owned)
         .ok_or_else(|| format!("{} version printed no release-id", bin.display()))
-}
-
-/// `path`, absolute and executable (a downloaded CI artifact loses its
-/// mode).
-fn executable(path: &Path) -> Result<PathBuf, String> {
-    use std::os::unix::fs::PermissionsExt;
-    let path = path
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let mode = fs::metadata(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .permissions()
-        .mode();
-    if mode & 0o111 != 0o111 {
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o755))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(path)
 }
 
 /// Builds `neno-server` from `revision` of the repository `repo` as

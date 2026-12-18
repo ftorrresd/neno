@@ -405,11 +405,28 @@ fn ci_hosts(args: &[&str]) -> Result<(), String> {
         Some(path) => PathBuf::from(path),
         None => build_server(None)?,
     };
-    let server = server
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", server.display()))?;
+    // A server downloaded from another CI job has lost its mode.
+    let server = executable(&server)?;
     let distros = option_value(args, "--distro");
     run_container_tests(CONTAINER_TESTS, &server, None, &distros)
+}
+
+/// `path`, absolute and executable (a downloaded CI artifact loses its
+/// mode).
+pub(crate) fn executable(path: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mode = std::fs::metadata(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .permissions()
+        .mode();
+    if mode & 0o111 != 0o111 {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode | 0o755))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(path)
 }
 
 /// Runs container test targets against `server` (and `older`, the older
