@@ -321,7 +321,11 @@ fn without_control_the_path_is_shown_and_not_typed() {
             .any(|(_, text)| text.contains(&remote.display().to_string()))
     });
     assert!(remote.exists());
-    let (kind, text) = banners(&window).remove(0);
+    // The Control bar (ticket 29) shows above it.
+    let (kind, text) = banners(&window)
+        .into_iter()
+        .find(|(_, text)| text.contains(&remote.display().to_string()))
+        .unwrap();
     assert_eq!(kind, BannerKind::Info);
     assert!(text.contains("Control"), "{text}");
     window.pump_for(Duration::from_millis(300));
@@ -333,9 +337,16 @@ fn without_control_the_path_is_shown_and_not_typed() {
     assert_eq!(window.shown(), before);
 
     // Its button copies the path.
-    let banner = window.connection().ui().banners()[0].id;
+    let index = window
+        .connection()
+        .ui()
+        .banners()
+        .iter()
+        .position(|banner| banner.text.contains(&remote.display().to_string()))
+        .unwrap();
+    let banner = window.connection().ui().banners()[index].id;
     let layout = window.connection_mut().layout();
-    let notice = &layout.banners[0];
+    let notice = &layout.banners[index];
     let rect = notice.rect();
     let (x, y) = (rect.x..rect.x + rect.width)
         .map(|x| (f64::from(x), f64::from(rect.y + rect.height / 2)))
