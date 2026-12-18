@@ -1,0 +1,881 @@
+//! One window per Host, and the host picker, on a desktop
+//! without a display (Seam 2: what the app's windows show and do, from
+//! their keys), against a Host on this computer: `neno-server bridge`
+//! started directly, without SSH.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use common::keys::{ctrl_shift, press, typing};
+use common::local::{LocalHost, server_bin};
+use neno::app::{AppConfig, Client, Connector, Desktop, RecentList, Surface};
+use neno::instance::Opening;
+use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
+use neno_client_core::config::{CheckContext, Config, Host, LiveConfig};
+use neno_client_core::ssh::{LocalAccount, SshConfig};
+use neno_platform::{Event, WindowId, WindowOptions};
+use neno_render::{Damage, Fonts, Frame};
+use neno_vt::Key;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A window without a display.
+struct Headless {
+    size: (u32, u32),
+    title: String,
+    redraw: bool,
+    frames: u32,
+    /// What is on screen.
+    screen: Vec<u32>,
+    /// How often the app brought it forward.
+    focused: u32,
+}
+
+impl Surface for Headless {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn scale_factor(&self) -> f64 {
+        1.0
+    }
+
+    fn request_redraw(&mut self) {
+        self.redraw = true;
+    }
+
+    fn present(&mut self, frame: &Frame, damage: &Damage) -> Result<(), String> {
+        assert_eq!((frame.width(), frame.height()), self.size);
+        // The picker's window draws whole frames.
+        if !damage.is_empty() {
+            self.frames += 1;
+            self.screen = frame.pixels().to_vec();
+        }
+        Ok(())
+    }
+
+    fn set_title(&mut self, title: &str) {
+        self.title = title.to_owned();
+    }
+
+    fn focus(&mut self) {
+        self.focused += 1;
+    }
+}
+
+/// A desktop without a display: its windows, and whether the app ended.
+#[derive(Default)]
+struct Headlesses {
+    windows: BTreeMap<u64, Headless>,
+    opened: Vec<WindowOptions>,
+    next: u64,
+    exited: bool,
+}
+
+impl Desktop for Headlesses {
+    fn open_window(&mut self, options: &WindowOptions) -> Result<WindowId, String> {
+        self.next += 1;
+        self.opened.push(options.clone());
+        self.windows.insert(
+            self.next,
+            Headless {
+                size: (900, 560),
+                title: options.title.clone(),
+                redraw: true,
+                frames: 0,
+                screen: Vec::new(),
+                focused: 0,
+            },
+        );
+        Ok(WindowId::from_raw(self.next))
+    }
+
+    fn window(&mut self, id: WindowId) -> Option<&mut dyn Surface> {
+        self.windows
+            .get_mut(&id.into_raw())
+            .map(|window| window as &mut dyn Surface)
+    }
+
+    fn close_window(&mut self, id: WindowId) {
+        self.windows.remove(&id.into_raw());
+    }
+
+    fn exit(&mut self) {
+        self.exited = true;
+    }
+}
+
+/// A file in the test's private home.
+struct Home {
+    dir: tempfile::TempDir,
+}
+
+impl Home {
+    fn new(config: &str, ssh_config: &str) -> Home {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home { dir };
+        home.write(".config/neno/config.toml", config);
+        home.write(".ssh/config", ssh_config);
+        home
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.dir.path().join(file)
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.path(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn config_text(&self) -> String {
+        std::fs::read_to_string(self.path(".config/neno/config.toml")).unwrap()
+    }
+
+    fn ssh_config(&self) -> SshConfig {
+        SshConfig {
+            path: self.path(".ssh/config"),
+            local: LocalAccount {
+                user: "me".to_owned(),
+                home: self.dir.path().to_owned(),
+                uid: 1000,
+                host_name: "desk".to_owned(),
+            },
+            neno_known_hosts: self.path(".config/neno/known_hosts"),
+        }
+    }
+}
+
+/// The app on a desktop without a display, its Hosts on this computer.
+struct App {
+    client: Client,
+    desktop: Headlesses,
+    wakes: Receiver<()>,
+    host: LocalHost,
+    /// Each bridge process the app started (a line each): one control
+    /// channel per login, and one per attached Session.
+    bridges: PathBuf,
+    home: Home,
+}
+
+impl App {
+    /// Starts the app with windows on `hosts` (none: nothing to restore).
+    fn start(hosts: &[&str], config: &str, ssh_config: &str) -> App {
+        let home = Home::new(config, ssh_config);
+        let host = LocalHost::new();
+        let bridges = home.path("bridges.log");
+        let script = home.path("bridge.sh");
+        home.write(
+            "bridge.sh",
+            &format!(
+                "#!/bin/sh\necho started >> '{}'\nexec '{}' \"$@\"\n",
+                bridges.display(),
+                server_bin().display()
+            ),
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let Launcher::Local { env, .. } = host.launcher() else {
+            unreachable!("a local Host");
+        };
+        let connector = Connector::Local {
+            launcher: Launcher::Local {
+                program: script,
+                env,
+            },
+            options: BridgeOptions {
+                client: ClientIdentity::new("desk"),
+                request_timeout: TIMEOUT,
+                ..BridgeOptions::default()
+            },
+        };
+        let live = LiveConfig::load_with_ssh_config(
+            home.path(".config/neno/config.toml"),
+            Some(home.ssh_config()),
+        );
+        let hosts: Vec<Host> = hosts
+            .iter()
+            .map(|name| {
+                live.config()
+                    .host(name)
+                    .cloned()
+                    .unwrap_or_else(|| Host::alias(*name))
+            })
+            .collect();
+        let mut client = Client::new(connector, hosts)
+            .with_fonts(Fonts::embedded)
+            .with_config(AppConfig::new(live))
+            .with_ssh_config(home.ssh_config())
+            .with_recent_list(RecentList::in_memory());
+        let (tx, wakes) = channel();
+        let mut desktop = Headlesses::default();
+        client.start(
+            &mut desktop,
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+        );
+        let mut app = App {
+            client,
+            desktop,
+            wakes,
+            host,
+            bridges,
+            home,
+        };
+        app.draw();
+        app
+    }
+
+    /// Hands `event` to window `id`, then draws, as the event loop would.
+    fn event(&mut self, id: WindowId, event: Event) {
+        self.client.window_event(&mut self.desktop, id, event);
+        self.draw();
+    }
+
+    fn type_text(&mut self, id: WindowId, text: &str) {
+        for key in typing(text) {
+            self.event(id, Event::Key(key));
+        }
+    }
+
+    fn key(&mut self, id: WindowId, key: Key) {
+        self.event(id, Event::Key(press(key, "", None)));
+    }
+
+    fn draw(&mut self) {
+        let ids: Vec<u64> = self.desktop.windows.keys().copied().collect();
+        for id in ids {
+            let redraw = self
+                .desktop
+                .windows
+                .get_mut(&id)
+                .is_some_and(|w| std::mem::take(&mut w.redraw));
+            if redraw {
+                self.client
+                    .window_event(&mut self.desktop, WindowId::from_raw(id), Event::Redraw);
+            }
+        }
+    }
+
+    /// Waits up to `wait` for a wake, then lets the app handle it.
+    fn pump(&mut self, wait: Duration) {
+        if self.wakes.recv_timeout(wait).is_ok() {
+            while self.wakes.try_recv().is_ok() {}
+            self.client.wake_up(&mut self.desktop);
+            self.draw();
+        }
+    }
+
+    fn pump_for(&mut self, time: Duration) {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            self.pump(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_until(&mut self, what: &str, check: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !check(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.pump(Duration::from_millis(50));
+        }
+    }
+
+    /// What Host `id`'s window shows.
+    fn shown(&self, id: WindowId) -> String {
+        self.client
+            .connection(id)
+            .map(|c| c.shown_text())
+            .unwrap_or_default()
+    }
+
+    fn wait_for_prompt(&mut self, id: WindowId) {
+        self.wait_until("the prompt", |app| {
+            app.shown(id).lines().rev().find(|line| !line.is_empty()) == Some("$")
+        });
+    }
+
+    fn picker(&self) -> WindowId {
+        self.client.picker_window().expect("the host picker").0
+    }
+
+    fn items(&self) -> Vec<String> {
+        self.client
+            .picker_window()
+            .map(|(_, picker)| picker.items())
+            .unwrap_or_default()
+    }
+
+    fn bridges_started(&self) -> usize {
+        std::fs::read_to_string(&self.bridges)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    fn surface(&self, id: WindowId) -> &Headless {
+        &self.desktop.windows[&id.into_raw()]
+    }
+}
+
+const CONFIG: &str = "\
+# My Hosts.
+[hosts.web]
+address = \"web.example\" # the front end
+port = 2222
+
+[hosts.lab]
+";
+
+const SSH_CONFIG: &str = "\
+Host db web
+    User admin
+Host *.corp
+    User corp
+";
+
+#[test]
+fn with_nothing_to_restore_the_host_picker_lists_the_configured_hosts_then_ssh_aliases() {
+    let app = App::start(&[], CONFIG, SSH_CONFIG);
+
+    assert_eq!(app.client.window_count(), 1);
+    let id = app.picker();
+    assert_eq!(app.surface(id).title, "Open a host — neno");
+    assert!(app.surface(id).frames > 0, "the picker was drawn");
+    // `web` is in the config file, so its alias isn't listed twice;
+    // patterns aren't Hosts.
+    assert_eq!(app.items(), ["web", "lab", "db", "Add host…"]);
+    let (_, picker) = app.client.picker_window().unwrap();
+    let picker = picker.ui().picker().unwrap();
+    assert_eq!(
+        picker.items()[0].detail.as_deref(),
+        Some("web.example:2222")
+    );
+    assert_eq!(picker.items()[0].group.as_deref(), Some("Hosts"));
+    assert_eq!(picker.items()[2].group.as_deref(), Some("~/.ssh/config"));
+}
+
+#[test]
+fn typing_filters_the_hosts_and_offers_to_connect_to_what_was_typed() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+
+    app.type_text(id, "b");
+    assert_eq!(
+        app.items(),
+        ["web", "lab", "db", "Connect to b", "Add host…"]
+    );
+    app.type_text(id, "x");
+    assert_eq!(app.items(), ["Connect to bx", "Add host…"]);
+}
+
+#[test]
+fn a_host_chosen_in_the_picker_gets_the_pickers_window() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+
+    app.type_text(id, "lab\r");
+
+    assert!(app.client.picker_window().is_none());
+    assert_eq!(app.client.host_window("lab"), Some(id));
+    assert_eq!(app.client.connection(id).unwrap().host().name, "lab");
+    assert_eq!(app.surface(id).title, "lab — neno");
+    app.wait_for_prompt(id);
+    assert_eq!(app.client.window_count(), 1);
+}
+
+#[test]
+fn opening_a_host_again_focuses_its_one_window_without_a_second_login() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").expect("lab's window");
+    app.wait_for_prompt(lab);
+    let bridges = app.bridges_started();
+    assert_eq!(bridges, 2, "a login and the first Tab's Session");
+
+    // `neno --connect lab` from another process.
+    let again = app.client.request(
+        &mut app.desktop,
+        Opening {
+            host: Some("lab".to_owned()),
+            recipe: None,
+            activation_token: Some("token".to_owned()),
+        },
+    );
+    assert_eq!(again, Some(lab));
+    assert_eq!(app.surface(lab).focused, 1);
+
+    // The host picker, and lab chosen in it.
+    app.event(lab, Event::Key(ctrl_shift('n')));
+    assert_eq!(app.client.window_count(), 2);
+    let picker = app.picker();
+    assert_eq!(app.items()[1], "lab");
+    assert_eq!(
+        app.client
+            .picker_window()
+            .unwrap()
+            .1
+            .ui()
+            .picker()
+            .unwrap()
+            .items()[1]
+            .detail
+            .as_deref(),
+        Some("open")
+    );
+    app.type_text(picker, "lab\r");
+    assert!(app.client.picker_window().is_none(), "the picker closed");
+    assert_eq!(app.client.window_count(), 1);
+    assert_eq!(app.surface(lab).focused, 2);
+
+    app.pump_for(Duration::from_millis(500));
+    assert_eq!(app.bridges_started(), bridges, "no second login");
+    assert_eq!(app.host.sessions().len(), 1, "no second Session");
+    assert_eq!(app.desktop.opened.len(), 2, "lab's window and the picker's");
+}
+
+#[test]
+fn each_host_gets_a_window_of_its_own_in_the_one_process() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+
+    let db = app
+        .client
+        .request(
+            &mut app.desktop,
+            Opening {
+                host: Some("db".to_owned()),
+                recipe: None,
+                activation_token: Some("token".to_owned()),
+            },
+        )
+        .unwrap();
+
+    assert_ne!(db, lab);
+    assert_eq!(app.client.host_window("db"), Some(db));
+    assert_eq!(app.client.windows().count(), 2);
+    assert_eq!(
+        app.desktop.opened[1].activation_token.as_deref(),
+        Some("token"),
+        "the window opened for the user's action gets focus"
+    );
+    app.wait_for_prompt(db);
+    app.wait_for_prompt(lab);
+}
+
+#[test]
+fn the_host_picker_is_one_window_that_comes_forward_again() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+
+    app.event(lab, Event::Key(ctrl_shift('n')));
+    let picker = app.picker();
+    app.event(lab, Event::Key(ctrl_shift('n')));
+    let again = app.client.request(
+        &mut app.desktop,
+        Opening {
+            host: None,
+            recipe: None,
+            activation_token: None,
+        },
+    );
+
+    assert_eq!(again, Some(picker));
+    assert_eq!(app.client.window_count(), 2);
+    assert_eq!(app.surface(picker).focused, 2);
+}
+
+#[test]
+fn the_command_palette_opens_the_host_picker() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+
+    app.event(lab, Event::Key(ctrl_shift('p')));
+    app.type_text(lab, "host picker");
+    app.key(lab, Key::Enter);
+
+    let picker = app.picker();
+    assert_ne!(picker, lab);
+    assert_eq!(app.client.window_count(), 2);
+}
+
+/// Host window `id`'s palette rows of Hosts, as `title (detail)`.
+fn palette_hosts(app: &App, id: WindowId) -> Vec<String> {
+    let picker = app.client.connection(id).unwrap().ui().picker().unwrap();
+    picker
+        .items()
+        .iter()
+        .filter(|item| item.group.as_deref() == Some("Hosts"))
+        .map(|item| match &item.detail {
+            Some(detail) => format!("{} ({detail})", item.title),
+            None => item.title.clone(),
+        })
+        .collect()
+}
+
+/// Opens window `id`'s palette, types `query` and runs the Host `host`.
+fn palette_choose_host(app: &mut App, id: WindowId, query: &str, host: &str) {
+    app.event(id, Event::Key(ctrl_shift('p')));
+    app.type_text(id, query);
+    loop {
+        let picker = app.client.connection(id).unwrap().ui().picker().unwrap();
+        let selected = &picker.items()[picker.selected().unwrap()];
+        if selected.group.as_deref() == Some("Hosts") && selected.title == host {
+            break;
+        }
+        assert!(
+            picker.selected().unwrap() + 1 < picker.items().len(),
+            "no Host {host} in {:?}",
+            palette_hosts(app, id)
+        );
+        app.key(id, Key::ArrowDown);
+    }
+    app.key(id, Key::Enter);
+}
+
+#[test]
+fn the_command_palette_opens_or_focuses_other_hosts_windows() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(lab);
+
+    // The config file's Hosts and ssh_config's aliases, not this window's.
+    app.event(lab, Event::Key(ctrl_shift('p')));
+    assert_eq!(palette_hosts(&app, lab), ["web (web.example)", "db"]);
+    app.key(lab, Key::Escape);
+
+    // An alias: its window opens.
+    palette_choose_host(&mut app, lab, "db", "db");
+    let db = app.client.host_window("db").expect("db's window");
+    assert_ne!(db, lab);
+    app.wait_for_prompt(db);
+
+    // A Host found by its address; lab is offered as open.
+    app.event(db, Event::Key(ctrl_shift('p')));
+    assert_eq!(palette_hosts(&app, db), ["web (web.example)", "lab (open)"]);
+    app.key(db, Key::Escape);
+    palette_choose_host(&mut app, db, "web.example", "web");
+    let web = app.client.host_window("web").expect("web's window");
+    assert_eq!(app.client.window_count(), 3);
+
+    // A Host with a window: it comes forward, without a second one.
+    palette_choose_host(&mut app, web, "lab", "lab");
+    assert_eq!(app.surface(lab).focused, 1);
+    assert_eq!(app.client.window_count(), 3);
+    assert_eq!(app.desktop.opened.len(), 3);
+    app.wait_for_prompt(web);
+}
+
+#[test]
+fn escape_closes_the_host_picker_and_the_last_window_ends_the_app() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+
+    app.key(id, Key::Escape);
+
+    assert_eq!(app.client.window_count(), 0);
+    assert!(app.desktop.exited);
+}
+
+#[test]
+fn the_add_host_form_writes_the_host_into_the_config_file_and_connects() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+    app.type_text(id, "newbox");
+    assert_eq!(app.items(), ["Connect to newbox", "Add host…"]);
+    app.key(id, Key::ArrowDown);
+    app.key(id, Key::Enter);
+    {
+        let (_, picker) = app.client.picker_window().unwrap();
+        let dialog = picker.ui().dialog().expect("the Add host form");
+        assert_eq!(dialog.title(), "Add host");
+        let labels: Vec<&str> = dialog.fields().iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["Address", "Port", "User", "Authentication"]);
+        assert_eq!(dialog.field_text(0), Some("newbox"));
+        assert_eq!(dialog.field_text(3), Some("ssh-agent"));
+    }
+
+    app.key(id, Key::Tab);
+    app.type_text(id, "2200");
+    app.key(id, Key::Tab);
+    app.type_text(id, "deploy");
+    app.key(id, Key::Enter);
+
+    let text = app.home.config_text();
+    assert!(
+        text.starts_with(CONFIG),
+        "the file as it was, comments and all:\n{text}"
+    );
+    assert!(
+        text.ends_with("[hosts.newbox]\nuser = \"deploy\"\nport = 2200\n"),
+        "{text}"
+    );
+    let config = Config::parse(&text, &CheckContext::default())
+        .unwrap()
+        .config;
+    let host = config.host("newbox").unwrap();
+    assert_eq!(
+        (host.user.as_deref(), host.port),
+        (Some("deploy"), Some(2200))
+    );
+    // And the picker's window is newbox's now.
+    assert_eq!(app.client.host_window("newbox"), Some(id));
+    assert_eq!(app.client.connection(id).unwrap().host().port, Some(2200));
+    app.wait_for_prompt(id);
+}
+
+#[test]
+fn the_add_host_form_takes_a_key_file_and_says_what_is_wrong() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+    app.type_text(id, "box2");
+    app.key(id, Key::ArrowDown);
+    app.key(id, Key::Enter);
+    let key_file = app.home.path("id_box2");
+
+    // A bad port.
+    app.key(id, Key::Tab);
+    app.type_text(id, "99999");
+    app.key(id, Key::Enter);
+    assert_eq!(
+        form_error(&app).as_deref(),
+        Some("Port: a number from 1 to 65535")
+    );
+
+    // A key file that isn't there.
+    for _ in 0..5 {
+        app.key(id, Key::Backspace);
+    }
+    app.key(id, Key::Tab);
+    app.key(id, Key::Tab);
+    select_all_and_type(&mut app, id, &key_file.display().to_string());
+    app.key(id, Key::Enter);
+    assert_eq!(
+        form_error(&app),
+        Some(format!(
+            "Authentication: there is no key file at {}",
+            key_file.display()
+        ))
+    );
+    assert_eq!(app.home.config_text(), CONFIG, "nothing written yet");
+
+    app.home.write("id_box2", "a key");
+    app.key(id, Key::Enter);
+    let text = app.home.config_text();
+    assert!(
+        text.ends_with(&format!(
+            "[hosts.box2]\nidentity-file = \"{}\"\n",
+            key_file.display()
+        )),
+        "{text}"
+    );
+    assert_eq!(app.client.host_window("box2"), Some(id));
+}
+
+#[test]
+fn cancelling_the_add_host_form_goes_back_to_the_picker() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+    app.type_text(id, "zz");
+    app.key(id, Key::ArrowDown);
+    app.key(id, Key::Enter);
+
+    app.key(id, Key::Escape);
+
+    let (_, picker) = app.client.picker_window().unwrap();
+    assert!(picker.ui().dialog().is_none());
+    assert_eq!(picker.ui().picker().unwrap().query(), "zz");
+    assert_eq!(app.home.config_text(), CONFIG);
+}
+
+fn form_error(app: &App) -> Option<String> {
+    let (_, picker) = app.client.picker_window()?;
+    picker.ui().dialog()?.error().map(str::to_owned)
+}
+
+/// Replaces the focused field's text.
+fn select_all_and_type(app: &mut App, id: WindowId, text: &str) {
+    for _ in 0..20 {
+        app.key(id, Key::Backspace);
+    }
+    app.event(id, Event::ImeCommit(text.to_owned()));
+}
+
+/// Compares window `id`'s screen with `tests/golden/<name>.png` (`cargo
+/// xtask golden --update` rewrites it).
+fn check_golden(app: &App, id: WindowId, name: &str) {
+    let surface = app.surface(id);
+    let (width, height) = surface.size;
+    let frame = Frame::from_pixels(width, height, surface.screen.clone());
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    if let Err(error) = neno_render::golden::check(&dir, name, &frame) {
+        panic!("{error}");
+    }
+}
+
+#[test]
+fn the_host_picker_golden() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.event(lab, Event::Key(ctrl_shift('n')));
+    let id = app.picker();
+    app.type_text(id, "b");
+
+    check_golden(&app, id, "host_picker");
+}
+
+#[test]
+fn the_add_host_form_golden() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+    app.type_text(id, "newbox");
+    app.key(id, Key::ArrowDown);
+    app.key(id, Key::Enter);
+    app.key(id, Key::Tab);
+    app.type_text(id, "0");
+    app.key(id, Key::Enter);
+
+    check_golden(&app, id, "add_host_form");
+}
+
+/// The height of neno's own title bar at scale 1.
+const TITLE_BAR: usize = 38;
+
+/// A bundled Theme.
+fn theme(name: &str) -> &'static neno_theme::Theme {
+    neno_theme::bundled_theme(name).unwrap_or_else(|| panic!("{name} is bundled"))
+}
+
+/// A colour as the frame holds it: `0x00RRGGBB`.
+fn packed(colour: neno_theme::Rgb) -> u32 {
+    u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b)
+}
+
+impl App {
+    /// Whether window `id` is drawn in `theme`: most of its title bar's
+    /// top row in the Theme's title bar colour, and most of the terminal
+    /// below it in the Theme's background.
+    fn drawn_in(&self, id: WindowId, theme: &neno_theme::Theme) -> bool {
+        let surface = self.surface(id);
+        let width = surface.size.0 as usize;
+        if surface.screen.len() < width * (TITLE_BAR + 1) {
+            return false;
+        }
+        let share = |pixels: &[u32], colour: u32| {
+            pixels.iter().filter(|&&pixel| pixel == colour).count() * 2 > pixels.len()
+        };
+        share(&surface.screen[..width], packed(theme.chrome().title_bar))
+            && share(
+                &surface.screen[TITLE_BAR * width..],
+                packed(theme.background()),
+            )
+    }
+
+    /// Saves the config file, and waits until the app has read it.
+    fn save_config(&mut self, text: &str) {
+        self.home.write(".config/neno/config.toml", text);
+        // The watcher wakes the app; give it time to settle.
+        self.pump_for(Duration::from_millis(500));
+    }
+}
+
+#[test]
+fn a_host_with_its_own_theme_draws_its_window_in_it_chrome_included() {
+    let config = "[hosts.lab]\ntheme = \"Catppuccin Latte\"\n";
+    let mut app = App::start(&["lab", "db"], config, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    let db = app.client.host_window("db").unwrap();
+    app.wait_for_prompt(lab);
+    app.wait_for_prompt(db);
+
+    assert!(app.drawn_in(lab, theme("Catppuccin Latte")));
+    // db has no Theme of its own: the default.
+    assert!(app.drawn_in(db, theme("Tokyo Night")));
+    assert!(!app.drawn_in(db, theme("Catppuccin Latte")));
+}
+
+#[test]
+fn a_saved_host_theme_repaints_that_hosts_window_and_no_other() {
+    let mut app = App::start(&["lab", "db"], "[hosts.lab]\n", SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    let db = app.client.host_window("db").unwrap();
+    app.wait_for_prompt(lab);
+    app.wait_for_prompt(db);
+    let (tokyo, dracula, nord) = (theme("Tokyo Night"), theme("Dracula"), theme("Nord"));
+    assert!(app.drawn_in(lab, tokyo) && app.drawn_in(db, tokyo));
+
+    // db is only an alias in ~/.ssh/config: an entry with just its Theme.
+    app.save_config("[hosts.lab]\n\n[hosts.db]\ntheme = \"Dracula\"\n");
+    app.wait_until("db in Dracula", |app| app.drawn_in(db, dracula));
+    assert!(app.drawn_in(lab, tokyo), "lab keeps the default");
+
+    // A new default reaches the Hosts without a Theme of their own.
+    app.save_config("theme = \"Nord\"\n[hosts.lab]\n\n[hosts.db]\ntheme = \"Dracula\"\n");
+    app.wait_until("lab in Nord", |app| app.drawn_in(lab, nord));
+    assert!(app.drawn_in(db, dracula), "db keeps its own");
+
+    // Without its own Theme again, db takes the default.
+    app.save_config("theme = \"Nord\"\n[hosts.lab]\n");
+    app.wait_until("db in Nord", |app| app.drawn_in(db, nord));
+    // Never reconnected: one Session on the Host per window.
+    assert_eq!(app.host.sessions().len(), 2);
+}
+
+/// Chooses `theme` in the Theme picker of window `id` and keeps it for
+/// this Host (`for_host`) or all Hosts.
+fn keep_theme(app: &mut App, id: WindowId, theme: &str, for_host: bool) {
+    app.event(id, Event::Key(ctrl_shift('p')));
+    app.type_text(id, "theme");
+    app.key(id, Key::Enter);
+    app.type_text(id, theme);
+    app.key(id, Key::Enter);
+    let answer = if for_host { "this host" } else { "all hosts" };
+    app.type_text(id, answer);
+    app.key(id, Key::Enter);
+}
+
+#[test]
+fn a_theme_kept_for_all_hosts_reaches_every_window_without_its_own_theme() {
+    let config = "# Mine\n[hosts.lab] # the lab\n";
+    let mut app = App::start(&["lab", "db"], config, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    let db = app.client.host_window("db").unwrap();
+    app.wait_for_prompt(lab);
+    app.wait_for_prompt(db);
+    let ssh_config = std::fs::read_to_string(app.home.path(".ssh/config")).unwrap();
+
+    keep_theme(&mut app, lab, "nord", false);
+    // The comment above the entry stays with it.
+    assert_eq!(
+        app.home.config_text(),
+        "theme = \"Nord\"\n# Mine\n[hosts.lab] # the lab\n"
+    );
+    // At once, without waiting for the file watcher.
+    let nord = theme("Nord");
+    assert!(app.drawn_in(lab, nord));
+    assert!(app.drawn_in(db, nord));
+
+    // db is only an alias in ~/.ssh/config: its entry holds just the
+    // Theme, and ~/.ssh/config is left alone.
+    keep_theme(&mut app, db, "dracula", true);
+    assert_eq!(
+        app.home.config_text(),
+        "theme = \"Nord\"\n# Mine\n[hosts.lab] # the lab\n\n[hosts.db]\ntheme = \"Dracula\"\n"
+    );
+    assert!(app.drawn_in(db, theme("Dracula")));
+    assert!(app.drawn_in(lab, nord));
+    assert_eq!(
+        std::fs::read_to_string(app.home.path(".ssh/config")).unwrap(),
+        ssh_config
+    );
+    // The watcher's own reload changes nothing.
+    app.pump_for(Duration::from_millis(500));
+    assert!(app.drawn_in(db, theme("Dracula")) && app.drawn_in(lab, nord));
+    assert_eq!(app.host.sessions().len(), 2, "never reconnected");
+}

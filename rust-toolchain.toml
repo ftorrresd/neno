@@ -1,0 +1,6 @@
+# Pinned Rust toolchain. Zig is pinned in .zig-version.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-unknown-linux-musl"]

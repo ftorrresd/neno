@@ -1,0 +1,15 @@
+# The platform smoke tests' display servers (ticket 42; `cargo xtask ci
+# display`): AlmaLinux 9's Xvfb and xkbcomp/setxkbmap for X11, Weston (EPEL)
+# for Wayland, wl-clipboard as another Wayland client using the clipboard,
+# and the display libraries winit and softbuffer open (ADR 0010). neno's
+# display test also needs OpenSSH's client tools and podman-remote (as
+# `podman`, talking to the machine's podman) for its container Host. The
+# test executables are built in the builder image and mounted.
+FROM docker.io/library/almalinux@sha256:1a53e1f464e0c45e33fa151792506425d07daed052ede38b106a3926f1a73019
+RUN dnf -y install epel-release \
+ && dnf -y install xorg-x11-server-Xvfb xkbcomp setxkbmap weston wl-clipboard \
+      libwayland-client libwayland-cursor libxkbcommon libxkbcommon-x11 \
+      libX11 libX11-xcb libxcb libXcursor libXi libXrandr libXfixes \
+      glibc-langpack-en procps-ng openssh-clients podman-remote \
+ && dnf clean all \
+ && ln -s /usr/bin/podman-remote /usr/local/bin/podman

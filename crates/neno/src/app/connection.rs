@@ -1,0 +1,1057 @@
+//! A Connection: the one window open to a Host, and its Tabs.
+//!
+//! The window draws its own title bar (ADRs 0014, 0015) with the Tabs in
+//! it, and banners below it ([`neno_render::ui::WindowUi`], owned by the
+//! [`View`]). The Tabs are `tabs`, left to right, each showing one
+//! Session; `active` is the one shown. The title bar's Tab strip is
+//! rebuilt from them whenever a Tab opens, closes, switches or changes its
+//! label ([`Connection::show_tabs`]).
+//!
+//! - `tabs.rs`: opening, switching and closing Tabs (closing Detaches),
+//!   renaming a Tab's Session, and the new-tab menu.
+//! - `alerts.rs`: a Session's Alerts mark its Tab and go to the desktop,
+//!   unless the user is looking at the Tab.
+//! - `title_bar.rs`: pointer events on the title bar and banners, what the
+//!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
+//!   while a dialog or menu is open, banners, and the input method.
+//! - `palette.rs`: the command palette.
+//! - `theme_picker.rs`: the Theme picker (`theme.choose`), a value step of
+//!   the palette that previews each Theme in the window.
+//! - `releases.rs`: the Update prompt and command, Moves, and Sessions
+//!   lost while the Host kept running.
+//! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
+//!   coming back when neno starts.
+//! - `login.rs`: the Connection's state as the window shows it, and the
+//!   login's dialogs (host keys, passphrases, passwords,
+//!   keyboard-interactive rounds).
+//! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
+//! - `run_again.rs`: "Run Recipe commands again".
+//! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
+//!   paths typed into that Tab's Session (Drops).
+//! - `image_paste.rs`: Ctrl+Shift+V with only an image on the clipboard
+//!   Drops it as a PNG file and types its path.
+//! - `terminate.rs`: terminating a Tab's Session, and showing where the
+//!   config file is.
+//! - `transfers.rs`: Transfers (Shift+drop, `neno get`, Upload… and
+//!   Download…), their progress toasts and the overwrite question.
+
+mod dialogs;
+mod login;
+mod palette;
+mod recipes;
+mod releases;
+mod restore;
+mod run_again;
+mod tabs;
+mod terminate;
+mod theme_picker;
+mod title_bar;
+mod value_step;
+
+mod alerts;
+mod clipboard;
+mod drops;
+mod image_paste;
+mod transfers;
+
+pub(crate) use drops::DropDone;
+pub(crate) use transfers::Queued;
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use neno_client_core::bridge::AttachedSession;
+use neno_client_core::config::{Host, Recipe};
+use neno_client_core::connection::ConnectionState;
+use neno_client_core::ssh::Prompter;
+use neno_client_core::workspace::SavedConnection;
+use neno_commands::{Availability, CommandId, Context, TabContext, ids};
+use neno_platform::{Clipboard, Event};
+use neno_proto::PresentationFacts;
+use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
+use neno_render::{CellSize, FontSettings, Fonts, GridSize};
+use neno_theme::{Theme, ThemeCatalogue};
+use neno_vt::DefaultColors;
+
+use super::approvals::RecipeApprovals;
+use super::commands::{Commands, KeyRouter, KeyTarget};
+use super::config::AppConfig;
+use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
+use super::input::{Input, Sent};
+use super::look::{Look, theme_colors};
+use super::prompts::WindowPrompter;
+use super::recent::RecentList;
+use super::surface::Surface;
+use super::tab::Tab;
+use super::view::{Source, View};
+use clipboard::ClipboardState;
+use dialogs::OpenDialog;
+use login::Waiting;
+use palette::Palette;
+pub use palette::PaletteHost;
+use restore::Restore;
+use tabs::NewTabMenu;
+use theme_picker::ThemePick;
+
+pub use recipes::RecipeAnswer;
+
+/// How long reading Sessions' events may hold up the event loop at a time;
+/// the rest is read after the next frame.
+const READ_BUDGET: Duration = Duration::from_millis(8);
+
+/// How long closing a window waits for each Session to confirm it detached.
+const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What the app should do with a window after an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Keep it open.
+    Open,
+    /// Close it ([`Connection::close`]): the user asked, or its last
+    /// Tab closed.
+    Close,
+}
+
+/// What a window asks of the app, beyond itself
+/// ([`Connection::take_requests`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// Show the host picker (`host.choose`): another Host's window opens
+    /// from it.
+    ChooseHost,
+    /// Quit neno (`app.quit`), keeping every window in the Workspace.
+    Quit,
+    /// The window changed the config file (the Theme picker kept a Theme):
+    /// read it now, and give every window the result.
+    ConfigSaved,
+    /// Open this Host's window, or bring it forward if it has one (chosen
+    /// in the command palette).
+    OpenHost(Host),
+    /// Open the Recipe with this name (`recipe.open.<name>`, "Open
+    /// recipe…"): it may use other Hosts' windows.
+    OpenRecipe(String),
+    /// The user answered the approval of the Recipe opened `opening`th
+    /// ([`Client`](super::Client) numbers them): the other windows' parts
+    /// of it go on by the same answer ([`Connection::recipe_answered`]).
+    RecipeAnswered { opening: u64, answer: RecipeAnswer },
+}
+
+/// How far the window got in reaching its Host: `Connected` from the
+/// first time it was, through reconnects (the Connection's state says
+/// whether it is connected now).
+enum Link {
+    Connecting,
+    Connected(Arc<HostLink>),
+    Failed,
+}
+
+/// One Host's window: its link to the Host, its Tabs, and what it draws.
+/// Event-loop side only; the client core's work for it runs on the
+/// [`Core`] and comes back through its inbox ([`Connection::woken`]).
+pub struct Connection {
+    host: Host,
+    core: CoreHandle,
+    inbox: Arc<Inbox>,
+    link: Link,
+    /// The client core's Connection to the Host: it logs in, reconnects
+    /// and brings the Sessions back by itself.
+    remote: Arc<HostLink>,
+    /// Where it is, as last heard.
+    state: ConnectionState,
+    /// Asks the login's questions in this window.
+    prompter: Arc<WindowPrompter>,
+    /// What the dialog on screen asks: its one owner (`dialogs.rs`).
+    dialog: Option<OpenDialog>,
+    /// Dialogs pushed aside, to show again once nothing is open.
+    deferred: VecDeque<(OpenDialog, neno_render::ui::Dialog)>,
+    /// The login's questions waiting for the dialog on screen to close.
+    waiting: Waiting,
+    /// The Tabs, left to right.
+    tabs: Vec<Tab>,
+    /// The Tab shown.
+    active: Option<u64>,
+    next_tab: u64,
+    /// What the window shows while it has no Tab: connecting, or why it
+    /// couldn't.
+    notice: String,
+    view: View,
+    /// The Look in effect: its Theme is the kept one, which the Sessions'
+    /// workers are told about.
+    look: Look,
+    /// The terminal's default colours as drawn: the kept Theme's, or the
+    /// previewed one's.
+    colors: DefaultColors,
+    /// The Theme the Theme picker previews instead of the kept one.
+    previewing: Option<Theme>,
+    /// Every Theme by name, for the Theme picker.
+    themes: ThemeCatalogue,
+    /// The Theme the Host's own entry names, if any.
+    host_theme: Option<String>,
+    /// The Theme picker's progress, while it is open.
+    theme_pick: Option<ThemePick>,
+    /// The grid that fits the terminal area: every Session in the window
+    /// takes this size.
+    grid: GridSize,
+    /// The cell size the Sessions' presentation facts give.
+    cell: CellSize,
+    input: Input,
+    /// The commands and the keys that run them.
+    commands: Commands,
+    router: KeyRouter,
+    /// Why the config file as saved isn't in effect.
+    config_problem: Option<String>,
+    /// What the config file in effect warns about.
+    config_warning: Option<String>,
+    /// Why a Theme file as saved isn't in effect (its last good Theme is).
+    theme_problem: Option<String>,
+    /// The Sessions lost while the Host kept running, for their details.
+    logout_report: Option<neno_client_core::diagnostics::LogoutReport>,
+    /// The config file, once the window is configured (the Theme picker
+    /// writes it).
+    config_path: Option<PathBuf>,
+    /// The open new-tab menu.
+    menu: Option<NewTabMenu>,
+    /// How many new-tab menus were opened (to drop a late Session list).
+    menus: u64,
+    /// The open command palette.
+    palette: Option<Palette>,
+    /// How many palettes were opened (to drop a late Session list).
+    palettes: u64,
+    /// The other Hosts the palette offers.
+    hosts: Vec<PaletteHost>,
+    /// The items most recently run from the palette.
+    recent: RecentList,
+    /// The banners shown for failures, numbered from here.
+    next_banner: u64,
+    /// The pointer shape shown.
+    cursor: Option<CursorShape>,
+    /// The text field the input method composes for, if not the terminal.
+    ime_field: Option<ImeRequest>,
+    /// A paste into the open dialog's or menu's field waits for this
+    /// clipboard's text.
+    field_paste: Option<Clipboard>,
+    /// Selection, copy and paste.
+    clipboard: ClipboardState,
+    /// What the window asks of the app, until it takes it.
+    requests: Vec<WindowRequest>,
+    /// The Tabs the Workspace restores, until the Host is reached.
+    restore: Option<Restore>,
+    /// Whether the window has the keyboard focus: the user is looking at
+    /// its active Tab.
+    focused: bool,
+    /// Drops: the Host's Transfer queue, the open Drop question.
+    drops: drops::DropState,
+    /// Recipes' parts on this Host that haven't finished.
+    recipe_parts: Vec<recipes::RecipePart>,
+    next_part: u64,
+    /// The approvals of Recipes' commands (the Workspace state file's).
+    approvals: RecipeApprovals,
+    /// The window has nothing left to show: a Recipe's opening was
+    /// cancelled in a window that had no Tab.
+    close_requested: bool,
+    /// What "Open recipe…" lists: the config file's Recipes.
+    recipes: Vec<value_step::StepItem>,
+    /// The config file's Recipes, for "Run Recipe commands again".
+    recipe_book: Vec<Recipe>,
+    /// Where the Hosts the Recipes name connect, which their approvals
+    /// cover.
+    recipe_hosts: neno_client_core::recipes::RecipeHosts,
+    /// Transfers, their progress view and overwrite questions.
+    transfers: transfers::TransferView,
+}
+
+impl Connection {
+    /// Opens `host`'s window on `surface`: it shows that it is connecting
+    /// at once, and a new Session as soon as it is attached.
+    pub fn open(
+        core: &Core,
+        host: Host,
+        fonts: Fonts,
+        look: &Look,
+        surface: &mut dyn Surface,
+    ) -> Connection {
+        let core = core.handle();
+        let inbox = Inbox::new(core.wake.clone());
+        let prompter = Arc::new(WindowPrompter::new(inbox.clone()));
+        let remote = {
+            // The client core's Connection runs its tasks on the runtime.
+            let _runtime = core.runtime.enter();
+            Arc::new(core.connector.open(&host, prompter.clone(), &core.link))
+        };
+        let downloads = core.downloads.clone();
+        let mut view = View::new(
+            fonts,
+            look,
+            surface.scale_factor(),
+            surface.size(),
+            &host.name,
+        );
+        let grid = view.fit(surface.size());
+        let cell = view.cell_size();
+        let mut connection = Connection {
+            inbox,
+            core,
+            link: Link::Connecting,
+            remote,
+            state: ConnectionState::Connecting,
+            prompter,
+            dialog: None,
+            deferred: VecDeque::new(),
+            waiting: Waiting::new(),
+            tabs: Vec::new(),
+            active: None,
+            next_tab: 1,
+            notice: format!("Connecting to {}…", host.name),
+            colors: look.default_colors(),
+            look: look.clone(),
+            previewing: None,
+            themes: ThemeCatalogue::bundled(),
+            host_theme: None,
+            theme_pick: None,
+            grid,
+            cell,
+            view,
+            input: Input::new(),
+            commands: Commands::default(),
+            router: KeyRouter::default(),
+            config_problem: None,
+            config_warning: None,
+            theme_problem: None,
+            logout_report: None,
+            config_path: None,
+            menu: None,
+            menus: 0,
+            palette: None,
+            palettes: 0,
+            hosts: Vec::new(),
+            recent: RecentList::in_memory(),
+            next_banner: title_bar::FIRST_FAILURE_BANNER,
+            cursor: None,
+            ime_field: None,
+            field_paste: None,
+            clipboard: ClipboardState::default(),
+            requests: Vec::new(),
+            restore: None,
+            focused: true,
+            drops: drops::DropState::default(),
+            recipe_parts: Vec::new(),
+            next_part: 1,
+            approvals: RecipeApprovals::in_memory(),
+            close_requested: false,
+            recipes: Vec::new(),
+            recipe_book: Vec::new(),
+            recipe_hosts: Default::default(),
+            transfers: transfers::TransferView::new(downloads),
+            host,
+        };
+        connection
+            .view
+            .ui_mut()
+            .title_bar_mut()
+            .set_status(Some("connecting".to_owned()));
+        connection.view.fit_notice(grid);
+        connection.show_notice();
+        connection.show_title(surface);
+        surface.enable_ime(connection.view.first_cell());
+        surface.request_redraw();
+        connection.watch_state();
+        connection
+    }
+
+    /// Opens `host`'s window as the Workspace saved it (`saved`): once
+    /// the Host is reached, its Tabs attach their Sessions again (an
+    /// Interrupted one Recovers), and the Tab that was shown is shown.
+    /// Without Tabs to restore, it opens as [`Connection::open`] does.
+    pub fn restore(
+        core: &Core,
+        host: Host,
+        saved: &SavedConnection,
+        fonts: Fonts,
+        look: &Look,
+        surface: &mut dyn Surface,
+    ) -> Connection {
+        let mut connection = Connection::open(core, host, fonts, look, surface);
+        connection.restore = Restore::of(saved);
+        connection
+    }
+
+    /// The window's Prompter: what the SSH layer asks while logging in to
+    /// the Host (a new host key, a passphrase, the password, one-time
+    /// codes) comes to this window's dialogs, and the user's answer goes
+    /// back.
+    pub fn prompter(&self) -> Arc<dyn Prompter> {
+        self.prompter.clone()
+    }
+
+    /// The Host.
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    /// What the window asked of the app since the last call: the app
+    /// takes them after every event and wake.
+    pub fn take_requests(&mut self) -> Vec<WindowRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// Takes the configuration in effect: the commands and the keys bound
+    /// to them, the Theme (the Host's own, else the default), the font and
+    /// bold brightening. While the config file as saved can't be used, a
+    /// banner and the window's title say so (`neno config check` shows
+    /// why); the last good configuration stays in effect.
+    pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
+        self.commands = config.commands().clone();
+        if *config.themes() != self.themes {
+            self.themes = config.themes().clone();
+        }
+        self.host_theme = config
+            .config()
+            .host(&self.host.name)
+            .and_then(|host| host.theme.clone());
+        self.recipes = recipes::recipe_items(config.config());
+        self.config_path = Some(config.live().path().to_owned());
+        self.recipe_book = config.config().recipes.clone();
+        self.recipe_hosts = neno_client_core::recipes::RecipeHosts::from_config(
+            config.config(),
+            config.live().ssh_config(),
+        );
+        self.set_look(
+            &Look::for_host(config.config(), config.themes(), &self.host.name),
+            surface,
+        );
+        let problem = config.problem();
+        let theme_problem = config.theme_problem();
+        let warning = config.warning();
+        if problem != self.config_problem
+            || theme_problem != self.theme_problem
+            || warning != self.config_warning
+        {
+            self.config_problem = problem;
+            self.theme_problem = theme_problem;
+            self.config_warning = warning;
+            self.show_title(surface);
+            self.show_config_problem(surface);
+        }
+    }
+
+    /// Ranks the palette's results with `recent`, and records what the
+    /// palette runs in it (every window of the Client shares one).
+    /// Without it, the window keeps a list of its own in memory.
+    pub fn use_recent_list(&mut self, recent: RecentList) {
+        self.recent = recent;
+    }
+
+    /// The Hosts the command palette offers besides this window's own:
+    /// choosing one opens or focuses its window
+    /// ([`WindowRequest::OpenHost`]). The app sets them whenever Hosts'
+    /// windows open or close, and when the config file changes.
+    pub fn set_hosts(&mut self, hosts: Vec<PaletteHost>) {
+        self.hosts = hosts;
+    }
+
+    /// Why the config file as saved isn't in effect, if it isn't.
+    pub fn config_problem(&self) -> Option<&str> {
+        self.config_problem.as_deref()
+    }
+
+    /// Why a Theme file as saved isn't in effect, if one isn't.
+    pub fn theme_problem(&self) -> Option<&str> {
+        self.theme_problem.as_deref()
+    }
+
+    /// The window's widgets: the title bar with the Tabs, banners and any
+    /// open dialog or menu.
+    pub fn ui(&self) -> &WindowUi {
+        self.view.ui()
+    }
+
+    /// Where the window's widgets and terminal are, in physical pixels.
+    pub fn layout(&mut self) -> WindowLayout {
+        self.view.ui_mut().layout()
+    }
+
+    /// The text the window shows: the active Tab's screen and scrollback,
+    /// or the notice while there is no Session to show.
+    pub fn shown_text(&self) -> String {
+        let terminal = self
+            .active_tab()
+            .and_then(|tab| tab.session())
+            .filter(|session| session.is_attached() || session.is_reconnecting())
+            .and_then(|session| session.terminal());
+        match terminal {
+            Some(terminal) => terminal.screen_text().unwrap_or_default(),
+            None => self.view.notice_text(),
+        }
+    }
+
+    /// Handles an event from the window.
+    pub fn event(&mut self, event: Event, surface: &mut dyn Surface) -> Next {
+        let next = match event {
+            Event::Resized { width, height } => {
+                let maximized = surface.is_maximized();
+                if self.view.ui().title_bar().maximized() != maximized {
+                    self.view.ui_mut().title_bar_mut().set_maximized(maximized);
+                }
+                self.resized((width, height), surface);
+                Next::Open
+            }
+            Event::ScaleChanged(scale) => {
+                // A `Resized` follows, which fits the grid.
+                self.view.set_scale(scale);
+                surface.request_redraw();
+                Next::Open
+            }
+            Event::Redraw => {
+                self.draw(surface);
+                Next::Open
+            }
+            Event::Key(key) => self.key(key, surface),
+            Event::ImePreedit { text, cursor } => {
+                // A dialog's or menu's field, else the terminal, composes.
+                if !self.view.ui_mut().preedit(&text, cursor) {
+                    self.view.set_preedit(&text, cursor);
+                }
+                surface.request_redraw();
+                Next::Open
+            }
+            Event::ImeCommit(text) => {
+                if !self.view.ui_mut().text(&text) {
+                    self.view.set_preedit("", None);
+                    let Connection {
+                        tabs,
+                        active,
+                        input,
+                        ..
+                    } = self;
+                    let sent = active_session(tabs, *active)
+                        .map_or(Sent::Nothing, |session| input.text(&text, session));
+                    self.sent(sent, surface);
+                }
+                surface.request_redraw();
+                Next::Open
+            }
+            Event::Pointer {
+                event,
+                mods,
+                scroll,
+            } => self.pointer(event, mods, scroll, surface),
+            Event::ClipboardText { clipboard, text } => {
+                if !self.paste_into_field(clipboard, text.as_deref(), surface) {
+                    self.clipboard_text(clipboard, text, surface);
+                }
+                Next::Open
+            }
+            Event::ClipboardImage { image } => {
+                self.clipboard_image(image, surface);
+                Next::Open
+            }
+            Event::Focused(focused) => {
+                // The cursor turns into an outline without focus, and the
+                // title bar dims.
+                self.view.set_focused(focused);
+                self.focused = focused;
+                // Looking at the active Tab again clears its marker.
+                self.show_tabs();
+                surface.request_redraw();
+                if !focused {
+                    self.input.focus_lost();
+                }
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                if let Some(session) = active_session(tabs, *active) {
+                    input.focus(focused, session);
+                }
+                Next::Open
+            }
+            // With Shift, a Transfer into the shell's directory; else
+            // Drops.
+            Event::FilesDropped { x, y, paths, mods } if mods.contains(neno_vt::Mods::SHIFT) => {
+                self.files_shift_dropped(x, y, paths, surface);
+                Next::Open
+            }
+            Event::FilesDropped { x, y, paths, .. } => {
+                self.files_dropped(x, y, paths, surface);
+                Next::Open
+            }
+            Event::CloseRequested => Next::Close,
+            _ => Next::Open,
+        };
+        // A dialog pushed aside by a menu that closed now.
+        self.show_next_dialog(surface);
+        self.sync_tab_bar(surface);
+        self.sync_palette(surface);
+        self.sync_transfers(surface);
+        self.sync_ime(surface);
+        next
+    }
+
+    /// Draws the window with `look` from now on. A new Theme repaints every
+    /// Tab, scrollback included, without reattaching: its colours become
+    /// each replica's defaults, so colours programs set stay on top, and
+    /// the Sessions' workers get them as presentation facts (the Theme is
+    /// kept, not previewed). A new font refits the window
+    /// ([`Connection::set_font`]).
+    pub fn set_look(&mut self, look: &Look, surface: &mut dyn Surface) {
+        self.set_font(&look.font, surface);
+        if look.bold_is_bright != self.look.bold_is_bright {
+            self.look.bold_is_bright = look.bold_is_bright;
+            self.view.set_bold_is_bright(look.bold_is_bright);
+            surface.request_redraw();
+        }
+        if look.theme != self.look.theme {
+            self.look.theme = look.theme.clone();
+            // A previewed Theme stays on screen until the picker closes.
+            if self.previewing.is_none() {
+                self.show_theme(&look.theme, surface);
+            }
+            let facts = self.presentation();
+            for tab in &mut self.tabs {
+                tab.set_presentation(&facts);
+            }
+        }
+    }
+
+    /// Draws every Tab, scrollback included, and the window's chrome in
+    /// `theme`'s colours. Only the window changes: the Sessions' workers
+    /// aren't told ([`Connection::set_look`] tells them).
+    fn show_theme(&mut self, theme: &Theme, surface: &mut dyn Surface) {
+        self.colors = theme_colors(theme);
+        for tab in &mut self.tabs {
+            tab.set_colors(&self.colors);
+        }
+        self.view.set_look_colors(&self.colors, theme.chrome());
+        surface.request_redraw();
+    }
+
+    /// Whether the active Tab's viewport is scrolled back through the
+    /// scrollback, away from the live screen.
+    pub fn scrolled_back(&self) -> bool {
+        self.active_tab()
+            .and_then(|tab| tab.session())
+            .and_then(|session| session.terminal())
+            .is_some_and(|terminal| !terminal.viewport_at_bottom())
+    }
+
+    /// Draws with `font` from now on (a family that isn't installed is
+    /// replaced by the embedded font, at `font`'s size). The window's grid
+    /// is fitted to the new cell size, and every Session in it takes the
+    /// new size and cell size, as after a resize.
+    pub fn set_font(&mut self, font: &FontSettings, surface: &mut dyn Surface) {
+        if *font == self.look.font {
+            return;
+        }
+        self.look.font = font.clone();
+        self.view.set_font(font);
+        self.resized(surface.size(), surface);
+    }
+
+    /// Handles what the client core sent, and reads every Session's events.
+    pub fn woken(&mut self, surface: &mut dyn Surface) -> Next {
+        for message in self.inbox.take() {
+            match message {
+                Message::State(state) => self.link_state(state, surface),
+                Message::Prompt(prompt) => self.prompt(prompt, surface),
+                Message::Trusted(result) => self.trusted(result, surface),
+                Message::Attached {
+                    tab,
+                    result: Ok(session),
+                } => self.attached(tab, session, surface),
+                Message::Attached {
+                    tab,
+                    result: Err(error),
+                } => self.attach_failed(tab, &error, surface),
+                Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::PaletteSessions { palette, result } => {
+                    self.palette_listed(palette, result);
+                }
+                Message::Updated(result) => self.updated(result, surface),
+                Message::MoveFailed { offer, error } => self.move_failed(&offer, &error, surface),
+                Message::LogoutReport(report) => self.lost_sessions(report, surface),
+                Message::Restorable(result) => self.restore_tabs(result, surface),
+                Message::Dropped(done) => self.dropped(done, surface),
+                Message::RecipeSessions {
+                    part,
+                    sessions,
+                    error,
+                    unrun,
+                } => self.recipe_sessions(part, sessions, error, unrun, surface),
+                Message::TerminateChecked {
+                    tab,
+                    session_id,
+                    result,
+                } => self.terminate_checked(tab, session_id, result, surface),
+                Message::Terminated { tab, result } => self.terminated(tab, result, surface),
+                Message::RecipeChecked {
+                    part,
+                    runs_commands,
+                } => self.recipe_checked(part, runs_commands, surface),
+                Message::TransferQueued(result) => self.transfer_queued(result, surface),
+            }
+        }
+        let next = self.read_sessions(surface);
+        // A dialog (an approval, say) waits for the one in its way.
+        self.show_next_dialog(surface);
+        // Control may have moved, or a link dropped.
+        self.sync_tab_bar(surface);
+        // The commands that apply may have changed.
+        self.sync_palette(surface);
+        self.sync_transfers(surface);
+        // A Tab that went may have taken its rename dialog with it.
+        self.sync_ime(surface);
+        next
+    }
+
+    /// Closes the window: every Session is detached and keeps running on
+    /// the Host. The work finishes on the client core.
+    pub fn close(mut self) -> Closing {
+        self.cancel_recipe_parts();
+        let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
+        // Questions still open are declined.
+        self.dialog = None;
+        self.deferred.clear();
+        self.waiting.clear();
+        let link = self.remote.connection().clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let finished = done.clone();
+        let wake = self.inbox.wake();
+        self.core.runtime.spawn(async move {
+            let detaches: Vec<_> = sessions
+                .into_iter()
+                .map(|mut session| {
+                    tokio::spawn(async move {
+                        let _ = session.detach(DETACH_TIMEOUT).await;
+                    })
+                })
+                .collect();
+            for detach in detaches {
+                let _ = detach.await;
+            }
+            link.disconnect().await;
+            finished.store(true, Ordering::Release);
+            wake();
+        });
+        Closing { done }
+    }
+
+    /// A key: the open dialog or menu's, a command's, or the terminal's.
+    fn key(&mut self, key: neno_vt::KeyEvent, surface: &mut dyn Surface) -> Next {
+        if self.view.ui().overlay().is_some() {
+            return self.overlay_key(&key, surface);
+        }
+        match self.router.route(&key, &self.commands) {
+            KeyTarget::Command(id) => return self.run_command(&id, surface),
+            KeyTarget::Taken => {}
+            KeyTarget::Terminal => {
+                let Connection {
+                    tabs,
+                    active,
+                    input,
+                    ..
+                } = self;
+                let sent = active_session(tabs, *active)
+                    .map_or(Sent::Nothing, |session| input.key(&key, session));
+                self.sent(sent, surface);
+            }
+        }
+        Next::Open
+    }
+
+    /// Runs a command, if it can run in the window's state now. A key
+    /// bound to it is the window's either way.
+    fn run_command(&mut self, id: &CommandId, surface: &mut dyn Surface) -> Next {
+        let Some(command) = self.commands.registry().get(id.as_str()) else {
+            return Next::Open;
+        };
+        if command.availability(&self.command_context()) != Availability::Enabled {
+            return Next::Open;
+        }
+        // A command that needs a value asks for it in the palette's box
+        // (`palette.rs` says how a command's ticket serves its step).
+        if command.value_step().is_some() && palette::serves_step(id) {
+            self.open_step(id.clone(), None, surface);
+            return Next::Open;
+        }
+        // Each command's ticket runs it here: Control (29), Update and Move
+        // (30), Terminate and the config file's location (31), Transfers
+        // (35), Themes (themes 06) and Recipes (recipes 05 and 07).
+        match id.as_str() {
+            ids::PALETTE_OPEN => self.toggle_palette(surface),
+            ids::CLIPBOARD_COPY => self.copy(surface),
+            ids::CLIPBOARD_PASTE => self.paste(Clipboard::Standard, surface),
+            ids::TAB_NEW => self.open_new_tab(surface),
+            ids::HOST_CHOOSE => self.requests.push(WindowRequest::ChooseHost),
+            ids::APP_QUIT => self.requests.push(WindowRequest::Quit),
+            ids::TAB_CLOSE => {
+                if let Some(active) = self.active {
+                    return self.close_tab(active, surface);
+                }
+            }
+            ids::TAB_NEXT => self.cycle_tabs(1, surface),
+            ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
+            ids::RELEASE_UPDATE => self.update_release(surface),
+            ids::SESSION_MOVE => self.start_move_of_active_tab(surface),
+            ids::SESSION_TERMINATE => {
+                if let Some(active) = self.active {
+                    self.terminate(active);
+                }
+            }
+            ids::CONFIG_SHOW_PATH => self.show_config_path(surface),
+            ids::RECIPE_RUN_AGAIN => self.run_recipe_again(surface),
+            ids::SESSION_TAKE_CONTROL => self.take_control(surface),
+            other => {
+                if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
+                    self.request_recipe(recipe);
+                }
+            }
+        }
+        Next::Open
+    }
+
+    /// The window's state, as commands see it. A Tab counts while its
+    /// Session is still starting, so that it can be switched away from
+    /// and closed.
+    fn command_context(&self) -> Context {
+        Context {
+            host_connected: self.state == ConnectionState::Connected,
+            tab: self.active_tab().map(|tab| TabContext {
+                read_only: tab.read_only(),
+                session_name: tab.name().map(str::to_owned),
+                recipe_tab: self.recipe_tab().is_some(),
+                move_to: self.tab_move_offer(tab).map(|offer| offer.to),
+            }),
+        }
+    }
+
+    /// The window title (for the taskbar; neno draws its own title bar):
+    /// the Host, and whether the config file has a problem.
+    fn show_title(&self, surface: &mut dyn Surface) {
+        let mut title = format!("{} — neno", self.host.name);
+        if self.config_problem.is_some() {
+            title.push_str(" — config file error (`neno config check` shows it)");
+        } else if self.theme_problem.is_some() {
+            title.push_str(" — Theme file error (`neno config check` shows it)");
+        }
+        surface.set_title(&title);
+    }
+
+    /// Tells the window whenever the Connection to the Host is somewhere
+    /// new.
+    fn watch_state(&self) {
+        let mut states = self.remote.connection().states();
+        let inbox = self.inbox.clone();
+        self.core.runtime.spawn(async move {
+            loop {
+                let state = states.borrow_and_update().clone();
+                inbox.post(Message::State(state));
+                if states.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn detach_later(&self, mut session: Box<neno_client_core::bridge::AttachedSession>) {
+        self.core.runtime.spawn(async move {
+            let _ = session.detach(DETACH_TIMEOUT).await;
+        });
+    }
+
+    fn presentation(&self) -> PresentationFacts {
+        self.look.presentation(self.cell)
+    }
+
+    /// Fits the window's grid to its size and widgets: after a resize, a
+    /// new font, or a banner coming or going.
+    fn resized(&mut self, size: (u32, u32), surface: &mut dyn Surface) {
+        let grid = self.view.fit(size);
+        if grid != self.grid {
+            self.grid = grid;
+            self.view.fit_notice(grid);
+            for tab in &mut self.tabs {
+                tab.resize(grid);
+            }
+        }
+        let cell = self.view.cell_size();
+        if cell != self.cell {
+            self.cell = cell;
+            let facts = self.presentation();
+            for tab in &mut self.tabs {
+                tab.set_presentation(&facts);
+            }
+        }
+        surface.request_redraw();
+    }
+
+    fn draw(&mut self, surface: &mut dyn Surface) {
+        self.show_notice();
+        let Connection {
+            view, tabs, active, ..
+        } = self;
+        let terminal = tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == *active)
+            .and_then(|tab| {
+                let id = tab.id;
+                tab.shown()
+                    .and_then(|session| session.terminal_mut())
+                    .map(|terminal| (id, terminal))
+            });
+        let source = match terminal {
+            Some((id, terminal)) => Source::Tab(id, terminal),
+            None => Source::Notice,
+        };
+        if let Err(error) = view.draw(surface, source) {
+            eprintln!("neno: {error}");
+        }
+    }
+
+    fn read_sessions(&mut self, surface: &mut dyn Surface) -> Next {
+        let deadline = Instant::now() + READ_BUDGET;
+        let mut redraw = false;
+        let mut more = false;
+        let mut labels = false;
+        let mut ended = Vec::new();
+        let mut lost = Vec::new();
+        let mut clipboard_writes = Vec::new();
+        let mut alerts = Vec::new();
+        let mut ran_again = Vec::new();
+        let mut downloads = Vec::new();
+        for tab in &mut self.tabs {
+            let mut changes = tab.read_events(deadline, &self.colors);
+            if let Some(result) = changes.ran_again.take() {
+                ran_again.push((tab.id, result));
+            }
+            if !changes.alerts.is_empty() {
+                alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
+            }
+            downloads.append(&mut changes.downloads);
+            if !changes.clipboard.is_empty() {
+                clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
+            }
+            let active = Some(tab.id) == self.active;
+            if active && changes.caught_up {
+                self.view.invalidate();
+            }
+            redraw |= active && (changes.screen || changes.caught_up);
+            more |= changes.more;
+            // A read-only Tab is marked in the strip.
+            labels |= changes.label || changes.control;
+            if changes.ended {
+                ended.push(tab.id);
+            } else if let Some(reason) = changes.lost {
+                lost.push((tab.id, reason));
+            }
+        }
+        for (tab, writes) in clipboard_writes {
+            self.clipboard_writes(tab, writes, surface);
+        }
+        for (tab, alerts) in alerts {
+            labels |= self.alerted(tab, &alerts);
+        }
+        for (tab, result) in ran_again {
+            self.ran_again(tab, result, surface);
+        }
+        if !downloads.is_empty() {
+            self.download_requested(downloads, surface);
+        }
+        if more {
+            // Read the rest after the next frame.
+            (self.inbox.wake())();
+        }
+        for (tab, reason) in lost {
+            let what = format!("The connection to {} was lost", self.host.name);
+            let detail = format!(
+                "{reason}\n\nThe Session keeps running on {}: open it again from the \
+                 new-tab menu.",
+                self.host.name
+            );
+            eprintln!("neno: {what}: {detail}");
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                tab.notice = format!("{what}:\n\n{detail}");
+            }
+            redraw |= Some(tab) == self.active;
+        }
+        // A Session that Ended takes its Tab with it.
+        for tab in ended {
+            if self.remove_tab(tab, surface) == Next::Close {
+                return Next::Close;
+            }
+        }
+        if labels {
+            self.show_tabs();
+            redraw = true;
+        }
+        if redraw {
+            surface.request_redraw();
+        }
+        Next::Open
+    }
+
+    /// Shows a failure that leaves the window without a Session to show.
+    fn show_failure(&mut self, what: &str, detail: &str, surface: &mut dyn Surface) {
+        eprintln!("neno: {what}: {detail}");
+        self.notice = format!("{what}:\n\n{detail}");
+        self.show_notice();
+        self.view.invalidate();
+        surface.request_redraw();
+    }
+
+    /// Puts the notice for what is shown now in the view: the active
+    /// Tab's while its Session isn't attached, else the window's.
+    fn show_notice(&mut self) {
+        let text = match self.active_tab() {
+            Some(tab) => tab.notice.clone(),
+            None => self.link_notice(),
+        };
+        self.view.set_notice(&text);
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| Some(tab.id) == self.active)
+    }
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        let active = self.active;
+        self.tabs.iter_mut().find(|tab| Some(tab.id) == active)
+    }
+
+    /// After input went to the program: the selection goes, and the
+    /// viewport may have come back to the live screen.
+    fn sent(&mut self, sent: Sent, surface: &mut dyn Surface) {
+        match sent {
+            Sent::Nothing => {}
+            Sent::Bytes => self.typed(surface),
+            Sent::BytesAndScrolled => {
+                surface.request_redraw();
+                self.typed(surface);
+            }
+        }
+    }
+}
+
+/// The active Tab's Session, while it is attached.
+fn active_session(tabs: &mut [Tab], active: Option<u64>) -> Option<&mut AttachedSession> {
+    tabs.iter_mut()
+        .find(|tab| Some(tab.id) == active)
+        .and_then(Tab::attached)
+}
+
+/// A window being closed: its Sessions are detaching.
+#[derive(Debug)]
+pub struct Closing {
+    done: Arc<AtomicBool>,
+}
+
+impl Closing {
+    /// Whether every Session has detached (or given up waiting).
+    pub fn is_done(&self) -> bool {
+        self.done.load(Ordering::Acquire)
+    }
+}

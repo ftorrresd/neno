@@ -1,0 +1,134 @@
+# Each job runs one `cargo xtask ci <job>`; run the same command locally.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "6"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci test
+
+  static-server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci static-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neno-server
+          path: target/x86_64-unknown-linux-musl/release/neno-server
+          if-no-files-found: error
+
+  # Every fuzz target for a bounded time (60 s each). A failing input is
+  # uploaded; keep it in fuzz/regressions/<target>/ (see crates/neno-fuzz).
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci fuzz
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  hosts:
+    needs: static-server
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [almalinux-8, almalinux-9, ubuntu-20.04, ubuntu-24.04, debian-11, centos-7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - uses: actions/download-artifact@v4
+        with:
+          name: neno-server
+          path: server
+      - run: cargo xtask ci hosts --server-bin server/neno-server --distro ${{ matrix.distro }}
+
+  # The compatibility matrix (ADR 0009): this Client against the oldest and
+  # newest supported release tags, each built from its tag (so the tags must
+  # be fetched), and against this tree as an older Release.
+  compat:
+    needs: static-server
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [almalinux-8, almalinux-9, ubuntu-20.04, ubuntu-24.04, debian-11, centos-7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/toolchains
+      - uses: actions/download-artifact@v4
+        with:
+          name: neno-server
+          path: server
+      - run: cargo xtask ci compat --server-bin server/neno-server --distro ${{ matrix.distro }}
+
+  # The display tests: the platform smoke tests (keys, layouts, compose, IME,
+  # clipboard text and images and file drops) and neno's window on a live
+  # Session on a container Host, on Xvfb and Weston, built in the AlmaLinux
+  # 9 builder image and run in the display image (podman). What they can't
+  # cover is in docs/release-checklist.md.
+  display:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci display
+
+  # A release (spec: "Release artifacts"), built in the AlmaLinux 9 builder
+  # image with the pinned toolchains, checked (SHA256SUMS, the manifest, the
+  # embedded neno-server's hash, release IDs, licence notices, the ELF
+  # audits) and smoke-run under Xvfb and headless Weston with every library
+  # it loads traced (target/package/<id>.smoke/dlopen.txt).
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release
+          path: |
+            target/package/*/
+            target/package/*.smoke/
+          if-no-files-found: ignore
+
+  # The spec's performance budgets on release builds (docs/performance.md
+  # names the reference machine: this runner). The report goes to the job
+  # summary; a failed budget fails the job unless docs/performance.md
+  # records it with its measurements.
+  perf:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: sudo apt-get install -y --no-install-recommends xvfb
+      - run: cargo xtask ci perf
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-report
+          path: |
+            target/perf/report.md
+            target/perf/results.tsv
+          if-no-files-found: ignore

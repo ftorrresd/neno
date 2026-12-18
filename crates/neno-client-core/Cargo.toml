@@ -1,0 +1,56 @@
+[package]
+name = "neno-client-core"
+description = "The headless neno Client: SSH, installing neno-server, Sessions and configuration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Default features: the aws-lc-rs crypto backend, statically linked; no OpenSSL.
+russh = "0.66.2"
+neno-proto = { path = "../neno-proto" }
+# The bundled Themes the `theme` setting can name.
+neno-theme = { path = "../neno-theme" }
+prost = "0.14"
+neno-vt = { path = "../neno-vt" }
+hmac = "0.13"
+# Inflates the embedded neno-server (NENO_EMBED_SERVER) when it is installed.
+miniz_oxide = "0.9"
+# The command registry, for checking the config file's `[keys]` table.
+neno-commands = { path = "../neno-commands" }
+# inotify for noticing config file saves; random Client IDs.
+rustix = { version = "1", features = ["event", "fs", "pipe", "rand"] }
+# The config file's JSON Schema is derived from the types serde reads it with.
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# ssh_config parsing (Include, Match, every OpenSSH keyword). Pinned: the
+# crate is young and still changes its API; it is used only in ssh/config.rs.
+ssh2-config = "=0.10.0"
+sha1 = "0.11"
+sha2 = "0.11"
+thiserror = "2"
+# The config file: `toml` reads it with spans (line numbers), `toml_edit`
+# changes it keeping the user's comments and formatting.
+toml = "1.2.3"
+toml_edit = "0.25"
+tokio = { version = "1.54", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+zeroize = "1.8"
+
+[build-dependencies]
+# The embedded neno-server is zlib-compressed (NENO_EMBED_SERVER).
+miniz_oxide = "0.9"
+sha2 = "0.11"
+
+[dev-dependencies]
+# Checks that the config file's JSON Schema agrees with the parser.
+jsonschema = { version = "0.66", default-features = false }
+log = { version = "0.4", features = ["std"] }
+neno-test-hosts = { path = "../neno-test-hosts" }
+tempfile = "3"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

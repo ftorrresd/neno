@@ -1,0 +1,18 @@
+FROM quay.io/centos/centos:7
+# CentOS 7 is end of life: its packages only remain on vault.centos.org.
+RUN sed -i -e 's/^mirrorlist=/#mirrorlist=/' \
+        -e 's|^#\?baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' \
+        /etc/yum.repos.d/CentOS-*.repo \
+ && yum -y install openssh-server zsh tar gzip && yum clean all
+# zsh frameworks for the zsh integration tests, pinned and checked. Keep
+# these lines the same in every Containerfile.
+ADD --checksum=sha256:6a81f128901457a26c0c263e1d913446fe474a8ba63b5d8e3b2c01e1a8df61ff \
+    https://github.com/ohmyzsh/ohmyzsh/archive/00c141115932577ef6b619e18e9238bf3ffdb283.tar.gz \
+    /tmp/neno-host/zsh/ohmyzsh.tar.gz
+ADD --checksum=sha256:c1316f3b812baa45c0f28feef8856f3e68f5f3d174c4d7253094761926208a64 \
+    https://github.com/romkatv/powerlevel10k/archive/35833ea15f14b71dbcebc7e54c104d8d56ca5268.tar.gz \
+    /tmp/neno-host/zsh/powerlevel10k.tar.gz
+COPY common/ /tmp/neno-host/
+RUN sh /tmp/neno-host/setup.sh && rm -rf /tmp/neno-host
+EXPOSE 22
+CMD ["/usr/local/sbin/neno-host-start"]

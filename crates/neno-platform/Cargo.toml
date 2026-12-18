@@ -1,0 +1,82 @@
+[package]
+name = "neno-platform"
+description = "The Client's thin layer over winit and softbuffer: windows, presenting frames, keyboard input, frame pacing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+neno-render = { path = "../neno-render" }
+neno-vt = { path = "../neno-vt" }
+# Exact pin: winit 0.31 is in beta and changes between betas. No
+# `wayland-csd-adwaita` (ADR 0015); Wayland and X11 libraries are dlopened
+# (ADR 0010).
+winit = { version = "=0.31.0-beta.5", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+# The loaders winit and softbuffer open the display libraries with, asked
+# directly by `display_libraries` so `neno --doctor` reports what they would
+# find (same versions as winit's, so nothing new is built).
+wayland-sys = { version = "0.31", features = ["client", "dlopen"] }
+x11-dl = "2.21"
+x11rb = { version = "0.14", default-features = false, features = ["allow-unsafe-code", "dl-libxcb"] }
+xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
+
+[dev-dependencies]
+# The local-shell example: a PTY without unsafe code.
+rustix = { version = "1", features = ["pty", "termios", "process", "fs", "stdio"] }
+# The X11 input test types and clicks through XTEST (pure Rust, no libX11).
+x11rb = { version = "0.14", features = ["xtest"] }
+# The dependency test reads `cargo metadata`.
+serde_json = "1"
+
+[lints]
+workspace = true
+
+# Opens real windows: needs a display and the main thread, so no libtest
+# harness. Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "display"
+harness = false
+
+# Puts text on the clipboard and reads it back through the display server.
+# Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "clipboard"
+harness = false
+
+# A window without the desktop's decorations, maximised and restored the
+# way neno's own title bar asks. Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "title_bar"
+harness = false
+
+# Starts a private Xvfb and runs itself as the app on it: no libtest
+# harness. Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "x11_input"
+harness = false
+
+# Starts a private Xvfb, drags files onto a window over XDND and runs
+# itself as the app on it. Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "x11_drop"
+harness = false
+
+[[test]]
+name = "x11_image_paste"
+harness = false
+
+# Starts a private Xvfb, covers a window with another and uncovers it, and
+# runs itself as the app on it. Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "x11_expose"
+harness = false
+
+# Starts a private Xvfb with Weston on it, types and drags there through
+# XTEST, and runs itself as the app and as a drag source on Weston.
+# Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "wayland_smoke"
+harness = false

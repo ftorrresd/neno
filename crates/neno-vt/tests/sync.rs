@@ -1,0 +1,222 @@
+//! A terminal's state can be carried to another terminal, as a libghostty-vt
+//! snapshot or as plain terminal output, and a semantic digest tells whether
+//! two terminals show the same thing.
+
+use neno_vt::{Terminal, TerminalOptions};
+
+/// A shell-like session: styled prompt lines, enough output to scroll, a
+/// title, a working directory, bracketed paste on, and the cursor after a
+/// half-typed command.
+fn busy_terminal(cols: u16, rows: u16) -> Terminal {
+    let mut terminal = Terminal::new(cols, rows).unwrap();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"\x1b]2;build on host\x07\x1b]7;file://host/home/me/src\x1b\\");
+    for n in 0..60 {
+        bytes.extend_from_slice(
+            format!("\x1b[1;32m$\x1b[0m make step-{n}\r\n\x1b[33mwarning\x1b[0m: number {n}\r\n")
+                .as_bytes(),
+        );
+    }
+    bytes
+        .extend_from_slice(b"a line long enough to wrap past the right margin of the terminal\r\n");
+    bytes.extend_from_slice(b"\x1b[?2004h\x1b[1;32m$\x1b[0m git sta");
+    terminal.write(&bytes);
+    terminal
+}
+
+#[test]
+fn a_terminal_restored_from_a_snapshot_matches_the_original() {
+    let original = busy_terminal(40, 10);
+
+    let snapshot = original.snapshot().unwrap();
+    let restored = Terminal::from_snapshot(&snapshot, &TerminalOptions::default()).unwrap();
+
+    assert_eq!(
+        restored.screen_text().unwrap(),
+        original.screen_text().unwrap()
+    );
+    assert_eq!(restored.scrollback_rows(), original.scrollback_rows());
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+#[test]
+fn a_snapshot_taken_mid_sequence_continues_the_sequence() {
+    let mut original = Terminal::new(20, 4).unwrap();
+    // Half of "set bold": the snapshot must remember the unfinished CSI.
+    original.write(b"plain \x1b[1");
+
+    let mut restored =
+        Terminal::from_snapshot(&original.snapshot().unwrap(), &TerminalOptions::default())
+            .unwrap();
+    original.write(b"mbold");
+    restored.write(b"mbold");
+
+    assert_eq!(restored.screen_text().unwrap(), "plain bold");
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+#[test]
+fn a_damaged_snapshot_is_refused() {
+    let snapshot = busy_terminal(40, 10).snapshot().unwrap();
+
+    let truncated = &snapshot[..snapshot.len() / 2];
+    assert!(Terminal::from_snapshot(truncated, &TerminalOptions::default()).is_err());
+    assert!(Terminal::from_snapshot(b"not a snapshot", &TerminalOptions::default()).is_err());
+}
+
+#[test]
+fn terminals_that_show_different_things_have_different_digests() {
+    let digest_of = |bytes: &[u8]| {
+        let mut terminal = Terminal::new(20, 4).unwrap();
+        terminal.write(bytes);
+        terminal.semantic_digest().unwrap()
+    };
+
+    let plain = digest_of(b"hello");
+    assert_eq!(plain, digest_of(b"hello"));
+    assert_ne!(plain, digest_of(b"hellO"), "different text");
+    assert_ne!(plain, digest_of(b"\x1b[1mhello"), "different style");
+    assert_ne!(
+        plain,
+        digest_of(b"hello\x1b[D"),
+        "different cursor position"
+    );
+    assert_ne!(
+        plain,
+        digest_of(b"hello\x1b]2;title\x07"),
+        "different title"
+    );
+    assert_ne!(plain, digest_of(b"hello\x1b[?2004h"), "different mode");
+    assert_ne!(
+        plain,
+        digest_of(b"\r\nhello\x1b[A\x1b[A"),
+        "text on another row"
+    );
+}
+
+/// A new terminal of the same size, fed `original`'s plain terminal output.
+fn replay_plain_output(original: &Terminal, cols: u16, rows: u16) -> Terminal {
+    let mut replica = Terminal::new(cols, rows).unwrap();
+    replica.write(&original.plain_terminal_output().unwrap());
+    replica
+}
+
+#[test]
+fn a_terminal_fed_the_plain_terminal_output_matches_the_original() {
+    let original = busy_terminal(40, 10);
+
+    let replica = replay_plain_output(&original, 40, 10);
+
+    assert_eq!(
+        replica.screen_text().unwrap(),
+        original.screen_text().unwrap()
+    );
+    assert_eq!(replica.scrollback_rows(), original.scrollback_rows());
+    assert_eq!(
+        replica.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+#[test]
+fn plain_terminal_output_keeps_blank_rows_colours_and_scroll_regions() {
+    let mut original = Terminal::new(30, 8).unwrap();
+    original.write(
+        b"top\r\n\r\n\r\n\x1b[44m  blue  \x1b[0m\r\n\x1b]4;1;rgb:12/34/56\x1b\\\x1b]11;rgb:10/10/10\x1b\\\
+          \x1b[2;6r\x1b[3;4H\x1b[4 q\x1b]8;;https://example.com\x1b\\link",
+    );
+
+    let replica = replay_plain_output(&original, 30, 8);
+
+    assert_eq!(
+        replica.screen_text().unwrap(),
+        original.screen_text().unwrap()
+    );
+    assert_eq!(
+        replica.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+#[test]
+fn plain_terminal_output_ends_inside_an_unfinished_sequence_like_the_original() {
+    let mut original = Terminal::new(20, 4).unwrap();
+    original.write("plain \x1b[1".as_bytes());
+
+    let mut replica = replay_plain_output(&original, 20, 4);
+    original.write(b"mbold \xe2\x82");
+    replica.write(b"mbold \xe2\x82");
+    original.write(b"\xac");
+    replica.write(b"\xac");
+
+    assert_eq!(replica.screen_text().unwrap(), "plain bold \u{20ac}");
+    assert_eq!(
+        replica.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+#[test]
+fn plain_terminal_output_shows_a_full_screen_program_but_not_what_is_behind_it() {
+    let mut original = Terminal::new(30, 6).unwrap();
+    original.write(b"$ ls\r\nfile\r\n$ vim\x1b[?1049h\x1b[H\x1b[2J~\r\n~\r\n\x1b[6;1H-- INSERT --");
+
+    let mut replica = replay_plain_output(&original, 30, 6);
+
+    assert_eq!(
+        replica.screen_text().unwrap(),
+        original.screen_text().unwrap()
+    );
+    assert_eq!(
+        replica.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+    // Leaving the program shows the shell's screen again, which only the
+    // original still has.
+    original.write(b"\x1b[?1049l");
+    replica.write(b"\x1b[?1049l");
+    assert_eq!(original.screen_text().unwrap(), "$ ls\nfile\n$ vim");
+    assert_ne!(
+        replica.screen_text().unwrap(),
+        original.screen_text().unwrap()
+    );
+}
+
+/// Found by fuzzing (`crates/neno-fuzz`, target `terminal`): on the
+/// alternate screen of a terminal that was narrowed, a row that wrapped
+/// before a snapshot is resized differently in the restored terminal than
+/// in the original, so a replica
+/// that caught up by snapshot no longer agrees with the worker after the
+/// Session widens. A libghostty-vt 1.1.0 behaviour neno can't change; the
+/// fuzz target stops comparing a replica after such a resize. Run with
+/// `--ignored` after moving the libghostty-vt pin: once this passes, drop
+/// that exception in `crates/neno-fuzz/src/terminal.rs`.
+#[test]
+#[ignore = "libghostty-vt 1.1.0: a restored alternate screen resizes its wrapped rows differently"]
+fn a_restored_alternate_screen_resizes_like_the_original() {
+    let mut original = Terminal::new(80, 24).unwrap();
+    original.write(b"\x1b[?1049h");
+    original.resize(28, 24).unwrap();
+    original.write(b"0123456789012345678901234567890123456789");
+    let mut restored =
+        Terminal::from_snapshot(&original.snapshot().unwrap(), &TerminalOptions::default())
+            .unwrap();
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+
+    original.resize(40, 24).unwrap();
+    restored.resize(40, 24).unwrap();
+
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}

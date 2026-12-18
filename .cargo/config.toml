@@ -1,0 +1,7 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[env]
+# C code built for the static neno-server (mimalloc) is compiled by `zig cc`
+# against Zig's musl headers, through this wrapper.
+CC_x86_64_unknown_linux_musl = { value = "tools/zig-cc-x86_64-linux-musl", relative = true }

@@ -1,0 +1,71 @@
+[package]
+name = "neno"
+description = "The neno Client: a desktop terminal whose shells live on remote Hosts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The library is the Client's desktop app (`neno::app`), so tests can drive
+# it; the binary is its command line.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "neno"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+# Inflates the licence notices built in by `cargo xtask package`.
+miniz_oxide = "0.9"
+neno-client-core = { path = "../neno-client-core" }
+# Commands and the keys bound to them.
+neno-commands = { path = "../neno-commands" }
+neno-platform = { path = "../neno-platform" }
+neno-proto = { path = "../neno-proto" }
+neno-render = { path = "../neno-render" }
+neno-theme = { path = "../neno-theme" }
+neno-vt = { path = "../neno-vt" }
+serde_json = "1"
+# `neno embedded-server` hashes the inflated neno-server.
+sha2 = "0.11"
+# The client core's runtime: SSH, bridges and Sessions run on its threads
+# while the event loop owns the windows.
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+# The licence notices are built in compressed (NENO_LICENSES).
+miniz_oxide = "0.9"
+
+[dev-dependencies]
+neno-test-hosts = { path = "../neno-test-hosts" }
+tempfile = "3"
+# The perf test watches for the first frame over X11 (pure Rust).
+x11rb = { version = "0.14", features = ["xtest"] }
+
+[lints]
+workspace = true
+
+# Opens real windows on the display in the environment: needs the main
+# thread, so no libtest harness. Skipped unless NENO_DISPLAY_TESTS=1 and
+# NENO_CONTAINER_TESTS=1.
+[[test]]
+name = "display"
+harness = false
+
+# The performance budgets (`cargo xtask ci perf`): starts its own Xvfb and
+# a container Host. Skipped unless NENO_PERF_TESTS=1.
+[[test]]
+name = "perf"
+harness = false
+
+# The walkthrough (`cargo xtask ci walkthrough`): the real `neno` on its own
+# Xvfb against container Hosts, driven through XTEST and XDND, with
+# screenshots. Skipped unless NENO_WALKTHROUGH_TESTS=1, NENO_DISPLAY_TESTS=1
+# and NENO_CONTAINER_TESTS=1.
+[[test]]
+name = "walkthrough"
+path = "tests/walkthrough/main.rs"
+harness = false

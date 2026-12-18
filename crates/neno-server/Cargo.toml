@@ -1,0 +1,41 @@
+[package]
+name = "neno-server"
+description = "The remote half of neno: Session workers, the bridge and Transfers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1.5"
+# no_thp: with transparent huge pages an idle worker's heap grows in 2 MiB
+# steps (10-14 MB RSS instead of 4.5 MB; the budget is 10 MiB).
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+miniz_oxide = "0.9"
+neno-proto = { path = "../neno-proto" }
+neno-vt = { path = "../neno-vt" }
+nix = { version = "0.32", default-features = false }
+rustix = { version = "1", features = ["event", "fs", "process", "pty", "termios", "net", "rand", "stdio", "system"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+signal-hook = { version = "0.4", default-features = false }
+tokio = { version = "1", features = ["rt", "net", "io-util", "io-std", "process", "signal", "time", "sync", "macros"] }
+
+[lints]
+workspace = true
+
+[build-dependencies]
+# The licence notices are built in compressed (NENO_LICENSES).
+miniz_oxide = "0.9"
+
+[dev-dependencies]
+neno-client-core = { path = "../neno-client-core" }
+neno-test-hosts = { path = "../neno-test-hosts" }
+neno-theme = { path = "../neno-theme" }
+neno-vt = { path = "../neno-vt" }
+# Paused clocks in unit tests.
+tokio = { version = "1", features = ["test-util"] }
+rustix = { version = "1", features = ["net", "process", "pty", "termios", "fs"] }
