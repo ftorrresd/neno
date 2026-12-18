@@ -15,14 +15,13 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
-//! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
-//! - `run_again.rs`: "Run Recipe commands again".
 //! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
 //!   coming back when neno starts.
 //! - `login.rs`: the Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
 //! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
+//! - `run_again.rs`: "Run Recipe commands again".
 //! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
 //!   paths typed into that Tab's Session (Drops).
 
