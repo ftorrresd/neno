@@ -1,5 +1,5 @@
-//! Alerts in the window (Seam 2, no display): a Session that rings the bell
-//! or sends a notification sequence marks its Tab and sends a desktop
+//! Alerts in the window (Seam 2, no display): a Session that rings the bell,
+//! sends a notification sequence or has a Recipe command fail marks its Tab and sends a desktop
 //! notification, unless the user is looking at that Tab; a detached
 //! Session with an Alert is marked in the new-tab menu; viewing the
 //! Session clears its marker.
@@ -259,4 +259,135 @@ fn a_detached_session_with_an_alert_is_marked_in_the_new_tab_menu() {
         window.pump_for(Duration::from_millis(100));
     };
     assert!(rows.contains(&("agent".to_owned(), false)), "{rows:?}");
+}
+
+// Recipe failures (recipes 08). The Recipe GUI aside, a Session a Recipe
+// created is one made with commands and a Recipe link; its worker types
+// the commands and raises an Alert when one fails, and the window shows
+// that Alert like any other.
+
+/// Starts a detached Session named `name`, created by Recipe `dev`'s Tab
+/// `name` with `commands`, as a Client opening that Recipe would.
+fn create_recipe_session(window: &Window, name: &str, commands: &[&str]) {
+    let mut command = Command::new(server_bin());
+    command.args([
+        "session", "create", "--name", name, "--recipe", "dev", "--tab", name,
+    ]);
+    for c in commands {
+        command.args(["--command", c]);
+    }
+    let output = command
+        .env_clear()
+        .envs(window.host.env())
+        .output()
+        .expect("run neno-server session create");
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// Opens the new-tab menu and attaches Session `name` in a Tab of its own,
+/// which becomes the active Tab.
+fn attach_from_menu(window: &mut Window, name: &str) {
+    let tabs = window.connection().ui().title_bar().tabs().len();
+    let rows = open_menu(window);
+    let index = rows
+        .iter()
+        .position(|(title, _)| title == name)
+        .unwrap_or_else(|| panic!("no {name} in {rows:?}"));
+    click_menu_item(window, index);
+    window.wait_until("a Tab on the Session", |w| {
+        w.connection().ui().title_bar().tabs().len() == tabs + 1
+    });
+}
+
+/// A command that waits for `~/go`, then fails with status 3.
+const WAIT_THEN_FAIL: &str = "until [ -e ~/go ]; do sleep 0.05; done; echo failing; (exit 3)";
+
+fn go(window: &Window) {
+    std::fs::write(window.host.home.join("go"), "").unwrap();
+}
+
+#[test]
+fn a_failed_recipe_command_in_a_background_tab_marks_it_and_tells_the_desktop() {
+    let mut window = window();
+    create_recipe_session(&window, "web", &[WAIT_THEN_FAIL, "echo never"]);
+    attach_from_menu(&mut window, "web");
+    assert_eq!(active(&window), Some(1));
+    // The worker typed the command; the user moves to the first Tab.
+    window.wait_for_text("until [ -e");
+    ctrl_page(&mut window, Key::PageUp);
+    assert_eq!(active(&window), Some(0));
+
+    go(&window);
+    window.wait_until("the Recipe Tab's marker", |w| markers(w) == [false, true]);
+    let notified = window.notified();
+    assert_eq!(notified.len(), 1, "{notified:?}");
+    assert_eq!(notified[0].summary, "web on lab");
+    assert_eq!(
+        notified[0].body,
+        format!(
+            "A command failed: `{WAIT_THEN_FAIL}` exited with status 3. \
+             The command after it was not run."
+        )
+    );
+
+    // Viewing it clears the marker, and the rest never ran.
+    ctrl_page(&mut window, Key::PageDown);
+    assert_eq!(active(&window), Some(1));
+    assert_eq!(markers(&window), [false, false]);
+    window.pump_for(Duration::from_millis(300));
+    assert!(!window.shown().contains("never"), "{}", window.shown());
+    assert_eq!(window.notified().len(), 1);
+}
+
+#[test]
+fn a_failed_recipe_command_in_the_tab_being_looked_at_raises_no_alert() {
+    let mut window = window();
+    create_recipe_session(&window, "web", &[WAIT_THEN_FAIL]);
+    attach_from_menu(&mut window, "web");
+    window.wait_for_text("until [ -e");
+
+    go(&window);
+    window.wait_for_text("failing");
+    window.pump_for(Duration::from_millis(500));
+    assert_eq!(markers(&window), [false, false]);
+    assert!(window.notified().is_empty(), "{:?}", window.notified());
+}
+
+#[test]
+fn a_detached_session_whose_recipe_command_failed_is_marked_in_the_new_tab_menu() {
+    let mut window = window();
+    create_recipe_session(&window, "setup", &["true", "(exit 4)", "echo never"]);
+    window.host.create_session("quiet");
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let sessions = window.host.sessions();
+        let setup = sessions.iter().find(|s| s["name"] == "setup").unwrap();
+        if let Some(alert) = setup["alerts"].as_array().and_then(|a| a.first()) {
+            assert_eq!(alert["command_failed"]["command"], "(exit 4)");
+            assert_eq!(alert["command_failed"]["exit_status"], 4);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "no Alert remembered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let rows = open_menu(&mut window);
+    assert!(rows.contains(&("setup".to_owned(), true)), "{rows:?}");
+    assert!(rows.contains(&("quiet".to_owned(), false)), "{rows:?}");
+
+    // Viewing it: the Alert it delivers is for the Tab being looked at, so
+    // no marker and no notification, and the Host forgets it.
+    key(&mut window, press(Key::Escape, "", None));
+    attach_from_menu(&mut window, "setup");
+    window.wait_for_text("(exit 4)");
+    window.pump_for(Duration::from_millis(300));
+    assert_eq!(markers(&window), [false, false]);
+    assert!(window.notified().is_empty(), "{:?}", window.notified());
+    assert!(
+        window
+            .host
+            .sessions()
+            .iter()
+            .all(|s| s["alerts"].as_array().is_none_or(|a| a.is_empty()))
+    );
 }
