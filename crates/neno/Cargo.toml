@@ -43,7 +43,7 @@ miniz_oxide = "0.9"
 neno-test-hosts = { path = "../neno-test-hosts" }
 tempfile = "3"
 # The perf test watches for the first frame over X11 (pure Rust).
-x11rb = "0.14"
+x11rb = { version = "0.14", features = ["xtest"] }
 
 [lints]
 workspace = true
@@ -59,4 +59,13 @@ harness = false
 # a container Host. Skipped unless NENO_PERF_TESTS=1.
 [[test]]
 name = "perf"
+harness = false
+
+# The walkthrough (`cargo xtask ci walkthrough`): the real `neno` on its own
+# Xvfb against container Hosts, driven through XTEST and XDND, with
+# screenshots. Skipped unless NENO_WALKTHROUGH_TESTS=1, NENO_DISPLAY_TESTS=1
+# and NENO_CONTAINER_TESTS=1.
+[[test]]
+name = "walkthrough"
+path = "tests/walkthrough/main.rs"
 harness = false
