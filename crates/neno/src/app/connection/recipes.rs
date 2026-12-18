@@ -37,7 +37,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use neno_client_core::bridge::{NewSession, RecipeLink, SessionSummary};
+use neno_client_core::bridge::{NewSession, RecipeLink, RecipeSession, SessionSummary};
 use neno_client_core::config::{Config, Recipe, RecipeTab};
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::recipes::{HostTabs, approval_hash, recipe_session, runs_commands};
@@ -137,12 +137,12 @@ const ATTEMPTS: u32 = 5;
 /// Finds or creates a Tab's Session. When the link drops midway, it
 /// waits until the Host's Connection is back and tries again (opening is
 /// idempotent); `Err` once it gives up or the Connection is disconnected.
-async fn open_session(link: &HostLink, new: &NewSession) -> Result<SessionSummary, String> {
+async fn open_session(link: &HostLink, new: &NewSession) -> Result<RecipeSession, String> {
     let mut attempt = 0;
     loop {
         attempt += 1;
         let error = match link.open_recipe_session(new).await {
-            Ok(found) => return Ok(found.session),
+            Ok(found) => return Ok(found),
             Err(error) => error,
         };
         let connection = link.connection();
@@ -316,8 +316,12 @@ impl Connection {
         let (cols, rows) = (self.grid.cols, self.grid.rows);
         let recipe = part.recipe.name.clone();
         let tabs = part.tabs.clone();
+        // Nobody chose to leave the commands out: the listing said no Tab
+        // with commands would be created.
+        let unchosen = !run && part.answer != Some(RecipeAnswer::OpenWithoutRunning);
         let task = self.core.runtime.spawn(async move {
             let mut sessions = Vec::new();
+            let mut unrun = Vec::new();
             let mut error = None;
             for tab in tabs {
                 let new = NewSession {
@@ -338,7 +342,12 @@ impl Connection {
                     }),
                 };
                 match open_session(&link, &new).await {
-                    Ok(found) => sessions.push(found),
+                    Ok(found) => {
+                        if unchosen && found.created && !tab.commands.is_empty() {
+                            unrun.push(tab.name.clone());
+                        }
+                        sessions.push(found.session);
+                    }
                     Err(message) => {
                         error = Some(format!("the Tab {}: {message}", tab.name));
                         break;
@@ -349,6 +358,7 @@ impl Connection {
                 part: number,
                 sessions,
                 error,
+                unrun,
             });
         });
         part.stage = Stage::Opening(task.abort_handle());
@@ -456,6 +466,7 @@ impl Connection {
         number: u64,
         sessions: Vec<SessionSummary>,
         error: Option<String>,
+        unrun: Vec<String>,
         surface: &mut dyn Surface,
     ) {
         let Some(index) = self.recipe_parts.iter().position(|p| p.number == number) else {
@@ -494,6 +505,15 @@ impl Connection {
         if part.focus.is_some() {
             surface.focus();
         }
+        if !unrun.is_empty() {
+            let text = unrun_notice(&part.recipe.name, &unrun);
+            let id = self.next_banner;
+            self.next_banner += 1;
+            self.show_banner(
+                Banner::new(id, BannerKind::Info, text).dismissible(),
+                surface,
+            );
+        }
         if let Some(error) = error {
             let what = format!(
                 "Recipe {} couldn't open all its Tabs on {}",
@@ -531,6 +551,19 @@ impl Connection {
     }
 }
 
+/// What a window says of Tabs of `recipe` that were created without their
+/// commands, though nobody chose that.
+fn unrun_notice(recipe: &str, tabs: &[String]) -> String {
+    let (which, their, sessions) = match tabs {
+        [tab] => (format!("Tab {tab}"), "its", "Session"),
+        _ => (format!("Tabs {}", tabs.join(", ")), "their", "Sessions"),
+    };
+    format!(
+        "Recipe {recipe}'s {which} started without running {their} commands: {their} \
+         {sessions} ended while the Recipe opened. \"Run Recipe commands again\" runs them."
+    )
+}
+
 /// The approval dialog for `recipe`'s commands: every Tab's Host, starting
 /// directory and commands.
 fn approval_dialog(recipe: &Recipe) -> Dialog {
@@ -566,4 +599,23 @@ pub(super) fn recipe_listing(recipe: &Recipe) -> String {
         }
     }
     detail
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unrun_notice;
+
+    #[test]
+    fn the_notice_names_the_tabs_whose_commands_did_not_run() {
+        assert_eq!(
+            unrun_notice("api", &["server".to_owned()]),
+            "Recipe api's Tab server started without running its commands: its Session ended \
+             while the Recipe opened. \"Run Recipe commands again\" runs them."
+        );
+        assert_eq!(
+            unrun_notice("api", &["server".to_owned(), "logs".to_owned()]),
+            "Recipe api's Tabs server, logs started without running their commands: their \
+             Sessions ended while the Recipe opened. \"Run Recipe commands again\" runs them."
+        );
+    }
 }

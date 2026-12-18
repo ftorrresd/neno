@@ -680,7 +680,8 @@ impl Connection {
                     part,
                     sessions,
                     error,
-                } => self.recipe_sessions(part, sessions, error, surface),
+                    unrun,
+                } => self.recipe_sessions(part, sessions, error, unrun, surface),
                 Message::TerminateChecked {
                     tab,
                     session_id,
