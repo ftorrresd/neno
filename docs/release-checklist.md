@@ -219,6 +219,16 @@ question when the window opens, once. Reboot the Host while a Session ran
 `top`: on reconnecting, the Session comes back Recovered, under a banner,
 with its screen and a new prompt in its last directory (tickets 28, 30).
 
+### E5. A Session left detached overnight is still there and attaches with its shell
+
+In the evening, note `echo $$` in a Session on `testhost`, run
+`vim notes.txt` there and close the window (the Host keeps running; the
+laptop may sleep). The next morning, `neno --connect testhost`: the Session
+is listed as running and unattached, not Interrupted or Ended; attaching
+shows vim's screen as it was, and `:q` gives back the same shell (`echo $$`
+prints the same PID). No test waits that long with a single idle timer
+(MVP 06).
+
 ### N1. Alerts and notifications
 
 In a Tab you're not looking at (another Tab in front): `sleep 3; printf '\a'`.
