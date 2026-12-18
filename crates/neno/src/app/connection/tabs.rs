@@ -301,7 +301,9 @@ impl Connection {
 
     /// A button of the open dialog.
     pub(super) fn dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
-        if self.login_dialog_pressed(Some(button), surface) {
+        if self.login_dialog_pressed(Some(button), surface)
+            || self.drop_question_answered(button, surface)
+        {
             return;
         }
         if self.asking_pressed(button, surface) {
@@ -325,6 +327,7 @@ impl Connection {
             return;
         }
         self.renaming = None;
+        self.drops.question = None;
         self.view.ui_mut().close_overlay();
         surface.request_redraw();
     }

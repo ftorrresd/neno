@@ -38,7 +38,7 @@ pub struct LocalHost {
     pub home: PathBuf,
     runtime_dir: PathBuf,
     state_home: PathBuf,
-    cache_home: PathBuf,
+    pub cache_home: PathBuf,
     server: PathBuf,
 }
 

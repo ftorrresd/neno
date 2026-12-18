@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::files::{self, IfExists, PlaceError};
 use super::{Flow, Received, Server, invalid, io_error, unexpected};
+use crate::drops;
 use crate::layout::ensure_private_dir;
 use crate::record::SessionId;
 use crate::storage;
@@ -295,14 +296,26 @@ fn drops_destination(
         ));
     }
     let name = files::check_name(request.name.as_bytes()).map_err(|e| invalid(request_id, e))?;
-    let dir = layout.drops_dir(&session);
-    ensure_private_dir(&dir).map_err(|error| {
-        io_error(
-            request_id,
-            &format!("cannot create {}", dir.display()),
-            &error,
-        )
-    })?;
+    let dir = if drops::is_top(&request.drop_folder) {
+        let dir = layout.drops_dir(&session);
+        ensure_private_dir(&dir).map_err(|error| {
+            io_error(
+                request_id,
+                &format!("cannot create {}", dir.display()),
+                &error,
+            )
+        })?;
+        dir
+    } else {
+        let partial = files::partial_name(&request.transfer_id);
+        let new = request.drop_folder_new.then_some(partial.as_str());
+        drops::folder(layout, &session, &request.drop_folder, new).map_err(|error| {
+            invalid(
+                request_id,
+                format!("cannot make the Drop's folder: {error}"),
+            )
+        })?
+    };
     Ok((dir, name.to_owned()))
 }
 

@@ -45,7 +45,7 @@ use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use neno_proto::{
     Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
@@ -62,7 +62,7 @@ use crate::moving::{MoveError, move_session};
 use crate::record::{SessionId, SessionRecord, session_name};
 use crate::release::ReleaseIdentity;
 use crate::sessions::{self, Interruption, RequestError, SessionSummary, State};
-use crate::{recipe, recover, releases, storage, worker};
+use crate::{drops, recipe, recover, releases, storage, worker};
 
 /// How long a worker may take to answer the bridge's `Hello`.
 const WORKER_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -160,6 +160,12 @@ fn serve(shared: &Arc<Shared>, mut input: BufReader<File>) -> ExitCode {
                 shared
                     .output
                     .send(&Envelope::request(request_id, Body::Hello(own_hello())));
+                // A Client connected: nothing else cleans up old Drops
+                // (ADR 0001). Off the channel's way.
+                if let Ok(layout) = &shared.layout {
+                    let layout = layout.clone();
+                    thread::spawn(move || drops::clean_up(&layout, SystemTime::now()));
+                }
                 peer = Some((hello, frame));
                 None
             }
