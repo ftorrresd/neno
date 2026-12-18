@@ -334,7 +334,6 @@ impl Terminal {
         let result = (|| {
             let emit = ffi::GHOSTTY_FORMATTER_FORMAT_PLAIN;
             let yes = true;
-            let unwrap = unwrap;
             // SAFETY: `formatter` is live, each value has its option's
             // documented type and is copied, and `selection` was read from
             // this terminal with nothing changing it since.
