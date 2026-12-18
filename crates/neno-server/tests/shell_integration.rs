@@ -227,7 +227,13 @@ fn history_keeps_timestamps_and_a_profile_that_appends_history_itself() {
 
     run_commands(&sandbox, &session, &mut attacher, &["echo one", "echo two"]);
 
-    let history = fs::read_to_string(sandbox.home.join(".my_history")).unwrap();
+    // The profile's own `history -a` appends the last command when bash
+    // draws the next prompt, which may come after neno has seen the prompt.
+    let history = common::wait_for("the profile's history -a to write echo two", || {
+        fs::read_to_string(sandbox.home.join(".my_history"))
+            .ok()
+            .filter(|history| history.lines().any(|line| line == "echo two"))
+    });
     let commands: Vec<&str> = history
         .lines()
         .filter(|line| !line.starts_with('#'))
