@@ -128,7 +128,7 @@ pub fn ci_compat(args: &[&str]) -> Result<(), String> {
     .ok_or_else(|| format!("{FLOOR_SOURCE} declares no OLDEST_SUPPORTED_SERVER"))?;
     let releases = option_value(args, "--release");
     let tags = if releases.is_empty() {
-        release_tags()?
+        release_tags(&workspace_root())?
     } else {
         releases
             .iter()
@@ -170,7 +170,12 @@ pub fn ci_compat(args: &[&str]) -> Result<(), String> {
                 revision,
                 release_id,
             } => {
-                let (tree, bin) = build_tag(revision, release_id)?;
+                let (tree, bin) = build_tag(
+                    &workspace_root(),
+                    &target_dir().join("compat"),
+                    revision,
+                    release_id,
+                )?;
                 run_container_tests(COMPAT_TESTS, &server, Some(&bin), &distros)?;
                 // The release's own older Client against this tree's Release.
                 let mut command = tree_command(&tree);
@@ -212,10 +217,10 @@ fn floor(source: &str) -> Option<String> {
     })
 }
 
-/// The release tags of the repository, as (tag, Release ID).
-fn release_tags() -> Result<Vec<(String, String)>, String> {
+/// The release tags of the repository `repo`, as (tag, Release ID).
+fn release_tags(repo: &Path) -> Result<Vec<(String, String)>, String> {
     let output = Command::new("git")
-        .current_dir(workspace_root())
+        .current_dir(repo)
         .args(["tag", "--list", "v*"])
         .output()
         .map_err(|e| format!("running git tag: {e}"))?;
@@ -259,11 +264,20 @@ fn executable(path: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Builds `neno-server` from `revision` as Release `release_id`, unless
-/// it already is: returns the tree and the binary.
-fn build_tag(revision: &str, release_id: &str) -> Result<(PathBuf, PathBuf), String> {
-    let commit = git_output(&["rev-parse", "--verify", &format!("{revision}^{{commit}}")])?;
-    let dir = target_dir().join("compat").join(release_id);
+/// Builds `neno-server` from `revision` of the repository `repo` as
+/// Release `release_id` into `compat_dir/<release_id>/` (`target/compat`),
+/// unless it already is: returns the tree and the binary.
+fn build_tag(
+    repo: &Path,
+    compat_dir: &Path,
+    revision: &str,
+    release_id: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    let commit = git_output(
+        repo,
+        &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
+    )?;
+    let dir = compat_dir.join(release_id);
     let tree = dir.join("src");
     let bin = dir.join("neno-server");
     let stamp = dir.join("commit");
@@ -273,7 +287,7 @@ fn build_tag(revision: &str, release_id: &str) -> Result<(PathBuf, PathBuf), Str
             fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         fs::create_dir_all(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
-        extract(&commit, &tree)?;
+        extract(repo, &commit, &tree)?;
         fs::write(&stamp, &commit).map_err(|e| format!("{}: {e}", stamp.display()))?;
     }
     if bin.exists() && release_id_of_binary(&bin).is_ok_and(|id| id == release_id) {
@@ -325,10 +339,10 @@ fn tree_command(tree: &Path) -> Command {
     command
 }
 
-/// Writes `commit`'s files into `tree`.
-fn extract(commit: &str, tree: &Path) -> Result<(), String> {
+/// Writes `commit`'s files of the repository `repo` into `tree`.
+fn extract(repo: &Path, commit: &str, tree: &Path) -> Result<(), String> {
     let mut archive = Command::new("git")
-        .current_dir(workspace_root())
+        .current_dir(repo)
         .args(["archive", "--format=tar", commit])
         .stdout(Stdio::piped())
         .spawn()
@@ -352,9 +366,9 @@ fn extract(commit: &str, tree: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn git_output(args: &[&str]) -> Result<String, String> {
+fn git_output(repo: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
-        .current_dir(workspace_root())
+        .current_dir(repo)
         .args(args)
         .output()
         .map_err(|e| format!("running git: {e}"))?;
@@ -461,5 +475,119 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A fake tree's `cargo xtask build-server --release-id ID`: writes a
+    /// `neno-server` whose `version` reports `REPORTED` with `ID` replaced,
+    /// and prints its path, as the real one does.
+    const FAKE_XTASK: &str = r##"use std::os::unix::fs::PermissionsExt;
+const REPORTED: &str = "ID";
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    assert_eq!(args[..2], ["build-server", "--release-id"]);
+    let id = &args[2];
+    let dir = format!("target/release-ids/{id}");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = format!("{dir}/neno-server");
+    let script = format!("#!/bin/sh\necho 'release-id: {}'\n", REPORTED.replace("ID", id));
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    println!("{path}");
+}
+"##;
+
+    fn git(repo: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .current_dir(repo)
+            .args([
+                "-c",
+                "user.name=neno test",
+                "-c",
+                "user.email=test@neno.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+            ])
+            .args(args)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// `ci compat`'s path for a release tag, end to end in a scratch
+    /// repository whose tree is a stand-in for neno's (its own `cargo
+    /// xtask build-server`): the tag is found, the matrix takes it, the
+    /// tag's commit (not HEAD) is extracted and built by its own tree as
+    /// that Release, the binary is checked and then reused, and a Release
+    /// that reports another ID is refused.
+    #[test]
+    fn a_release_tag_is_found_and_built_from_its_own_tree() {
+        let scratch = target_dir()
+            .join("compat-test")
+            .join(std::process::id().to_string());
+        let _ = fs::remove_dir_all(&scratch);
+        let repo = scratch.join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::create_dir_all(repo.join(".cargo")).unwrap();
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"fake-xtask\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join(".cargo/config.toml"),
+            "[alias]\nxtask = \"run --quiet --\"\n",
+        )
+        .unwrap();
+        fs::write(repo.join(".gitignore"), "/target\n").unwrap();
+        // As in neno's own repository: whatever core.autocrlf says.
+        fs::write(repo.join(".gitattributes"), "* text=auto eol=lf\n").unwrap();
+        fs::write(repo.join("src/main.rs"), FAKE_XTASK).unwrap();
+        git(&repo, &["init", "--quiet"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "release"]);
+        git(&repo, &["tag", "v0.0.1"]);
+        git(&repo, &["tag", "not-a-release"]);
+        // HEAD moves on: building it would report another Release.
+        fs::write(
+            repo.join("src/main.rs"),
+            FAKE_XTASK.replace("REPORTED: &str = \"ID\"", "REPORTED: &str = \"from-head\""),
+        )
+        .unwrap();
+        git(&repo, &["commit", "--quiet", "-am", "after the release"]);
+
+        let tags = release_tags(&repo).unwrap();
+        assert_eq!(tags, [("v0.0.1".to_owned(), "0.0.1".to_owned())]);
+        let matrix = plan(&tags, "0.1.0-dev", "0.0.1");
+        assert_eq!(matrix.older, [Older::Tree, tag("0.0.1")]);
+
+        let compat = scratch.join("compat");
+        let (tree, bin) = build_tag(&repo, &compat, "v0.0.1", "0.0.1").unwrap();
+        assert_eq!(tree, compat.join("0.0.1/src"));
+        assert_eq!(bin, compat.join("0.0.1/neno-server").canonicalize().unwrap());
+        assert_eq!(release_id_of_binary(&bin).unwrap(), "0.0.1");
+        assert_eq!(
+            fs::read_to_string(tree.join("src/main.rs")).unwrap(),
+            FAKE_XTASK,
+            "the tag's commit, not HEAD, is extracted"
+        );
+        let built = fs::metadata(&bin).unwrap().modified().unwrap();
+
+        let (_, again) = build_tag(&repo, &compat, "v0.0.1", "0.0.1").unwrap();
+        assert_eq!(again, bin);
+        assert_eq!(
+            fs::metadata(&again).unwrap().modified().unwrap(),
+            built,
+            "an unchanged tag's Release is reused"
+        );
+
+        let refused = build_tag(&repo, &compat, "HEAD", "0.0.2").unwrap_err();
+        assert!(
+            refused.contains("built Release from-head, not 0.0.2"),
+            "{refused}"
+        );
+        fs::remove_dir_all(&scratch).unwrap();
     }
 }
