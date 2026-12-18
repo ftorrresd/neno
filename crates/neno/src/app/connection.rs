@@ -723,7 +723,6 @@ impl Connection {
                     .is_some_and(|session| session.is_attached() && !session.in_control()),
                 recipe_tab: self.recipe_tab().is_some(),
                 move_to: self.tab_move_offer(tab).map(|offer| offer.to),
-                ..TabContext::default()
             }),
         }
     }
