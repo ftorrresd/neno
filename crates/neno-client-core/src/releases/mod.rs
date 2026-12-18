@@ -49,9 +49,9 @@ pub use host::{ConfirmedMove, HostSessions, HostSessionsOptions, MoveOffer, Rele
 use crate::install::{ServerRelease, is_release_id};
 
 /// The oldest `neno-server` Release this Client release supports: every
-/// build of 0.1.0, development builds included. Raise it only with a
+/// build of 0.0.1, development builds included. Raise it only with a
 /// breaking protocol change; Hosts below it must then be Updated.
-pub const OLDEST_SUPPORTED_SERVER: &str = "0.1.0-0";
+pub const OLDEST_SUPPORTED_SERVER: &str = "0.0.1-0";
 
 /// This Client's Release: the `neno-server` it carries, and the oldest
 /// `neno-server` Release it supports.

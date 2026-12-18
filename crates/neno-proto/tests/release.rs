@@ -43,15 +43,17 @@ fn pre_releases_follow_semantic_versioning() {
 
 #[test]
 fn development_builds_come_before_their_release() {
-    // `0.1.0-0` is the oldest build of 0.1.0; the compatibility matrix's test Releases
-    // sit between it and the default development build.
+    // `0.0.1-0` is the oldest build of 0.0.1 (the Client's floor); the compatibility
+    // matrix's test Releases sit between it and the default development build.
     ascending(&[
-        "0.0.9",
+        "0.0.0",
+        "0.0.1-0",
+        "0.0.1-0.older",
+        "0.0.1-0.tagged",
+        "0.0.1-dev",
+        "0.0.1",
+        "0.0.2-dev",
         "0.1.0-0",
-        "0.1.0-0.older",
-        "0.1.0-dev",
-        "0.1.0",
-        "0.1.1-dev",
     ]);
 }
 

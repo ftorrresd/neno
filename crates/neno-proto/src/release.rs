@@ -9,7 +9,7 @@
 //! Release IDs are read as [semantic versions](https://semver.org):
 //! `MAJOR.MINOR.PATCH`, then an optional `-pre.release` part and an
 //! optional `+build` part. Numbers compare as numbers, a pre-release is
-//! older than its release (`0.1.0-dev` < `0.1.0`), and pre-release parts
+//! older than its release (`0.0.1-dev` < `0.0.1`), and pre-release parts
 //! compare as semver says (numeric parts as numbers and before words, words
 //! by ASCII, a longer list after its prefix). A leading `v` is allowed, and
 //! missing minor or patch numbers count as 0. Build metadata doesn't change

@@ -146,7 +146,7 @@ async fn a_session_of_an_older_release_is_moved_with_its_screen_and_history_and_
     )
     .await;
     assert!(is_running(sleeper));
-    pretend_release(&sandbox, &id, "0.1.0-0.older");
+    pretend_release(&sandbox, &id, "0.0.1-0.older");
 
     let moved = bridge.move_session(&id).await.expect("Move");
 
@@ -202,7 +202,7 @@ async fn an_interrupted_session_of_an_older_release_is_just_recovered_here() {
     let mut session = bridge.attach(&id, sized()).await.unwrap();
     run(&mut session, "echo saved-$((3*3))", "saved-9").await;
     session.detach(TIMEOUT).await.unwrap();
-    pretend_release(&sandbox, &id, "0.1.0-0.older");
+    pretend_release(&sandbox, &id, "0.0.1-0.older");
     sandbox.reboot();
     let bridge = connect(&sandbox).await;
 

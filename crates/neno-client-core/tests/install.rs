@@ -909,7 +909,7 @@ fn the_embedded_release_is_the_server_named_at_build_time() {
         embedded.release_id(),
         option_env!("NENO_RELEASE_ID")
             .filter(|id| !id.is_empty())
-            .unwrap_or("0.1.0-dev")
+            .unwrap_or(concat!(env!("CARGO_PKG_VERSION"), "-dev"))
     );
 }
 
@@ -919,7 +919,7 @@ fn installs_next_to_other_releases_on_almalinux_9() {
         return;
     };
     // An older Release, installed earlier.
-    let older = format!("{NENO}/releases/0.0.1-older");
+    let older = format!("{NENO}/releases/0.0.0-older");
     fixture
         .host
         .copy_in(&neno_test_hosts::server_bin(), "/tmp/older", TEST_USER)
@@ -937,12 +937,12 @@ fn installs_next_to_other_releases_on_almalinux_9() {
         assert_eq!(installed.outcome, InstallOutcome::Installed);
         assert_eq!(
             installed.releases,
-            ["0.0.1-older", fixture.release.release_id()]
+            ["0.0.0-older", fixture.release.release_id()]
         );
     });
     assert_eq!(
         fixture.sh(TEST_USER, &format!("ls -A {NENO}/releases")),
-        format!("0.0.1-older\n{}", fixture.release.release_id())
+        format!("0.0.0-older\n{}", fixture.release.release_id())
     );
     assert_eq!(
         fixture.sh(TEST_USER, &format!("stat -c '%i %Y' {older}/neno-server")),

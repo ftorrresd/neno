@@ -21,7 +21,7 @@ use super::known_hosts::{
 use super::passwords::Passwords;
 use super::prompter::{HostKeyDecision, Prompter};
 
-/// The identification neno sends, such as `SSH-2.0-neno_0.1.0`.
+/// The identification neno sends, such as `SSH-2.0-neno_0.0.1`.
 const CLIENT_ID: &str = concat!("SSH-2.0-neno_", env!("CARGO_PKG_VERSION"));
 
 /// Where and how to connect.

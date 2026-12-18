@@ -667,7 +667,7 @@ mod tests {
             session_id: id.to_owned(),
             name: Some("renamed".to_owned()),
             state: SessionState::Running,
-            release_id: "0.1.0".to_owned(),
+            release_id: "0.0.1".to_owned(),
             cwd: None,
             attachers: None,
             created_at: created,

@@ -1713,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "neno"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "clap",
  "miniz_oxide 0.9.1",
@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "neno-client-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "hmac",
  "jsonschema",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "neno-commands"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "toml",
@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "neno-fuzz"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "neno-platform"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "neno-render",
  "neno-vt",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "neno-proto"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "prost",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "neno-render"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "cosmic-text",
  "neno-commands",
@@ -1823,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "neno-server"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "clap",
  "crc32fast",
@@ -1845,14 +1845,14 @@ dependencies = [
 
 [[package]]
 name = "neno-test-hosts"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "neno-theme"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "regex",
  "serde",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "neno-vt"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "sha2",
 ]
@@ -4319,7 +4319,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "iced-x86",
  "neno-proto",

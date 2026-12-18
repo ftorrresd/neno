@@ -105,7 +105,10 @@ fn the_shell_is_a_login_shell_started_from_a_scrubbed_environment() {
         .find(|(name, _)| name == "NENO_RELEASE_ID")
         .map(|(_, value)| value.clone())
         .unwrap_or_default();
-    assert!(release_id.starts_with("0.1.0"), "{release_id:?}");
+    assert!(
+        release_id.starts_with(env!("CARGO_PKG_VERSION")),
+        "{release_id:?}"
+    );
     let expected = [
         ("COLORTERM", "truecolor"),
         ("HOME", sandbox.home.to_str().unwrap()),

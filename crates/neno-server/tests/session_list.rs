@@ -111,7 +111,10 @@ fn a_new_session_is_listed_as_running_in_the_home_directory_with_no_attachers() 
     assert_eq!(entry["session_id"], session.as_str());
     assert_eq!(entry["state"], "running");
     assert!(
-        entry["release_id"].as_str().unwrap().starts_with("0.1.0"),
+        entry["release_id"]
+            .as_str()
+            .unwrap()
+            .starts_with(env!("CARGO_PKG_VERSION")),
         "{entry}"
     );
     assert_eq!(entry["cwd"], sandbox.home.to_str().unwrap());
@@ -165,7 +168,7 @@ fn the_listing_is_a_table_by_default() {
     assert_eq!(row[0], session);
     assert_eq!(row[1], "-", "no name");
     assert_eq!(row[2], "running");
-    assert!(row[3].starts_with("0.1.0"), "{text}");
+    assert!(row[3].starts_with(env!("CARGO_PKG_VERSION")), "{text}");
     assert_eq!(row[4], "0");
     assert_eq!(row[5], sandbox.home.to_str().unwrap());
 }

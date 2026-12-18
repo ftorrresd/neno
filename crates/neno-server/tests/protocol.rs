@@ -93,7 +93,10 @@ fn the_worker_says_which_release_and_protocol_it_speaks() {
 
     let hello = connection.hello();
 
-    assert!(hello.release_id.starts_with("0.1.0"), "{hello:?}");
+    assert!(
+        hello.release_id.starts_with(env!("CARGO_PKG_VERSION")),
+        "{hello:?}"
+    );
     assert_eq!(hello.protocol_revision, 1);
     assert_eq!(hello.snapshot_format, "ghostty-vt-1.1.0/snapshot-v1");
 }

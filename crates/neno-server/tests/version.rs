@@ -49,7 +49,7 @@ fn version_prints_the_release_identity_fields_in_order() {
 fn version_names_the_release_and_what_it_speaks() {
     let fields = version_fields();
 
-    assert_eq!(field(&fields, "version"), "0.1.0");
+    assert_eq!(field(&fields, "version"), env!("CARGO_PKG_VERSION"));
     assert_eq!(field(&fields, "protocol-revision"), "1");
     assert_eq!(
         field(&fields, "snapshot-format"),
@@ -63,7 +63,7 @@ fn a_build_without_a_release_id_is_a_dev_release() {
 
     match option_env!("NENO_RELEASE_ID") {
         Some(id) => assert_eq!(release_id, id),
-        None => assert_eq!(release_id, "0.1.0-dev"),
+        None => assert_eq!(release_id, concat!(env!("CARGO_PKG_VERSION"), "-dev")),
     }
 }
 

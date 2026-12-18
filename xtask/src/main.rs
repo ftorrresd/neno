@@ -24,8 +24,8 @@ const SERVER_TARGET: &str = "x86_64-unknown-linux-musl";
 /// The Release ID of the older `neno-server` that `ci compat` builds for the
 /// tests of Releases side by side: the same tree with another
 /// identity, older than the default `<version>-dev` and within the
-/// Client's floor (`0.1.0-0`).
-const OLDER_RELEASE_ID: &str = "0.1.0-0.older";
+/// Client's floor (`0.0.1-0`).
+const OLDER_RELEASE_ID: &str = "0.0.1-0.older";
 
 /// The libghostty-vt snapshot format the older Release claims:
 /// it stands in for a Release built on another libghostty-vt, so it and
@@ -83,7 +83,7 @@ commands:
             [--release REVISION=ID]... [--distro NAME]...
                                    the compatibility matrix: the tests of Releases
                                    side by side against this tree built as an older
-                                   Release (ID 0.1.0-0.older, another snapshot
+                                   Release (ID 0.0.1-0.older, another snapshot
                                    format) and against the oldest and newest
                                    supported release tags (v<version>), each built
                                    from its tag; --release names revisions to use

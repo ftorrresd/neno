@@ -1102,7 +1102,7 @@ dependencies = [
 
 [[package]]
 name = "neno-client-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "hmac",
  "miniz_oxide",
@@ -1128,14 +1128,14 @@ dependencies = [
 
 [[package]]
 name = "neno-commands"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "neno-fuzz"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "neno-proto"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "miniz_oxide",
  "prost",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "neno-server"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "clap",
  "crc32fast",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "neno-theme"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "regex",
  "serde",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "neno-vt"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "sha2",
 ]

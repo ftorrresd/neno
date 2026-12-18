@@ -47,14 +47,14 @@ pub fn server_bin() -> PathBuf {
 
 /// An older `neno-server` Release, from `NENO_OLDER_SERVER_BIN`, for tests
 /// of Releases side by side: this tree built as another Release (`cargo
-/// xtask build-server --release-id 0.1.0-0.older`) or one built from a
+/// xtask build-server --release-id 0.0.1-0.older`) or one built from a
 /// release tag; `cargo xtask ci compat` sets it for each in its matrix.
 pub fn older_server_bin() -> PathBuf {
     match std::env::var_os("NENO_OLDER_SERVER_BIN") {
         Some(path) => PathBuf::from(path),
         None => panic!(
             "set NENO_OLDER_SERVER_BIN to a static neno-server with an older Release ID \
-             (cargo xtask build-server --release-id 0.1.0-0.older)"
+             (cargo xtask build-server --release-id 0.0.1-0.older)"
         ),
     }
 }

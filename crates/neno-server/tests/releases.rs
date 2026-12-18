@@ -182,7 +182,7 @@ fn removes_older_releases_that_nothing_uses() {
     let sandbox = Sandbox::new();
     let own = own_release(&sandbox);
     let server = install_own(&sandbox);
-    for id in ["0.0.1", "0.0.2", "0.0.3", "0.0.4", "99.0.0"] {
+    for id in ["0.0.0-1", "0.0.0-2", "0.0.0-3", "0.0.0-4", "99.0.0"] {
         add_release(&sandbox, id);
     }
     let mut bridge = RawBridge::start(&server, &sandbox);
@@ -202,28 +202,32 @@ fn removes_older_releases_that_nothing_uses() {
             .join(&session.session_id)
             .exists()
     );
-    // 0.0.2 has an Interrupted Session here; 0.0.3 has a Session on another
+    // 0.0.0-2 has an Interrupted Session here; 0.0.0-3 has a Session on another
     // machine that shares this home directory.
-    add_session_record(&this_machine, "0000000000000002", "0.0.2");
-    add_session_record(&machines.join("other-machine"), "0000000000000003", "0.0.3");
-    // A program runs from 0.0.4's binary (a bridge of it, say).
-    let busy = releases_dir(&sandbox).join("0.0.4/neno-server");
+    add_session_record(&this_machine, "0000000000000002", "0.0.0-2");
+    add_session_record(
+        &machines.join("other-machine"),
+        "0000000000000003",
+        "0.0.0-3",
+    );
+    // A program runs from 0.0.0-4's binary (a bridge of it, say).
+    let busy = releases_dir(&sandbox).join("0.0.0-4/neno-server");
     common::copy_executable(Path::new("/bin/sleep"), &busy);
     let mut program = Command::new(&busy).arg("60").spawn().unwrap();
 
     let removed = bridge.remove_unused();
     let _ = program.kill();
     let _ = program.wait();
-    assert_eq!(removed.unwrap(), ["0.0.1"]);
-    let mut expected = vec!["0.0.2", "0.0.3", "0.0.4", "99.0.0", own.as_str()];
+    assert_eq!(removed.unwrap(), ["0.0.0-1"]);
+    let mut expected = vec!["0.0.0-2", "0.0.0-3", "0.0.0-4", "99.0.0", own.as_str()];
     expected.sort();
     assert_eq!(installed(&sandbox), expected);
 
     // Once its program is gone and its Session has Ended, a Release goes
     // too. Newer Releases stay, used or not: they are some newer neno's.
     fs::remove_dir_all(this_machine.join("sessions/0000000000000002")).unwrap();
-    assert_eq!(bridge.remove_unused().unwrap(), ["0.0.2", "0.0.4"]);
-    let mut expected = vec!["0.0.3", "99.0.0", own.as_str()];
+    assert_eq!(bridge.remove_unused().unwrap(), ["0.0.0-2", "0.0.0-4"]);
+    let mut expected = vec!["0.0.0-3", "99.0.0", own.as_str()];
     expected.sort();
     assert_eq!(installed(&sandbox), expected);
     assert_eq!(bridge.remove_unused().unwrap(), Vec::<String>::new());
@@ -262,12 +266,12 @@ fn an_ending_worker_does_not_keep_its_release() {
             .spawn()
             .unwrap()
     };
-    // A worker of 0.0.1 whose Session has just Ended: its directory is
+    // A worker of 0.0.0-1 whose Session has just Ended: its directory is
     // gone, and it is on its way out.
-    let mut ending = worker("0.0.1", "00000000000000e1");
-    // One of 0.0.2 whose Session is still starting: its directory is there.
+    let mut ending = worker("0.0.0-1", "00000000000000e1");
+    // One of 0.0.0-2 whose Session is still starting: its directory is there.
     fs::create_dir_all(this_machine.join("sessions/00000000000000e2")).unwrap();
-    let mut starting = worker("0.0.2", "00000000000000e2");
+    let mut starting = worker("0.0.0-2", "00000000000000e2");
     std::thread::sleep(std::time::Duration::from_millis(100));
 
     let removed = bridge.remove_unused();
@@ -275,7 +279,7 @@ fn an_ending_worker_does_not_keep_its_release() {
         let _ = program.kill();
         let _ = program.wait();
     }
-    assert_eq!(removed.unwrap(), ["0.0.1"]);
+    assert_eq!(removed.unwrap(), ["0.0.0-1"]);
     assert!(!session.session_id.is_empty());
 }
 
