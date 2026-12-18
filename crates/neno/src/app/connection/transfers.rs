@@ -4,8 +4,8 @@
 //!
 //! - **Shift+drop** copies files into the directory the Tab's shell works
 //!   in, as its shell integration reported it at the last prompt
-//!   ([`Connection::files_shift_dropped`]); a plain drop makes Drops
-//!   instead (ticket 33).
+//!   (`files_shift_dropped`); a plain drop makes Drops instead
+//!   (`drops.rs`).
 //! - **`neno get FILE`** inside a Session downloads the file into this
 //!   computer's Downloads folder (the Session's worker passes the request
 //!   to the window in Control).
@@ -22,24 +22,23 @@
 //!   exists stops before copying anything and the window asks whether to
 //!   replace it, keep both, or not copy it.
 //!
-//! The Host's Transfer queue ([`TransferQueue`]) is made at the first
-//! Transfer, on the client core, from the launcher of the Release new
-//! Sessions use; it runs one Transfer at a time on a channel of its own.
-//! Drops (ticket 33) should share it.
+//! Transfers share the Host's Transfer queue with Drops
+//! ([`super::drops::DropQueue`], kept in `self.drops`), made at the first
+//! of either on the client core; it runs one at a time on a channel of its
+//! own, and moves to the new link when the Connection reconnects, resuming
+//! what was Interrupted.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use neno_client_core::transfer::{
     Direction, Download, IfExists, RemoteDestination, Transfer, TransferErrorKind, TransferId,
-    TransferOptions, TransferState, TransferStatus, Transfers, Upload, UploadSource,
+    TransferState, TransferStatus, Upload, UploadSource,
 };
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, TitleBarHit, Toast, Toasts};
-use tokio::sync::OnceCell;
 
-use super::super::core::{HostLink, Message, Wake};
+use super::super::core::Message;
 use super::super::surface::Surface;
 use super::{Connection, Link};
 
@@ -62,33 +61,6 @@ const SKIP: &str = "skip";
 const FINISHED_TOAST: Duration = Duration::from_secs(8);
 /// How often a running Transfer's progress is redrawn at most.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
-
-/// The Host's Transfer queue, made when it is first needed (on the client
-/// core: it needs the launcher of the Release new Sessions use). It wakes
-/// the window whenever a Transfer's status changes.
-#[derive(Clone, Default)]
-pub(crate) struct TransferQueue(Arc<OnceCell<Transfers>>);
-
-impl TransferQueue {
-    /// The queue, made on first use.
-    pub async fn get(&self, link: &HostLink, wake: Wake) -> Result<&Transfers, String> {
-        self.0
-            .get_or_try_init(|| async {
-                let launcher = link.transfer_launcher().await?;
-                let options = TransferOptions {
-                    on_activity: Some(Arc::new(move || wake())),
-                    ..TransferOptions::default()
-                };
-                Ok(Transfers::new(launcher, options))
-            })
-            .await
-    }
-
-    /// The queue, if it was made.
-    fn made(&self) -> Option<&Transfers> {
-        self.0.get()
-    }
-}
 
 /// What to copy.
 #[derive(Clone, Debug)]
@@ -125,7 +97,6 @@ struct Question {
 
 /// The window's Transfers.
 pub(super) struct TransferView {
-    queue: TransferQueue,
     shown: Vec<Shown>,
     next_toast: u64,
     /// Transfers whose destination exists, waiting for their question.
@@ -144,7 +115,6 @@ pub(super) struct TransferView {
 impl TransferView {
     pub fn new(downloads: Option<PathBuf>) -> TransferView {
         TransferView {
-            queue: TransferQueue::default(),
             shown: Vec::new(),
             next_toast: FIRST_TOAST,
             asking: VecDeque::new(),
@@ -161,7 +131,7 @@ impl Connection {
     /// copied into the directory the shell of the Tab under the pointer
     /// (else the one shown) works in, as its shell integration reported it.
     /// Folders aren't copied this way (a plain drop Drops them whole).
-    pub fn files_shift_dropped(
+    pub(super) fn files_shift_dropped(
         &mut self,
         x: f64,
         y: f64,
@@ -196,6 +166,7 @@ impl Connection {
             }
             Some(Some(cwd)) => cwd,
         };
+        let mut works = Vec::new();
         for path in paths {
             if !path.is_file() {
                 let why = if path.is_dir() {
@@ -209,28 +180,33 @@ impl Connection {
                 );
                 continue;
             }
-            self.start_transfer(Work::Upload(Upload {
+            works.push(Work::Upload(Upload {
                 source: UploadSource::File(path),
                 destination: RemoteDestination::Path(directory.clone()),
                 if_exists: IfExists::Refuse,
             }));
         }
+        self.start_transfers(works);
     }
 
     /// Resumes every interrupted Transfer over a fresh transfer channel:
     /// the Retry button, and what the window does once its Host is
     /// connected again.
     pub(super) fn resume_transfers(&mut self) {
-        let (Link::Connected(link), Some(_)) = (&self.link, self.transfers.queue.made()) else {
+        let (Link::Connected(link), Some(_)) = (&self.link, self.drops.queue.made()) else {
             return;
         };
         let link = link.clone();
-        let queue = self.transfers.queue.clone();
+        let queue = self.drops.queue.clone();
         let wake = self.inbox.wake();
         self.core.runtime.spawn(async move {
-            if let (Ok(launcher), Some(transfers)) = (link.transfer_launcher().await, queue.made())
-            {
-                transfers.reconnect(launcher);
+            // On a new link the queue moves there, resuming everything.
+            if let Ok((transfers, _)) = queue.get(&link, wake.clone()).await {
+                for status in transfers.list() {
+                    if matches!(status.state, TransferState::Interrupted { .. }) {
+                        transfers.retry(status.id, None);
+                    }
+                }
             }
             wake();
         });
@@ -246,13 +222,17 @@ impl Connection {
                 return;
             }
         };
-        for path in paths {
-            self.start_transfer(Work::Download(Download {
-                source: path,
-                destination: downloads.clone(),
-                if_exists: IfExists::Refuse,
-            }));
-        }
+        let works = paths
+            .into_iter()
+            .map(|source| {
+                Work::Download(Download {
+                    source,
+                    destination: downloads.clone(),
+                    if_exists: IfExists::Refuse,
+                })
+            })
+            .collect();
+        self.start_transfers(works);
     }
 
     /// Download…'s value: `path` on the Host, relative to the active Tab's
@@ -351,20 +331,36 @@ impl Connection {
 
     /// Queues `work` on the Host's Transfer queue (made on first use).
     pub(super) fn start_transfer(&mut self, work: Work) {
+        self.start_transfers(vec![work]);
+    }
+
+    /// Queues each of `works`, in order.
+    pub(super) fn start_transfers(&mut self, works: Vec<Work>) {
         let Link::Connected(link) = &self.link else {
             return;
         };
+        if works.is_empty() {
+            return;
+        }
         let link = link.clone();
-        let queue = self.transfers.queue.clone();
+        let queue = self.drops.queue.clone();
         let inbox = self.inbox.clone();
         let wake = self.inbox.wake();
         self.core.runtime.spawn(async move {
-            let result = queue.get(&link, wake).await.map(|transfers| {
+            let transfers = match queue.get(&link, wake).await {
+                Ok((transfers, _)) => transfers,
+                Err(error) => {
+                    inbox.post(Message::TransferQueued(Err(error)));
+                    return;
+                }
+            };
+            for work in works {
                 let (transfer, to) = match work {
                     Work::Upload(upload) => {
                         let to = match &upload.destination {
                             RemoteDestination::Path(path) => path.display().to_string(),
-                            RemoteDestination::Drops { .. } => "Drops".to_owned(),
+                            RemoteDestination::Drops { .. }
+                            | RemoteDestination::DropFolder { .. } => "Drops".to_owned(),
                         };
                         (transfers.upload(upload), to)
                     }
@@ -373,9 +369,8 @@ impl Connection {
                         (transfers.download(download), to)
                     }
                 };
-                Queued { transfer, to }
-            });
-            inbox.post(Message::TransferQueued(result));
+                inbox.post(Message::TransferQueued(Ok(Queued { transfer, to })));
+            }
         });
     }
 
@@ -535,7 +530,7 @@ impl Connection {
         let shown = self.transfers.shown.remove(index);
         let id = shown.transfer.id();
         self.transfers.asking.retain(|asked| *asked != id);
-        if let Some(transfers) = self.transfers.queue.made() {
+        if let Some(transfers) = self.drops.queue.made() {
             transfers.forget(id);
         }
         true
@@ -565,10 +560,9 @@ impl Connection {
             CANCEL => shown.transfer.cancel(),
             RETRY => {
                 let id = shown.transfer.id();
-                if let Some(transfers) = self.transfers.queue.made() {
+                if let Some(transfers) = self.drops.queue.made() {
                     transfers.retry(id, None);
                 }
-                self.resume_transfers();
             }
             _ => {}
         }
@@ -643,7 +637,7 @@ impl Connection {
             KEEP_BOTH => Some(IfExists::KeepBoth),
             _ => None,
         };
-        match (if_exists, self.transfers.queue.made()) {
+        match (if_exists, self.drops.queue.made()) {
             (Some(if_exists), Some(transfers)) => {
                 transfers.retry(question.transfer, Some(if_exists));
             }

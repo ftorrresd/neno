@@ -445,3 +445,53 @@ fn an_interrupted_transfer_resumes_where_it_stopped() {
     assert!(std::fs::read(&downloaded).unwrap() == contents);
     wait_for_toast(&mut window, "Downloaded big.bin");
 }
+
+#[test]
+fn an_interrupted_transfer_resumes_by_itself_once_reconnected() {
+    let policy = neno_client_core::connection::ReconnectPolicy {
+        first_delay: Duration::from_secs(1),
+        max_delay: Duration::from_secs(1),
+        heartbeat_interval: Duration::from_millis(500),
+        heartbeat_timeout: Duration::from_secs(2),
+    };
+    let mut window = Window::open_with(
+        neno_client_core::config::Host::alias("lab"),
+        900,
+        600,
+        |core| core.with_reconnect_policy(policy),
+    );
+    window.wait_for_prompt();
+    let home = window.host.home.clone();
+    let contents = big_file(&home.join("big.bin"), 200 * 1024 * 1024);
+
+    window.run("neno get big.bin", "downloading to");
+    window.wait_until("some of it to arrive", |w| {
+        toasts(w)
+            .iter()
+            .any(|toast| toast.contains("Downloading big.bin") && !toast.contains("— 0 B of"))
+    });
+    // The link drops: the bridges and the transfer channel go.
+    let marker = home.to_string_lossy().into_owned();
+    for pid in std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+    {
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+        if (cmdline.contains(" bridge") || cmdline.contains(" transfer"))
+            && String::from_utf8_lossy(&environ).contains(&marker)
+        {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+    }
+
+    // No Retry pressed: reconnecting resumes it.
+    let downloaded = window.downloads.path().join("big.bin");
+    window.wait_until("the whole file", |_| {
+        std::fs::metadata(&downloaded).is_ok_and(|meta| meta.len() == contents.len() as u64)
+    });
+    assert!(std::fs::read(&downloaded).unwrap() == contents);
+}

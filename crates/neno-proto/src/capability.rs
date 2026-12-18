@@ -41,6 +41,10 @@ pub const DOCTOR: &str = "doctor";
 /// bridge's (ADR 0009).
 pub const MOVE: &str = "move";
 
+/// A Drop may name a folder inside its Session's Drops folder
+/// (`PutFile.drop_folder`), so a folder can be Dropped whole. A bridge and
+/// a transfer channel announce it.
+pub const DROP_FOLDERS: &str = "drop-folders";
 /// Said by an attacher (a Client attaching a Session): it takes
 /// `DownloadRequest` events, so `neno get` may ask it to download files.
 pub const DOWNLOAD_REQUESTS: &str = "download-requests";
@@ -50,8 +54,17 @@ pub const ATTACHER: &[&str] = &[DOWNLOAD_REQUESTS];
 
 /// Everything a bridge of this Release offers.
 pub const BRIDGE: &[&str] = &[
-    SESSIONS, ATTACH, RECOVER, STORAGE, PING, RELEASES, TRANSFER, DOCTOR, MOVE,
+    SESSIONS,
+    ATTACH,
+    RECOVER,
+    STORAGE,
+    PING,
+    RELEASES,
+    TRANSFER,
+    DOCTOR,
+    MOVE,
+    DROP_FOLDERS,
 ];
 
 /// Everything a transfer channel of this Release offers.
-pub const TRANSFER_CHANNEL: &[&str] = &[TRANSFER];
+pub const TRANSFER_CHANNEL: &[&str] = &[TRANSFER, DROP_FOLDERS];

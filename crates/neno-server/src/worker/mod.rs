@@ -713,6 +713,9 @@ impl Worker {
         if let Err(error) = fs::remove_dir_all(&state.dir) {
             log(format_args!("cannot delete the Session's state: {error}"));
         }
+        if let Err(error) = crate::drops::delete(&self.layout, &self.session) {
+            log(format_args!("cannot delete the Session's Drops: {error}"));
+        }
         let ended = SessionEnded {
             exit_code,
             signal,

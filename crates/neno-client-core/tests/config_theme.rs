@@ -158,6 +158,61 @@ fn the_theme_settings_sit_beside_hosts() {
     assert_eq!(config.hosts.len(), 1);
 }
 
+/// A context that knows the Themes of a themes folder holding `files`.
+fn with_themes(files: &[(&str, &str)]) -> (tempfile::TempDir, CheckContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, contents) in files {
+        std::fs::write(dir.path().join(name), contents).unwrap();
+    }
+    let context = CheckContext::default().with_themes_folder(dir.path());
+    (dir, context)
+}
+
+#[test]
+fn the_theme_can_name_a_theme_of_the_themes_folder_in_any_case() {
+    let (_dir, context) = with_themes(&[
+        (
+            "Prod Red.toml",
+            "background = \"#300000\"\nforeground = \"#ffffff\"\n",
+        ),
+        ("Night Owl", "background = #011627\nforeground = #d6deeb\n"),
+    ]);
+
+    for name in ["Prod Red", "prod red", "night owl"] {
+        let text = format!("theme = \"{name}\"\n");
+        let parsed = Config::parse(&text, &context).expect("a user Theme");
+        assert_eq!(parsed.config.theme.as_deref(), Some(name));
+    }
+    assert!(
+        Config::parse("theme = \"Prod Red.toml\"\n", &context).is_err(),
+        "a TOML Theme is named without its extension"
+    );
+}
+
+#[test]
+fn a_theme_file_with_errors_still_names_its_theme() {
+    // The Theme file's own errors are reported for that file; the config
+    // file naming it is not wrong.
+    let (_dir, context) = with_themes(&[("Mine.toml", "background = \"red\"\n")]);
+
+    assert!(Config::parse("theme = \"Mine\"\n", &context).is_ok());
+}
+
+#[test]
+fn a_misspelt_user_theme_is_suggested() {
+    let (_dir, context) = with_themes(&[(
+        "Prod Red.toml",
+        "background = \"#300000\"\nforeground = \"#ffffff\"\n",
+    )]);
+
+    let invalid = Config::parse("theme = \"Prod Rex\"\n", &context).unwrap_err();
+    assert_eq!(
+        invalid.diagnostics[0].message,
+        "theme: there is no Theme named \"Prod Rex\" (did you mean \"Prod Red\"?); \
+         `neno config schema` lists the bundled Themes, and the themes folder holds yours"
+    );
+}
+
 #[test]
 fn a_host_with_its_own_theme_uses_it_and_the_others_use_the_default() {
     let config = parse(

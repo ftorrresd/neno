@@ -8,7 +8,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Shift+drop copies files into the Session's current directory, as reported by shell integration, instead of making a Drop.
+- [x] Shift+drop copies files into the Session's current directory, as reported by shell integration, instead of making a Drop.
 - [x] Running `neno get <file>` inside a Session downloads that file to the computer's Downloads folder.
 - [x] 'Upload…' and 'Download…' commands in the command palette ask for a remote path in a value step.
 - [x] A progress view shows each Transfer and can cancel it.
@@ -16,11 +16,10 @@
 
 ## Comments
 
-- Shift+drop: the window's side is built and tested (`Connection::files_shift_dropped`: uploads into the cwd the shell integration reported, refuses folders and unknown directories with a banner), but the platform's drop event (`Event::FilesDropped`) is ticket 33's, not yet merged: when M33 lands, its `Event::FilesDropped` arm must call `files_shift_dropped` when `mods` has Shift. Left unticked until then.
-- Resume after a reconnect: tested at the GUI seam by killing the Host's transfer process and pressing the toast's Retry, which calls `Connection::resume_transfers` (`Transfers::retry` + `Transfers::reconnect` with a fresh launcher). Ticket 27's reconnecting window must call `resume_transfers()` when its Host is connected again; not wired yet.
-- One Transfer queue per window (`TransferQueue` in `transfers.rs`, with `on_activity` waking the window); M33's `DropQueue` is a second one. When M33 merges, make Drops use `self.transfers`' queue and keep one `HostLink::transfer_launcher` (M33's returns `(Launcher, bool)`; this one returns `Launcher`).
+- Shift+drop: `Event::FilesDropped` with Shift held (ticket 33's event) goes to `files_shift_dropped`, which uploads into the directory the shell integration reported; folders and an unknown directory get a banner. Tested with synthetic events at Seam 2; the real drag from a file manager with Shift held is not tried here (no desktop; ticket 33's x11_drop test covers the drop itself).
+- Resume after a reconnect: when the window's Connection (ticket 27) is Connected again, `resume_transfers` retries every Interrupted Transfer (the shared queue moves to a new link by itself). Tested by killing the local Host's bridge and transfer processes (`an_interrupted_transfer_resumes_by_itself_once_reconnected`) and with the toast's Retry; not tried over a real SSH link drop.
+- Transfers share M33's queue (`DropQueue`, now waking the window on every status change, `on_activity`).
 - The overwrite question is its own `question` field, not a variant of M31's `WindowDialog` (not merged yet): move it there when M31 lands.
-- The progress view is the toasts (one per Transfer, at most three; the rest fold into "N more Transfers" with Cancel all). No golden image of it yet (its progress isn't deterministic); `neno-render`'s toast goldens cover drawing.
-- Upload… asks two values in the box: the path on the Host (prefilled with the shell's directory), then the file on this computer (a text path; there is no file chooser, no portal).
-- `neno get` reaches the worker through `NENO_SESSION_DIR`, which the shell's `neno` function sets for the one command (the shell's own XDG variables may differ from the worker's). Only a Client that announces `download-requests` is asked; the debug attach command isn't, so `neno get` there says no window shows the Session.
-
+- The progress view is the toasts (one per Transfer, at most three; the rest fold into "N more Transfers" with Cancel all). No golden image of it (its progress isn't deterministic); `neno-render`'s toast goldens cover drawing.
+- Upload… asks two values in the box: the path on the Host (prefilled with the shell's directory), then the file on this computer as a typed path (no file chooser or portal).
+- `neno get` reaches the worker through `NENO_SESSION_DIR`, which the shell's `neno` function sets for the one command (the shell's own XDG variables may differ from the worker's). Only a Client that announces `download-requests` is asked; the debug attach command doesn't, so `neno get` there says no neno window shows the Session. Not tried in zsh Sessions on container Hosts (the zsh `neno` function changed the same way; local zsh integration tests pass).

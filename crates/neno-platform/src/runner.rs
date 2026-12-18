@@ -16,6 +16,7 @@ use winit::window::WindowAttributes;
 
 use crate::PlatformError;
 use crate::clipboard::{Clipboard, Clipboards};
+use crate::drops::{Drags, Dropped};
 use crate::pacing::FramePacer;
 use crate::window::{Window, WindowId, WindowOptions};
 
@@ -75,6 +76,21 @@ pub enum Event {
         clipboard: Clipboard,
         /// Its text.
         text: Option<String>,
+    },
+    /// Files were dragged onto the window and let go (from a file manager):
+    /// the local files, in the order given, and where the pointer was
+    /// (physical pixels from the window's top-left corner). `mods` are the
+    /// modifiers held when they were let go (Shift: a Transfer rather than
+    /// a Drop, ticket 35).
+    FilesDropped {
+        /// Where.
+        x: f64,
+        /// Where.
+        y: f64,
+        /// The files (and folders).
+        paths: Vec<std::path::PathBuf>,
+        /// The modifiers held.
+        mods: neno_vt::Mods,
     },
 }
 
@@ -224,6 +240,7 @@ pub fn run(app: impl App) -> Result<(), PlatformError> {
             started: false,
             origin: Instant::now(),
             clipboards: Clipboards::default(),
+            drags: Drags::default(),
         }))
         .map_err(PlatformError::event_loop)
 }
@@ -236,6 +253,8 @@ struct Runner<A: App> {
     /// When the loop started: pointer press times count from it.
     origin: Instant,
     clipboards: Clipboards,
+    /// Files being dragged over windows.
+    drags: Drags,
 }
 
 impl<A: App> Runner<A> {
@@ -274,6 +293,23 @@ impl<A: App> Runner<A> {
                 }
             }
         }
+    }
+
+    /// Files let go over a window.
+    fn files_dropped(&mut self, event_loop: &dyn ActiveEventLoop, dropped: Dropped) {
+        let Some(window) = self.windows.get(&dropped.window) else {
+            return;
+        };
+        if dropped.paths.is_empty() {
+            return;
+        }
+        let event = Event::FilesDropped {
+            x: dropped.position.0,
+            y: dropped.position.1,
+            paths: dropped.paths,
+            mods: window.keyboard.mods(),
+        };
+        self.send(event_loop, dropped.window, event);
     }
 
     fn send(
@@ -352,7 +388,34 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     scroll: crate::pointer::scroll_delta(&event),
                 }
             }
+            WindowEvent::DragEntered { id: drag, position } => {
+                let position = position.map(|p| (p.x, p.y));
+                self.drags.entered(event_loop, id, drag, position);
+                return;
+            }
+            WindowEvent::DragPosition {
+                id: drag, position, ..
+            } => {
+                self.drags.moved(id, drag, (position.x, position.y));
+                return;
+            }
+            WindowEvent::DragDropped { id: drag, .. } => {
+                if let Some(dropped) = self.drags.dropped(event_loop, id, drag) {
+                    self.files_dropped(event_loop, dropped);
+                }
+                return;
+            }
+            WindowEvent::DragLeft { id: drag } => {
+                self.drags.left(id, drag);
+                return;
+            }
             WindowEvent::DataTransferReceived { serial, value, .. } => {
+                if let Some(dropped) = self.drags.received(serial, &value) {
+                    if let Some(dropped) = dropped {
+                        self.files_dropped(event_loop, dropped);
+                    }
+                    return;
+                }
                 if let Some((target, answer)) = self.clipboards.received(serial, &value) {
                     self.send(event_loop, target, answer);
                 }

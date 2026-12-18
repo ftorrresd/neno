@@ -14,11 +14,14 @@
 //! - Pointer events come as [`Event::Pointer`]; text goes on and comes off
 //!   the clipboard and the primary selection with [`Window::set_clipboard`]
 //!   and [`Window::read_clipboard`] ([`Event::ClipboardText`]).
+//! - Files dragged onto a window from a file manager come as
+//!   [`Event::FilesDropped`].
 //! - [`display_libraries`] says which of the display libraries winit and
 //!   softbuffer load at run time can be loaded here (ADR 0010), for
 //!   `neno --doctor`.
 
 mod clipboard;
+mod drops;
 mod keyboard;
 mod libraries;
 mod pacing;

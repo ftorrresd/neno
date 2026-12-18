@@ -301,7 +301,7 @@ fn look_of(config: &str) -> Look {
     let config = Config::parse(config, &CheckContext::default())
         .expect("a valid config")
         .config;
-    Look::from_config(&config)
+    Look::from_config(&config, &neno_theme::ThemeCatalogue::bundled())
 }
 
 #[test]
@@ -480,9 +480,18 @@ struct ConfigFile {
 
 impl ConfigFile {
     fn new(text: &str) -> ConfigFile {
+        ConfigFile::with_themes(text, &[])
+    }
+
+    /// A config file, with `themes` (file name, contents) in the themes
+    /// folder next to it.
+    fn with_themes(text: &str, themes: &[(&str, &str)]) -> ConfigFile {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("neno/config.toml");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(path.with_file_name("themes")).unwrap();
+        for (file, contents) in themes {
+            std::fs::write(path.with_file_name("themes").join(file), contents).unwrap();
+        }
         std::fs::write(&path, text).unwrap();
         let mut config = AppConfig::new(LiveConfig::load_with_ssh_config(&path, None));
         let (tx, changes) = channel();
@@ -501,7 +510,18 @@ impl ConfigFile {
     /// Saves the file, and reloads it once the watcher says it changed.
     fn save(&mut self, text: &str) -> Reload {
         let path = self.dir.path().join("neno/config.toml");
-        std::fs::write(&path, text).unwrap();
+        self.save_file(&path, text)
+    }
+
+    /// Saves a file of the themes folder, and reloads once the watcher
+    /// says it changed.
+    fn save_theme(&mut self, file: &str, text: &str) -> Reload {
+        let path = self.dir.path().join("neno/themes").join(file);
+        self.save_file(&path, text)
+    }
+
+    fn save_file(&mut self, path: &std::path::Path, text: &str) -> Reload {
+        std::fs::write(path, text).unwrap();
         let deadline = Instant::now() + TIMEOUT;
         loop {
             assert!(Instant::now() < deadline, "the save was never noticed");
@@ -886,7 +906,13 @@ fn colour_chart() -> Vec<u8> {
 
 /// A window drawn with `config`, showing the colour chart.
 fn chart_window(config: &str) -> Window {
-    let config = ConfigFile::new(config);
+    chart_window_with_themes(config, &[])
+}
+
+/// A window drawn with `config` and the Theme files `themes`, showing the
+/// colour chart.
+fn chart_window_with_themes(config: &str, themes: &[(&str, &str)]) -> Window {
+    let config = ConfigFile::with_themes(config, themes);
     let mut window = Window::open(480, 200);
     window.configure(&config.config);
     window.wait_for_prompt();
@@ -952,4 +978,121 @@ fn a_low_contrast_theme_gets_readable_chrome_golden() {
     connection.set_look(&look, &mut window.surface);
     window.draw();
     check_golden(&window, "theme_low_contrast");
+}
+
+const PROD_RED: &str = "background = \"#300000\"\nforeground = \"#ffd0d0\"\n";
+
+#[test]
+fn a_saved_theme_file_applies_at_once() {
+    let mut config =
+        ConfigFile::with_themes("theme = \"Prod Red\"\n", &[("Prod Red.toml", PROD_RED)]);
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    assert_eq!(window.corner(), 0x300000);
+
+    let saved = config.save_theme(
+        "Prod Red.toml",
+        "background = \"#400010\"\nforeground = \"#ffd0d0\"\n",
+    );
+    assert_eq!(saved, Reload::Applied);
+    window.configure(&config.config);
+
+    assert_eq!(window.corner(), 0x400010);
+    assert_eq!(window.connection().theme_problem(), None);
+}
+
+#[test]
+fn a_user_theme_replaces_the_bundled_one_of_the_same_name() {
+    let config = ConfigFile::with_themes(
+        "theme = \"dracula\"\n",
+        &[("Dracula", "background = 300000\nforeground = ffd0d0\n")],
+    );
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+
+    assert_eq!(window.corner(), 0x300000);
+}
+
+#[test]
+fn a_broken_theme_file_keeps_the_last_good_colours_and_the_window_shows_why() {
+    let mut config =
+        ConfigFile::with_themes("theme = \"Prod Red\"\n", &[("Prod Red.toml", PROD_RED)]);
+    let mut window = Window::open(640, 400);
+    window.configure(&config.config);
+    window.wait_for_prompt();
+    let title = window.surface.title.clone();
+
+    let saved = config.save_theme(
+        "Prod Red.toml",
+        "background = \"#400010\"\nforeground = \"pink\"\n",
+    );
+    assert_eq!(saved, Reload::Applied, "the config file itself is fine");
+    window.configure(&config.config);
+
+    assert_eq!(window.corner(), 0x300000, "the last good colours stay");
+    let shown = window.connection().theme_problem().expect("a problem");
+    assert!(shown.contains("Prod Red.toml, line 2: "), "{shown}");
+    assert!(
+        window
+            .surface
+            .title
+            .starts_with("lab — neno — Theme file error"),
+        "{}",
+        window.surface.title
+    );
+    let banners = window.connection().ui().banners();
+    assert_eq!(banners.len(), 1);
+    assert!(
+        banners[0]
+            .text
+            .starts_with("The Theme file isn't applied: "),
+        "{}",
+        banners[0].text
+    );
+
+    config.save_theme("Prod Red.toml", PROD_RED);
+    window.configure(&config.config);
+    assert_eq!(window.connection().theme_problem(), None);
+    assert_eq!(window.surface.title, title);
+    assert!(window.connection().ui().banners().is_empty());
+}
+
+/// A TOML Theme that states some chrome colours: those are drawn exactly,
+/// the rest worked out.
+#[test]
+fn a_toml_theme_with_explicit_chrome_golden() {
+    let window = chart_window_with_themes(
+        "theme = \"Harbour\"\n",
+        &[(
+            "Harbour.toml",
+            "background = \"#0b2230\"\nforeground = \"#d8e4ea\"\n\
+             [palette]\n1 = \"#e06c75\"\n2 = \"#98c379\"\n4 = \"#61afef\"\n\
+             [chrome]\ntitle-bar = \"#5a1e2a\"\ntitle-bar-text = \"#fff0d0\"\n\
+             tab-strip = \"#5a1e2a\"\nactive-tab = \"#0b2230\"\n",
+        )],
+    );
+    check_golden(&window, "theme_user_toml_chrome");
+}
+
+/// A Ghostty theme file as downloaded, with keys neno ignores.
+#[test]
+fn a_ghostty_theme_file_golden() {
+    let window = chart_window_with_themes(
+        "theme = \"Night Owl\"\n",
+        &[(
+            "Night Owl",
+            "palette = 0=#011627\npalette = 1=#ef5350\npalette = 2=#22da6e\n\
+             palette = 3=#addb67\npalette = 4=#82aaff\npalette = 5=#c792ea\n\
+             palette = 6=#21c7a8\npalette = 7=#ffffff\npalette = 8=#575656\n\
+             palette = 9=#ef5350\npalette = 10=#22da6e\npalette = 11=#ffeb95\n\
+             palette = 12=#82aaff\npalette = 13=#c792ea\npalette = 14=#7fdbca\n\
+             palette = 15=#ffffff\nbackground = #011627\nforeground = #bdbdbd\n\
+             cursor-color = #7e57c2\ncursor-text = #ffffff\n\
+             selection-background = #5f7e97\nselection-foreground = #dfe5ee\n\
+             font-family = Iosevka\n",
+        )],
+    );
+    check_golden(&window, "theme_ghostty_file");
 }

@@ -127,6 +127,7 @@ fn add_key_file(auth: &mut Vec<AuthMethod>, file: PathBuf) {
 /// left out.
 pub(super) fn hosts(
     entries: BTreeMap<String, HostEntry>,
+    context: &super::CheckContext,
     source: &Source<'_>,
     problems: &mut Problems<'_, '_>,
 ) -> Vec<Host> {
@@ -157,7 +158,7 @@ pub(super) fn hosts(
         if entry.identity_file.as_deref() == Some("") {
             problems.error(&field("identity-file"), Part::Value, "the path is empty");
         }
-        let theme = super::theme::host_theme(&name, entry.theme, problems);
+        let theme = super::theme::host_theme(&name, entry.theme, context, problems);
         if problems.error_count() > errors_before {
             continue;
         }

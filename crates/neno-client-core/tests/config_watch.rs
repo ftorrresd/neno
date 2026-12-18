@@ -132,3 +132,42 @@ fn a_config_folder_deleted_and_made_again_is_watched_again() {
     std::fs::write(&path, "[hosts.b]\n").unwrap();
     assert_noticed(&changes, "writing the file in the new folder");
 }
+
+#[test]
+fn saving_a_theme_file_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = config_in(dir.path());
+    let themes = path.with_file_name("themes");
+    std::fs::create_dir_all(&themes).unwrap();
+    let (_watcher, changes) = watch(&path);
+
+    std::fs::write(themes.join("Prod Red.toml"), "background = \"#300000\"\n").unwrap();
+    assert_noticed(&changes, "writing a TOML Theme");
+
+    let temporary = themes.join(".Night Owl.swp");
+    std::fs::write(&temporary, "background = 011627\n").unwrap();
+    std::fs::rename(&temporary, themes.join("Night Owl")).unwrap();
+    assert_noticed(&changes, "renaming a Ghostty theme file into place");
+
+    std::fs::remove_file(themes.join("Prod Red.toml")).unwrap();
+    assert_noticed(&changes, "deleting a Theme file");
+}
+
+#[test]
+fn a_themes_folder_made_later_is_watched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = config_in(dir.path());
+    let themes = path.with_file_name("themes");
+    let (_watcher, changes) = watch(&path);
+
+    std::fs::create_dir(&themes).unwrap();
+    assert_noticed(&changes, "making the themes folder");
+    std::fs::write(themes.join("Prod Red.toml"), "background = \"#300000\"\n").unwrap();
+    assert_noticed(&changes, "writing a Theme in the new folder");
+
+    std::fs::remove_dir_all(&themes).unwrap();
+    assert_noticed(&changes, "deleting the themes folder");
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(themes.join("Dracula"), "background = 300000\n").unwrap();
+    assert_noticed(&changes, "a Theme in the folder made again");
+}
