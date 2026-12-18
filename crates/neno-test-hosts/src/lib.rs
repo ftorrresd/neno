@@ -346,6 +346,17 @@ chmod 600 "$home/.ssh/authorized_keys""#;
         checked_stdout(podman(&["unpause", &self.id])?, "podman unpause").map(drop)
     }
 
+    /// The container's output so far: sshd's log (`sshd -D -e`), at most its
+    /// last 200 lines.
+    pub fn logs(&self) -> io::Result<String> {
+        let output = podman(&["logs", "--tail", "200", &self.id])?;
+        Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+
     fn wait_for_sshd(&self, timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -367,6 +378,13 @@ chmod 600 "$home/.ssh/authorized_keys""#;
 
 impl Drop for Host {
     fn drop(&mut self) {
+        // A failing test shows what sshd said (it logs to the container's
+        // stderr), next to the panic: why a login was refused, say.
+        if thread::panicking()
+            && let Ok(logs) = self.logs()
+        {
+            eprintln!("--- {} Host's log (sshd) ---\n{logs}", self.distro.name());
+        }
         let _ = podman(&["rm", "--force", "--time", "0", &self.id]);
     }
 }
