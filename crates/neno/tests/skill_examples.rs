@@ -220,6 +220,18 @@ fn every_example_in_the_skill_passes_neno_config_check() {
         theme_files >= 3,
         "only {theme_files} Theme file examples in the skill"
     );
+    let host_themes = checked
+        .iter()
+        .filter(|text| {
+            text.lines()
+                .skip_while(|line| !line.starts_with("[hosts."))
+                .any(|line| line.starts_with("theme = "))
+        })
+        .count();
+    assert!(
+        host_themes >= 2,
+        "only {host_themes} per-Host Theme examples in the skill"
+    );
 }
 
 /// The check itself: it must catch a broken example and a TOML block that

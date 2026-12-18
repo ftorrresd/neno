@@ -188,3 +188,16 @@ fn ghostty_warnings_are_kept() {
     assert_eq!(warnings[0].0, dir.themes().join("Night Owl"));
     assert_eq!(warnings[0].1.line, Some(3));
 }
+
+#[test]
+fn a_host_can_have_a_user_theme_of_its_own() {
+    let dir = Dir::new();
+    dir.write_theme("Prod Red.toml", RED);
+    dir.write_config("[hosts.prod]\naddress = \"10.0.0.9\"\ntheme = \"prod red\"\n");
+
+    let live = dir.live();
+
+    assert!(live.problem().is_none(), "{:?}", live.problem());
+    let name = live.config().theme_name_for("prod");
+    assert_eq!(background(&live, name), Rgb::new(0x30, 0, 0));
+}

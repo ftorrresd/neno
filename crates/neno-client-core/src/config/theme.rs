@@ -1,5 +1,6 @@
 //! The Theme settings in the config file: the top-level `theme`, naming
-//! the default Theme (ADR 0015), and `bold-is-bright`.
+//! the default Theme (ADR 0015), each Host's own `theme`, and
+//! `bold-is-bright`.
 
 use schemars::{Schema, SchemaGenerator, json_schema};
 
@@ -17,16 +18,40 @@ pub(super) fn theme(
     context: &CheckContext,
     problems: &mut Problems<'_, '_>,
 ) -> Option<String> {
-    let name = name?;
     let path = [Segment::Key("theme".into())];
+    checked(name?, &path, neno_theme::DEFAULT_THEME, context, problems)
+}
+
+/// A Host's own `theme` (`[hosts.<host>]`), checked like the top-level
+/// one.
+pub(super) fn host_theme(
+    host: &str,
+    name: Option<String>,
+    context: &CheckContext,
+    problems: &mut Problems<'_, '_>,
+) -> Option<String> {
+    let path = [
+        Segment::Key("hosts".into()),
+        Segment::Key(host.into()),
+        Segment::Key("theme".into()),
+    ];
+    checked(name?, &path, "the default Theme", context, problems)
+}
+
+/// `name` if it names a Theme; else an error at `path`. Leaving the
+/// setting out gives `fallback`.
+fn checked(
+    name: String,
+    path: &[Segment],
+    fallback: &str,
+    context: &CheckContext,
+    problems: &mut Problems<'_, '_>,
+) -> Option<String> {
     if name.is_empty() {
         problems.error(
-            &path,
+            path,
             Part::Value,
-            format!(
-                "the Theme name is empty: leave `theme` out for {}",
-                neno_theme::DEFAULT_THEME
-            ),
+            format!("the Theme name is empty: leave `theme` out for {fallback}"),
         );
         return None;
     }
@@ -48,7 +73,7 @@ pub(super) fn theme(
             ", and the themes folder holds yours"
         };
         problems.error(
-            &path,
+            path,
             Part::Value,
             format!(
                 "there is no Theme named {name:?}{hint}; `neno config schema` lists the \

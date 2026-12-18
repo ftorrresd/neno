@@ -216,14 +216,14 @@ impl Connection {
     }
 
     /// Takes the configuration in effect: the commands and the keys bound
-    /// to them, the Theme, the font and bold brightening. While the config
-    /// file as saved can't be used, a banner and the window's title say so
-    /// (`neno config check` shows why); the last good configuration stays
-    /// in effect.
+    /// to them, the Theme (the Host's own, else the default), the font and
+    /// bold brightening. While the config file as saved can't be used, a
+    /// banner and the window's title say so (`neno config check` shows
+    /// why); the last good configuration stays in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
         self.set_look(
-            &Look::from_config(config.config(), config.themes()),
+            &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
         );
         let problem = config.problem();

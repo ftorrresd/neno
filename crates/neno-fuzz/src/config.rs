@@ -64,6 +64,7 @@ pub fn run(data: &[u8]) {
             port: Some(2222),
             identity_file: Some(PathBuf::from("~/.ssh/id_ed25519")),
             clipboard_write: false,
+            theme: None,
         });
         edit.set(&["hosts", "build-box", "port"], 22);
         edit.remove(&["hosts", "web", "user"]);

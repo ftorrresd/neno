@@ -36,10 +36,20 @@ impl Look {
     /// Themes by name, bundled and from the themes folder
     /// ([`LiveConfig::themes`](neno_client_core::config::LiveConfig::themes)).
     pub fn from_config(config: &Config, themes: &ThemeCatalogue) -> Look {
-        // The file was checked: its Theme exists, unless it is a Theme
+        Look::with_theme(config, themes, config.theme_name())
+    }
+
+    /// The Look of `host`'s window: [`Look::from_config`] with the Host's
+    /// own Theme, if its entry names one.
+    pub fn for_host(config: &Config, themes: &ThemeCatalogue, host: &str) -> Look {
+        Look::with_theme(config, themes, config.theme_name_for(host))
+    }
+
+    fn with_theme(config: &Config, themes: &ThemeCatalogue, theme: &str) -> Look {
+        // The file was checked: its Themes exist, unless one is a Theme
         // file that has never been good (which is reported).
         let theme = themes
-            .get(config.theme_name())
+            .get(theme)
             .unwrap_or_else(|| neno_theme::default_theme());
         Look {
             theme: theme.clone(),

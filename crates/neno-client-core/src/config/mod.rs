@@ -132,7 +132,7 @@ impl Config {
         let mut config = Config {
             theme: theme::theme(file.theme, context, &mut problems),
             bold_is_bright: file.bold_is_bright,
-            hosts: host::hosts(file.hosts, &source, &mut problems),
+            hosts: host::hosts(file.hosts, context, &source, &mut problems),
             recipes: recipe::recipes(file.recipes, &host_names, context, &source, &mut problems),
             keys: KeysTable::default(),
             font: font::font(file.font, context, &mut problems),
@@ -156,6 +156,15 @@ impl Config {
     /// Night.
     pub fn theme_name(&self) -> &str {
         self.theme.as_deref().unwrap_or(neno_theme::DEFAULT_THEME)
+    }
+
+    /// The name of the Theme of `host`'s window: the Host's own `theme`,
+    /// else the default ([`Config::theme_name`]). A Host without an entry
+    /// (an ssh_config alias) has the default.
+    pub fn theme_name_for(&self, host: &str) -> &str {
+        self.host(host)
+            .and_then(|host| host.theme.as_deref())
+            .unwrap_or_else(|| self.theme_name())
     }
 
     /// The Host with an entry named `name`.

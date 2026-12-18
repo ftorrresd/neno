@@ -1,9 +1,9 @@
 //! The Theme settings in the config file: the top-level `theme`, which
-//! names the default Theme, and `bold-is-bright`. What `Config::parse`
-//! reads, and the problems it reports with line numbers (the same checks
-//! `neno config check` runs).
+//! names the default Theme, a Host's own `theme`, and `bold-is-bright`.
+//! What `Config::parse` reads, and the problems it reports with line
+//! numbers (the same checks `neno config check` runs).
 
-use neno_client_core::config::{CheckContext, Config};
+use neno_client_core::config::{CheckContext, Config, Host};
 
 fn parse(text: &str) -> Config {
     match Config::parse(text, &CheckContext::default()) {
@@ -210,5 +210,66 @@ fn a_misspelt_user_theme_is_suggested() {
         invalid.diagnostics[0].message,
         "theme: there is no Theme named \"Prod Rex\" (did you mean \"Prod Red\"?); \
          `neno config schema` lists the bundled Themes, and the themes folder holds yours"
+    );
+}
+
+#[test]
+fn a_host_with_its_own_theme_uses_it_and_the_others_use_the_default() {
+    let config = parse(
+        "theme = \"Nord\"\n\n[hosts.prod]\naddress = \"10.0.0.9\"\ntheme = \"Dracula\"\n\n[hosts.dev]\n",
+    );
+
+    assert_eq!(
+        config.host("prod").unwrap().theme.as_deref(),
+        Some("Dracula")
+    );
+    assert_eq!(config.host("dev").unwrap().theme, None);
+    assert_eq!(config.theme_name_for("prod"), "Dracula");
+    assert_eq!(config.theme_name_for("dev"), "Nord");
+    assert_eq!(
+        config.theme_name_for("staging"),
+        "Nord",
+        "a Host without an entry"
+    );
+    assert_eq!(parse("[hosts.dev]\n").theme_name_for("dev"), "Tokyo Night");
+}
+
+#[test]
+fn an_entry_can_hold_just_an_ssh_config_alias_and_its_theme() {
+    let config = parse("[hosts.prod]\ntheme = \"Catppuccin Latte\"\n");
+
+    let prod = config.host("prod").unwrap();
+    assert_eq!(prod.theme.as_deref(), Some("Catppuccin Latte"));
+    assert_eq!(
+        prod.destination(),
+        Host::alias("prod").destination(),
+        "connects as the alias says"
+    );
+    assert_eq!(config.theme_name_for("prod"), "Catppuccin Latte");
+}
+
+#[test]
+fn a_host_theme_that_does_not_exist_is_an_error_at_the_host() {
+    let misspelt = problems("[hosts.prod]\naddress = \"10.0.0.9\"\ntheme = \"Draculla\"\n");
+
+    assert_eq!(
+        misspelt,
+        [(
+            3,
+            "hosts.prod.theme: there is no Theme named \"Draculla\" (did you mean \
+             \"Dracula\"?); `neno config schema` lists the bundled Themes"
+                .to_owned()
+        )]
+    );
+
+    let empty = problems("[hosts.prod]\ntheme = \"\"\n");
+    assert_eq!(
+        empty,
+        [(
+            2,
+            "hosts.prod.theme: the Theme name is empty: leave `theme` out for the default \
+             Theme"
+                .to_owned()
+        )]
     );
 }
