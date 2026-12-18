@@ -9,7 +9,7 @@
 //! libghostty-vt reports effects through callbacks that run inside
 //! [`Terminal::write`]. They only record what happened; the caller collects
 //! it afterwards with [`Terminal::take_replies`] and
-//! [`Terminal::take_clipboard_writes`], so no callback ever re-enters the
+//! [`Terminal::take_clipboard_writes`] and [`Terminal::take_attention`], so no callback ever re-enters the
 //! terminal or the caller's state.
 //!
 //! The defaults that answers come from are set separately: colours with
@@ -72,6 +72,24 @@ pub struct ClipboardWrite {
     pub contents: Vec<ClipboardContent>,
 }
 
+/// A program asking for the user's attention: what a Session's worker
+/// turns into an Alert.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attention {
+    /// The bell (BEL, 0x07, outside any escape sequence).
+    Bell,
+    /// A desktop-notification sequence: OSC 9 (a body only) or OSC 777
+    /// `notify` (a title and a body). Both are as the program sent them,
+    /// decoded as UTF-8 (invalid bytes replaced); unbounded except by the
+    /// sequence limits of the terminal.
+    Notification {
+        /// Empty when the sequence has none (OSC 9).
+        title: String,
+        /// The text.
+        body: String,
+    },
+}
+
 /// What the callbacks record, and the facts they answer from. Owned by its
 /// [`Terminal`] through a raw pointer, which is also the callbacks'
 /// userdata.
@@ -79,6 +97,7 @@ pub struct ClipboardWrite {
 pub(crate) struct Effects {
     replies: Vec<u8>,
     clipboard_writes: Vec<ClipboardWrite>,
+    attention: Vec<Attention>,
     appearance: Option<Appearance>,
     cell_size: Option<CellSize>,
 }
@@ -89,10 +108,11 @@ impl Terminal {
     ///
     /// With side effects on, the terminal answers device attributes, cursor
     /// position, mode, size, colour and light/dark queries, and records
-    /// clipboard writes. Clipboard reads are never answered.
+    /// clipboard writes and requests for attention (the bell, OSC 9 and
+    /// OSC 777). Clipboard reads are never answered.
     pub fn set_side_effects(&mut self, on: bool) -> Result<(), Error> {
         type Callback = *const c_void;
-        let callbacks: [(ffi::GhosttyTerminalOption, Callback); 4] = [
+        let callbacks: [(ffi::GhosttyTerminalOption, Callback); 6] = [
             (
                 ffi::GHOSTTY_TERMINAL_OPT_WRITE_PTY,
                 write_pty as ffi::GhosttyTerminalWritePtyFn as Callback,
@@ -108,6 +128,14 @@ impl Terminal {
             (
                 ffi::GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                 clipboard_write as ffi::GhosttyTerminalClipboardWriteFn as Callback,
+            ),
+            (
+                ffi::GHOSTTY_TERMINAL_OPT_BELL,
+                bell as ffi::GhosttyTerminalBellFn as Callback,
+            ),
+            (
+                ffi::GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+                desktop_notification as ffi::GhosttyTerminalDesktopNotificationFn as Callback,
             ),
         ];
         for (option, callback) in callbacks {
@@ -130,6 +158,12 @@ impl Terminal {
     /// Takes the clipboard writes programs asked for, in order.
     pub fn take_clipboard_writes(&mut self) -> Vec<ClipboardWrite> {
         std::mem::take(&mut self.effects_mut().clipboard_writes)
+    }
+
+    /// Takes the requests for the user's attention programs made, in
+    /// order.
+    pub fn take_attention(&mut self) -> Vec<Attention> {
+        std::mem::take(&mut self.effects_mut().attention)
     }
 
     /// Sets the answer to light/dark queries (`CSI ? 996 n`). Without one,
@@ -363,4 +397,33 @@ unsafe extern "C" fn clipboard_write(
         // request, called during the callback as required.
         unsafe { answer(write, &reply) };
     }
+}
+
+unsafe extern "C" fn bell(_terminal: ffi::GhosttyTerminal, userdata: *mut c_void) {
+    // SAFETY: libghostty-vt passes the USERDATA we set.
+    unsafe { effects_of(userdata) }
+        .attention
+        .push(Attention::Bell);
+}
+
+unsafe extern "C" fn desktop_notification(
+    _terminal: ffi::GhosttyTerminal,
+    userdata: *mut c_void,
+    notification: *const ffi::GhosttyTerminalDesktopNotification,
+) {
+    // SAFETY: libghostty-vt passes a request whose strings are valid until
+    // we return; we copy them.
+    let (title, body) = unsafe {
+        let notification = &*notification;
+        (
+            String::from_utf8_lossy(bytes(notification.title.ptr, notification.title.len))
+                .into_owned(),
+            String::from_utf8_lossy(bytes(notification.body.ptr, notification.body.len))
+                .into_owned(),
+        )
+    };
+    // SAFETY: libghostty-vt passes the USERDATA we set.
+    unsafe { effects_of(userdata) }
+        .attention
+        .push(Attention::Notification { title, body });
 }
