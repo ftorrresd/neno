@@ -291,7 +291,9 @@ impl Connection {
 
     /// A button of the open dialog.
     pub(super) fn dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
-        if self.login_dialog_pressed(Some(button), surface) {
+        if self.login_dialog_pressed(Some(button), surface)
+            || self.approval_pressed(Some(button), surface)
+        {
             return;
         }
         match (self.renaming, button) {
@@ -301,7 +303,7 @@ impl Connection {
     }
 
     pub(super) fn close_dialog(&mut self, surface: &mut dyn Surface) {
-        if self.login_dialog_pressed(None, surface) {
+        if self.login_dialog_pressed(None, surface) || self.approval_pressed(None, surface) {
             return;
         }
         self.renaming = None;

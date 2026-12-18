@@ -13,8 +13,21 @@
 //!   creates one. A Session whose Tab is open here already gets no second
 //!   Tab; any other is attached in a new Tab, which Recovers it if it is
 //!   Interrupted.
-//! - **No commands.** The Sessions are created without the Tabs' commands:
-//!   running them comes with their approval (recipes 06).
+//! - **Approval.** A Session created now gets its Tab's commands only once
+//!   the user approved them (ADR 0017). Once connected, a part whose Tabs
+//!   have commands lists the Host's Sessions: if every Tab with commands
+//!   has its Session already, nothing would run and nothing is asked.
+//!   Otherwise, unless this exact Recipe content
+//!   ([`approval_hash`]) was approved on this computer
+//!   ([`RecipeApprovals`], in the Workspace state file), a dialog lists
+//!   every Tab's Host, starting directory and commands: "Run" remembers the
+//!   approval and creates the Sessions with their commands, "Open without
+//!   running" creates them without, and "Cancel" opens nothing here. The
+//!   answer goes to the app ([`WindowRequest::RecipeAnswered`]), which
+//!   hands it to the other windows' parts of the same opening, so it is
+//!   asked once. A window left with no Tab and nothing to wait for after
+//!   "Cancel" closes. Tabs on another Host that run nothing don't wait for
+//!   the answer.
 //!
 //! "Open recipe…" (`recipe.choose`) lists the Recipes in the palette's
 //! value step, and `recipe.open.<name>` opens one; both ask the app
@@ -22,12 +35,15 @@
 //! window the Recipe uses.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use neno_client_core::bridge::{NewSession, RecipeLink, SessionSummary};
-use neno_client_core::config::{Config, RecipeTab};
-use neno_client_core::recipes::HostTabs;
-use neno_render::ui::{Banner, BannerKind};
+use neno_client_core::config::{Config, Recipe, RecipeTab};
+use neno_client_core::recipes::{HostTabs, approval_hash, recipe_session, runs_commands};
+use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 use tokio::task::AbortHandle;
+
+use super::super::approvals::RecipeApprovals;
 
 use super::super::core::Message;
 use super::super::surface::Surface;
@@ -35,17 +51,63 @@ use super::tabs::Start;
 use super::value_step::StepItem;
 use super::{Connection, Link, WindowRequest};
 
-/// A Recipe's part on the window's Host: waiting for the Host, or under
-/// way.
+/// The approval dialog's buttons.
+const RUN: &str = "recipe-run";
+const OPEN_WITHOUT_RUNNING: &str = "recipe-open-without-running";
+const CANCEL: &str = "recipe-cancel";
+
+/// The user's answer to a Recipe's approval dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecipeAnswer {
+    /// Create the Sessions with their commands; the approval is
+    /// remembered.
+    Run,
+    /// Create the Sessions without commands.
+    OpenWithoutRunning,
+    /// Open nothing.
+    Cancel,
+}
+
+/// A Recipe's part on the window's Host: waiting for the Host, for the
+/// user's approval, or under way.
 pub(super) struct RecipePart {
     number: u64,
-    recipe: String,
+    /// The app's opening of the Recipe this part belongs to: one answer
+    /// covers every part of it.
+    opening: u64,
+    /// The whole Recipe, as it was opened: what the dialog lists and the
+    /// approval covers.
+    recipe: Arc<Recipe>,
+    hash: String,
+    /// This Host's Tabs.
     tabs: Vec<RecipeTab>,
     /// The Tab to show at the end, if it is on this Host.
     focus: Option<String>,
-    /// The task finding or creating the Sessions, once the Host is
-    /// connected.
-    task: Option<AbortHandle>,
+    /// The user's answer, once given (here or in another window).
+    answer: Option<RecipeAnswer>,
+    stage: Stage,
+}
+
+/// Where a part is.
+enum Stage {
+    /// Waiting for the Host to connect.
+    Waiting,
+    /// Listing the Host's Sessions, to tell whether opening would run
+    /// commands.
+    Checking(AbortHandle),
+    /// Waiting for the user's answer.
+    Asking,
+    /// Finding or creating the Sessions.
+    Opening(AbortHandle),
+}
+
+impl Stage {
+    fn abort(&self) {
+        match self {
+            Stage::Checking(task) | Stage::Opening(task) => task.abort(),
+            Stage::Waiting | Stage::Asking => {}
+        }
+    }
 }
 
 /// The Recipes "Open recipe…" lists: each name, with the Hosts it uses.
@@ -71,20 +133,47 @@ impl Connection {
     /// Opens `recipe`'s Tabs on this window's Host (`tabs`, from
     /// [`neno_client_core::recipes::RecipePlan`]), once the Host is
     /// connected, and shows `focus` (the Tab named so, if it is on this
-    /// Host), else the first of them. Commands aren't run.
-    pub fn open_recipe(&mut self, recipe: &str, tabs: &HostTabs, focus: Option<&str>) {
+    /// Host), else the first of them. Sessions created now run their
+    /// commands only with the user's approval. `opening` numbers the app's
+    /// opening of the Recipe, whose parts share one answer.
+    pub fn open_recipe(
+        &mut self,
+        opening: u64,
+        recipe: &Arc<Recipe>,
+        tabs: &HostTabs,
+        focus: Option<&str>,
+    ) {
         let number = self.next_part;
         self.next_part += 1;
         self.recipe_parts.push(RecipePart {
             number,
-            recipe: recipe.to_owned(),
+            opening,
+            recipe: recipe.clone(),
+            hash: approval_hash(recipe),
             tabs: tabs.tabs.clone(),
             focus: focus.map(str::to_owned),
-            task: None,
+            answer: None,
+            stage: Stage::Waiting,
         });
         if matches!(self.link, Link::Connected(_)) {
             self.start_recipe_parts();
         }
+    }
+
+    /// Keeps the approvals of Recipes' commands in `approvals`, shared
+    /// with the other windows (the Workspace state file's), instead of
+    /// this window's own.
+    pub fn use_recipe_approvals(&mut self, approvals: RecipeApprovals) {
+        self.approvals = approvals;
+    }
+
+    /// The Recipe whose approval dialog the window shows, if it shows one.
+    pub fn approval_asked(&self) -> Option<&str> {
+        let (number, _) = self.approving.as_ref()?;
+        self.recipe_parts
+            .iter()
+            .find(|part| part.number == *number)
+            .map(|part| part.recipe.name.as_str())
     }
 
     /// The Recipes whose part on this Host hasn't finished: waiting for
@@ -92,7 +181,7 @@ impl Connection {
     pub fn recipes_waiting(&self) -> Vec<&str> {
         self.recipe_parts
             .iter()
-            .map(|part| part.recipe.as_str())
+            .map(|part| part.recipe.name.as_str())
             .collect()
     }
 
@@ -107,49 +196,248 @@ impl Connection {
         let Link::Connected(link) = &self.link else {
             return;
         };
-        for part in &mut self.recipe_parts {
-            if part.task.is_some() {
+        let link = link.clone();
+        let waiting: Vec<u64> = self
+            .recipe_parts
+            .iter()
+            .filter(|part| matches!(part.stage, Stage::Waiting))
+            .map(|part| part.number)
+            .collect();
+        for number in waiting {
+            let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
+                continue;
+            };
+            let run = match part.answer {
+                Some(answer) => Some(answer == RecipeAnswer::Run),
+                // Nothing here would run.
+                None if !runs_commands(part.tabs.iter()) => Some(false),
+                None if self.approvals.is_approved(&part.recipe.name, &part.hash) => Some(true),
+                None => None,
+            };
+            if let Some(run) = run {
+                self.open_part(number, run);
                 continue;
             }
-            let link = link.clone();
+            // Would a Session with commands be created?
             let inbox = self.inbox.clone();
-            let (cols, rows) = (self.grid.cols, self.grid.rows);
-            let number = part.number;
-            let recipe = part.recipe.clone();
+            let recipe = part.recipe.name.clone();
             let tabs = part.tabs.clone();
+            let link = link.clone();
             let task = self.core.runtime.spawn(async move {
-                let mut sessions = Vec::new();
-                let mut error = None;
-                for tab in tabs {
-                    let new = NewSession {
-                        cols,
-                        rows,
-                        name: Some(tab.name.clone()),
-                        directory: tab.directory.as_ref().map(PathBuf::from),
-                        // Running them needs the user's approval
-                        // (recipes 06).
-                        commands: Vec::new(),
-                        recipe: Some(RecipeLink {
-                            recipe: recipe.clone(),
-                            tab: tab.name.clone(),
-                        }),
-                    };
-                    match link.open_recipe_session(&new).await {
-                        Ok(found) => sessions.push(found.session),
-                        Err(message) => {
-                            error = Some(format!("the Tab {}: {message}", tab.name));
-                            break;
-                        }
-                    }
-                }
-                inbox.post(Message::RecipeSessions {
+                let result = link.list_sessions().await.map(|sessions| {
+                    let created = tabs.iter().filter(|tab| {
+                        recipe_session(&sessions, &recipe, &tab.name).is_none()
+                    });
+                    runs_commands(created)
+                });
+                inbox.post(Message::RecipeChecked {
                     part: number,
-                    sessions,
-                    error,
+                    // When the Host can't tell, ask.
+                    runs_commands: result.unwrap_or(true),
                 });
             });
-            part.task = Some(task.abort_handle());
+            part.stage = Stage::Checking(task.abort_handle());
         }
+    }
+
+    /// A part found out whether opening it would run commands: it opens,
+    /// or asks first.
+    pub(super) fn recipe_checked(
+        &mut self,
+        number: u64,
+        runs: bool,
+        surface: &mut dyn Surface,
+    ) {
+        let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
+            return;
+        };
+        if !matches!(part.stage, Stage::Checking(_)) {
+            return;
+        }
+        let run = match part.answer {
+            Some(answer) => Some(answer == RecipeAnswer::Run),
+            None if !runs => Some(false),
+            None if self.approvals.is_approved(&part.recipe.name, &part.hash) => Some(true),
+            None => None,
+        };
+        match run {
+            Some(run) => self.open_part(number, run),
+            None => {
+                part.stage = Stage::Asking;
+                self.show_approval(surface);
+            }
+        }
+    }
+
+    /// Finds or creates the part's Sessions, with their commands if `run`.
+    fn open_part(&mut self, number: u64, run: bool) {
+        let Link::Connected(link) = &self.link else {
+            return;
+        };
+        let link = link.clone();
+        let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
+            return;
+        };
+        let inbox = self.inbox.clone();
+        let (cols, rows) = (self.grid.cols, self.grid.rows);
+        let recipe = part.recipe.name.clone();
+        let tabs = part.tabs.clone();
+        let task = self.core.runtime.spawn(async move {
+            let mut sessions = Vec::new();
+            let mut error = None;
+            for tab in tabs {
+                let new = NewSession {
+                    cols,
+                    rows,
+                    name: Some(tab.name.clone()),
+                    directory: tab.directory.as_ref().map(PathBuf::from),
+                    // Typed only in a Session created now, and only if
+                    // the user approved them.
+                    commands: if run { tab.commands.clone() } else { Vec::new() },
+                    recipe: Some(RecipeLink {
+                        recipe: recipe.clone(),
+                        tab: tab.name.clone(),
+                    }),
+                };
+                match link.open_recipe_session(&new).await {
+                    Ok(found) => sessions.push(found.session),
+                    Err(message) => {
+                        error = Some(format!("the Tab {}: {message}", tab.name));
+                        break;
+                    }
+                }
+            }
+            inbox.post(Message::RecipeSessions {
+                part: number,
+                sessions,
+                error,
+            });
+        });
+        part.stage = Stage::Opening(task.abort_handle());
+    }
+
+    /// Shows the approval dialog of the first part waiting for an answer,
+    /// unless the window shows a dialog or menu already (it asks once that
+    /// one closes).
+    pub(super) fn show_approval(&mut self, surface: &mut dyn Surface) {
+        if self.approving.is_some() && self.approval_on_screen() {
+            return;
+        }
+        self.approving = None;
+        if self.view.ui().overlay().is_some() {
+            return;
+        }
+        let Some(part) = self
+            .recipe_parts
+            .iter()
+            .find(|part| matches!(part.stage, Stage::Asking))
+        else {
+            return;
+        };
+        let dialog = approval_dialog(&part.recipe);
+        self.approving = Some((part.number, dialog.title().to_owned()));
+        self.view.ui_mut().open_dialog(dialog);
+        surface.request_redraw();
+    }
+
+    /// Whether the dialog on screen is the approval dialog.
+    fn approval_on_screen(&self) -> bool {
+        let Some((_, title)) = &self.approving else {
+            return false;
+        };
+        self.asking.is_none()
+            && self.renaming.is_none()
+            && self.view.ui().dialog().is_some_and(|d| d.title() == title)
+    }
+
+    /// A button of the approval dialog (`None`: it was dismissed). `false`
+    /// if the dialog isn't the approval dialog.
+    pub(super) fn approval_pressed(
+        &mut self,
+        button: Option<&str>,
+        surface: &mut dyn Surface,
+    ) -> bool {
+        if !self.approval_on_screen() {
+            return false;
+        }
+        let Some((number, _)) = self.approving.take() else {
+            return false;
+        };
+        self.view.ui_mut().close_overlay();
+        surface.request_redraw();
+        let answer = match button {
+            Some(RUN) => RecipeAnswer::Run,
+            Some(OPEN_WITHOUT_RUNNING) => RecipeAnswer::OpenWithoutRunning,
+            _ => RecipeAnswer::Cancel,
+        };
+        let Some(part) = self.recipe_parts.iter().find(|p| p.number == number) else {
+            return true;
+        };
+        let opening = part.opening;
+        if answer == RecipeAnswer::Run {
+            self.approvals.approve(&part.recipe.name, &part.hash);
+        }
+        self.requests
+            .push(WindowRequest::RecipeAnswered { opening, answer });
+        self.recipe_answered(opening, answer, surface);
+        true
+    }
+
+    /// The user answered the approval of the Recipe opened `opening`th
+    /// (here or in another window): its parts here go on accordingly.
+    /// Returns whether the window has nothing left to show: no Tab and no
+    /// part, after "Cancel".
+    pub fn recipe_answered(
+        &mut self,
+        opening: u64,
+        answer: RecipeAnswer,
+        surface: &mut dyn Surface,
+    ) -> bool {
+        let mut go = Vec::new();
+        let mut had_part = false;
+        for part in &mut self.recipe_parts {
+            if part.opening != opening || part.answer.is_some() {
+                continue;
+            }
+            had_part = true;
+            part.answer = Some(answer);
+            if matches!(part.stage, Stage::Asking) {
+                go.push(part.number);
+            }
+        }
+        if self
+            .approving
+            .as_ref()
+            .is_some_and(|(number, _)| go.contains(number))
+        {
+            if self.approval_on_screen() {
+                self.view.ui_mut().close_overlay();
+                surface.request_redraw();
+            }
+            self.approving = None;
+        }
+        if answer == RecipeAnswer::Cancel {
+            self.recipe_parts.retain(|part| {
+                let cancelled = part.opening == opening && !matches!(part.stage, Stage::Opening(_));
+                if cancelled {
+                    part.stage.abort();
+                }
+                !cancelled
+            });
+        } else {
+            for number in go {
+                self.open_part(number, answer == RecipeAnswer::Run);
+            }
+        }
+        self.show_approval(surface);
+        let empty = had_part
+            && answer == RecipeAnswer::Cancel
+            && self.tabs.is_empty()
+            && self.recipe_parts.is_empty();
+        if empty {
+            self.close_requested = true;
+        }
+        empty
     }
 
     /// A part found or created its Tabs' Sessions: each gets a Tab, in
@@ -201,7 +489,7 @@ impl Connection {
         if let Some(error) = error {
             let what = format!(
                 "Recipe {} couldn't open all its Tabs on {}",
-                part.recipe, self.host.name
+                part.recipe.name, self.host.name
             );
             if self.tabs.is_empty() {
                 self.show_failure(&what, &error, surface);
@@ -226,10 +514,41 @@ impl Connection {
 
     /// Stops the parts under way: the window is closing.
     pub(super) fn cancel_recipe_parts(&mut self) {
+        self.approving = None;
         for part in self.recipe_parts.drain(..) {
-            if let Some(task) = part.task {
-                task.abort();
-            }
+            part.stage.abort();
         }
     }
+}
+
+/// The approval dialog for `recipe`'s commands: every Tab's Host, starting
+/// directory and commands.
+fn approval_dialog(recipe: &Recipe) -> Dialog {
+    let mut detail = String::new();
+    for tab in &recipe.tabs {
+        if !detail.is_empty() {
+            detail.push('\n');
+        }
+        let directory = match &tab.directory {
+            Some(directory) => directory.as_str(),
+            None => "the home directory",
+        };
+        detail.push_str(&format!("{} on {}, in {directory}", tab.name, tab.host));
+        if tab.commands.is_empty() {
+            detail.push_str("\n    (no commands)");
+        }
+        for command in &tab.commands {
+            detail.push_str(&format!("\n    $ {command}"));
+        }
+    }
+    Dialog::new(format!("Run the commands of Recipe {}?", recipe.name))
+        .with_body(
+            "Opening this Recipe creates Sessions that type these commands at their \
+             prompts. They come from your config file, which other programs can edit too: \
+             run them only if you expect them.",
+        )
+        .with_detail(detail)
+        .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
+        .with_button(DialogButton::new(OPEN_WITHOUT_RUNNING, "Open without running").as_default())
+        .with_button(DialogButton::new(RUN, "Run"))
 }

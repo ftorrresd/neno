@@ -51,6 +51,7 @@ use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
 use super::input::{Input, Sent};
 use super::look::Look;
 use super::prompts::WindowPrompter;
+use super::approvals::RecipeApprovals;
 use super::recent::RecentList;
 use super::surface::Surface;
 use super::tab::Tab;
@@ -59,6 +60,8 @@ use clipboard::ClipboardState;
 use login::{Asking, Waiting};
 use palette::Palette;
 use tabs::NewTabMenu;
+
+pub use recipes::RecipeAnswer;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -87,6 +90,13 @@ pub enum WindowRequest {
     /// Open the Recipe with this name (`recipe.open.<name>`, "Open
     /// recipe…"): it may use other Hosts' windows.
     OpenRecipe(String),
+    /// The user answered the approval of the Recipe opened `opening`th
+    /// ([`Client`](super::Client) numbers them): the other windows' parts
+    /// of it go on by the same answer ([`Connection::recipe_answered`]).
+    RecipeAnswered {
+        opening: u64,
+        answer: RecipeAnswer,
+    },
 }
 
 /// How far the window got in reaching its Host: `Connected` from the
@@ -170,6 +180,13 @@ pub struct Connection {
     /// Recipes' parts on this Host that haven't finished.
     recipe_parts: Vec<recipes::RecipePart>,
     next_part: u64,
+    /// The approvals of Recipes' commands (the Workspace state file's).
+    approvals: RecipeApprovals,
+    /// The part whose approval dialog is shown, and the dialog's title.
+    approving: Option<(u64, String)>,
+    /// The window has nothing left to show: a Recipe's opening was
+    /// cancelled in a window that had no Tab.
+    close_requested: bool,
     /// What "Open recipe…" lists: the config file's Recipes.
     recipes: Vec<value_step::StepItem>,
 }
@@ -238,6 +255,9 @@ impl Connection {
             focused: true,
             recipe_parts: Vec::new(),
             next_part: 1,
+            approvals: RecipeApprovals::in_memory(),
+            approving: None,
+            close_requested: false,
             recipes: Vec::new(),
             host,
         };
@@ -496,9 +516,15 @@ impl Connection {
                     sessions,
                     error,
                 } => self.recipe_sessions(part, sessions, error, surface),
+                Message::RecipeChecked {
+                    part,
+                    runs_commands,
+                } => self.recipe_checked(part, runs_commands, surface),
             }
         }
         let next = self.read_sessions(surface);
+        // An approval waits for the dialog or menu that was in its way.
+        self.show_approval(surface);
         // The commands that apply may have changed.
         self.sync_palette(surface);
         // A Tab that went may have taken its rename dialog with it.

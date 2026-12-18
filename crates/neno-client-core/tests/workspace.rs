@@ -199,3 +199,29 @@ fn a_workspace_without_recent_items_loads_with_none() {
 
     assert!(Workspace::load(&path).unwrap().recent.is_empty());
 }
+
+#[test]
+fn recipe_approvals_are_kept_by_name_and_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_file(dir.path());
+    let mut saved = workspace(&[("web", &["s1"])]);
+    assert!(!saved.is_approved("work", "aaaa"));
+    saved.approve("work", "aaaa");
+    saved.approve("solo", "bbbb");
+    assert!(saved.is_approved("work", "aaaa"));
+    assert!(!saved.is_approved("work", "bbbb"), "another hash");
+    assert!(!saved.is_approved("other", "aaaa"), "another Recipe");
+    saved.save(&path).unwrap();
+
+    let mut loaded = Workspace::load(&path).unwrap();
+    assert_eq!(loaded, saved);
+    assert!(loaded.is_approved("solo", "bbbb"));
+    // A Recipe's latest approval replaces its earlier one.
+    loaded.approve("work", "cccc");
+    assert!(loaded.is_approved("work", "cccc"));
+    assert!(!loaded.is_approved("work", "aaaa"));
+    assert_eq!(loaded.recipe_approvals.len(), 2);
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"recipe_approvals\""), "{text}");
+}

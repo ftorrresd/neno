@@ -54,6 +54,7 @@
 //!   at the Tab; [`DesktopNotifications`] speaks D-Bus to the desktop's
 //!   notification service on a thread of its own.
 
+mod approvals;
 mod client;
 mod commands;
 mod config;
@@ -69,10 +70,11 @@ mod surface;
 mod tab;
 mod view;
 
+pub use approvals::RecipeApprovals;
 pub use client::{Client, Desktop, no_such_recipe};
 pub use commands::Commands;
 pub use config::AppConfig;
-pub use connection::{Closing, Connection, Next, WindowRequest};
+pub use connection::{Closing, Connection, Next, RecipeAnswer, WindowRequest};
 pub use core::{Connector, Core, Wake};
 pub use host_picker::{HostChoices, PickerNext, PickerWindow};
 pub use look::Look;
