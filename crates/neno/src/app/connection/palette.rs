@@ -135,8 +135,7 @@ impl Connection {
             return;
         }
         // It replaces any other dialog or menu.
-        self.renaming = None;
-        self.displace_window_dialog();
+        self.set_dialog_aside();
         self.menu = None;
         self.show_results("", None, surface);
     }
@@ -199,7 +198,7 @@ impl Connection {
         let Some((prompt, form)) = self.step_form(&id, &value_step) else {
             return;
         };
-        self.renaming = None;
+        self.set_dialog_aside();
         self.menu = None;
         let (step, picker) = Step::new(id, prompt, form, back_to, self.active);
         self.show_step(step, picker, surface);

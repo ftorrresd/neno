@@ -22,6 +22,7 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, DialogField, Tex
 use super::super::core::{Message, connected_warnings};
 use super::super::prompts::Prompt;
 use super::super::surface::Surface;
+use super::dialogs::OpenDialog;
 use super::{Connection, Link};
 
 /// The banner saying the window isn't connected, and what to do.
@@ -46,8 +47,8 @@ pub(super) enum Asking {
     ChangedKey(Box<ChangedHostKey>),
 }
 
-/// The login's questions not shown yet (the one shown is in
-/// `Connection::asking`).
+/// The login's questions not shown yet (the one shown is
+/// `Connection::dialog`'s).
 pub(super) type Waiting = VecDeque<Prompt>;
 
 impl Connection {
@@ -159,7 +160,7 @@ impl Connection {
 
     /// A question from the login: shown at once, or after the one shown.
     pub(super) fn prompt(&mut self, prompt: Prompt, surface: &mut dyn Surface) {
-        if self.asking.is_some() {
+        if matches!(self.dialog, Some(OpenDialog::Login(_))) {
             self.waiting.push_back(prompt);
         } else {
             self.show_prompt(prompt, surface);
@@ -201,16 +202,8 @@ impl Connection {
         }
     }
 
-    /// A button of the login's dialog. `false` if the dialog isn't the
-    /// login's.
-    pub(super) fn login_dialog_pressed(
-        &mut self,
-        button: Option<&str>,
-        surface: &mut dyn Surface,
-    ) -> bool {
-        let Some(asking) = self.asking.take() else {
-            return false;
-        };
+    /// The login's dialog was answered (`button`; `None`: cancelled).
+    pub(super) fn login_answered(&mut self, asking: Asking, button: Option<&str>) {
         let answered = button == Some(ANSWER) || button == Some(TRUST_CHANGED);
         match asking {
             Asking::Prompt(prompt) => self.answer(*prompt, answered),
@@ -219,11 +212,6 @@ impl Connection {
             Asking::ChangedKey(_) => {}
         }
         self.view.ui_mut().close_overlay();
-        if let Some(next) = self.waiting.pop_front() {
-            self.show_prompt(next, surface);
-        }
-        surface.request_redraw();
-        true
     }
 
     /// Sends the answer the open dialog holds, or declines.
@@ -259,9 +247,11 @@ impl Connection {
         }
     }
 
-    fn show_prompt(&mut self, prompt: Prompt, surface: &mut dyn Surface) {
+    /// Shows a question of the login's; `false` if nobody waits for its
+    /// answer any more.
+    pub(super) fn show_prompt(&mut self, prompt: Prompt, surface: &mut dyn Surface) -> bool {
         if prompt_abandoned(&prompt) {
-            return;
+            return false;
         }
         let dialog = match &prompt {
             Prompt::HostKey { key, .. } => new_host_key_dialog(&self.host.name, key),
@@ -271,33 +261,26 @@ impl Connection {
                 keyboard_interactive_dialog(&self.host.name, request)
             }
         };
-        self.open_login_dialog(dialog, Asking::Prompt(Box::new(prompt)), surface);
+        self.open_dialog(
+            OpenDialog::Login(Asking::Prompt(Box::new(prompt))),
+            dialog,
+            surface,
+        );
+        true
     }
 
     /// The changed host key's dialog: the window can't connect until the
     /// user trusts the new key here.
     fn ask_about_changed_key(&mut self, changed: Box<ChangedHostKey>, surface: &mut dyn Surface) {
-        if matches!(self.asking, Some(Asking::ChangedKey(_))) {
+        if matches!(self.dialog, Some(OpenDialog::Login(Asking::ChangedKey(_)))) {
             return;
         }
         let dialog = changed_host_key_dialog(&self.host.name, &changed);
-        self.open_login_dialog(dialog, Asking::ChangedKey(changed), surface);
-    }
-
-    /// Opens a dialog of the login's over whatever else was open (the
-    /// login comes first).
-    fn open_login_dialog(&mut self, dialog: Dialog, asking: Asking, surface: &mut dyn Surface) {
-        if let Some(Asking::Prompt(previous)) = self.asking.take() {
-            self.answer(*previous, false);
-        }
-        self.renaming = None;
-        self.menu = None;
-        self.palette = None;
-        self.displace_window_dialog();
-        self.view.ui_mut().close_overlay();
-        self.view.ui_mut().open_dialog(dialog);
-        self.asking = Some(asking);
-        surface.request_redraw();
+        self.open_dialog(
+            OpenDialog::Login(Asking::ChangedKey(changed)),
+            dialog,
+            surface,
+        );
     }
 
     fn trust_changed_key(&mut self, changed: ChangedHostKey) {
@@ -317,16 +300,12 @@ impl Connection {
     /// more (the login gave up meanwhile), and drops such waiting ones.
     fn drop_unanswerable(&mut self, surface: &mut dyn Surface) {
         self.waiting.retain(|prompt| !prompt_abandoned(prompt));
-        if let Some(Asking::Prompt(prompt)) = &self.asking
-            && prompt_abandoned(prompt)
-        {
-            self.asking = None;
-            self.view.ui_mut().close_overlay();
-            if let Some(next) = self.waiting.pop_front() {
-                self.show_prompt(next, surface);
-            }
-            surface.request_redraw();
-        }
+        self.close_dialog_if(
+            |open| {
+                matches!(open, OpenDialog::Login(Asking::Prompt(prompt)) if prompt_abandoned(prompt))
+            },
+            surface,
+        );
     }
 
     /// The window lost its link and isn't trying by itself.

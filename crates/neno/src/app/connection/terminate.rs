@@ -16,6 +16,7 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 
 use super::super::core::Message;
 use super::super::surface::Surface;
+use super::dialogs::OpenDialog;
 use super::{Connection, Link};
 
 /// The confirmation's buttons.
@@ -189,31 +190,28 @@ impl Connection {
         dialog: Dialog,
         surface: &mut dyn Surface,
     ) {
-        self.renaming = None;
-        self.menu = None;
-        self.close_palette(surface);
-        self.drops.question = None;
-        self.displace_window_dialog();
-        self.dialog = Some(purpose);
-        self.view.ui_mut().open_dialog(dialog);
-        surface.request_redraw();
+        self.open_dialog(OpenDialog::Window(purpose), dialog, surface);
     }
 
-    /// A button of a dialog this module opened.
-    pub(super) fn window_dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
-        let dialog = self.dialog.take();
-        self.close_dialog(surface);
+    /// A button of a dialog this module opened (`""`: cancelled), once
+    /// it is closed.
+    pub(super) fn window_dialog_answered(
+        &mut self,
+        dialog: WindowDialog,
+        button: &str,
+        surface: &mut dyn Surface,
+    ) {
         match (dialog, button) {
-            (Some(WindowDialog::Terminate { tab, session_id }), TERMINATE) => {
+            (WindowDialog::Terminate { tab, session_id }, TERMINATE) => {
                 self.end_session(tab, session_id);
             }
-            (Some(WindowDialog::ConfigPath(path)), COPY_PATH) => {
+            (WindowDialog::ConfigPath(path), COPY_PATH) => {
                 surface.set_clipboard(Clipboard::Standard, path.to_string_lossy().into_owned());
             }
-            (Some(WindowDialog::Release(asking)), button) => {
+            (WindowDialog::Release(asking), button) => {
                 self.release_dialog_pressed(asking, button, surface);
             }
-            (Some(WindowDialog::Overwrite(transfer)), button) => {
+            (WindowDialog::Overwrite(transfer), button) => {
                 self.transfer_question_answered(transfer, button, surface);
             }
             _ => {}

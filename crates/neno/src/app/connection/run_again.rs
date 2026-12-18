@@ -23,6 +23,7 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 
 use super::super::surface::Surface;
 use super::Connection;
+use super::dialogs::OpenDialog;
 use super::recipes::recipe_listing;
 
 /// The run-again dialog's buttons.
@@ -37,8 +38,6 @@ pub(super) struct RunAgain {
     recipe: Recipe,
     tab_name: String,
     hash: String,
-    /// The dialog's title, to tell it on screen.
-    title: String,
 }
 
 impl Connection {
@@ -71,60 +70,34 @@ impl Connection {
             return;
         }
         let dialog = run_again_dialog(&recipe, &tab_name);
-        self.run_again = Some(RunAgain {
+        let run = RunAgain {
             tab,
-            title: dialog.title().to_owned(),
             recipe,
             tab_name,
             hash,
-        });
-        self.displace_window_dialog();
-        self.drops.question = None;
-        self.view.ui_mut().open_dialog(dialog);
-        surface.request_redraw();
+        };
+        self.open_dialog(OpenDialog::RunAgain(run), dialog, surface);
     }
 
     /// The Recipe whose run-again dialog the window shows, if it shows one.
     pub fn run_again_asked(&self) -> Option<&str> {
-        self.run_again_on_screen()
-            .then(|| self.run_again.as_ref().map(|r| r.recipe.name.as_str()))
-            .flatten()
+        match &self.dialog {
+            Some(OpenDialog::RunAgain(run)) => Some(run.recipe.name.as_str()),
+            _ => None,
+        }
     }
 
-    fn run_again_on_screen(&self) -> bool {
-        let Some(run) = &self.run_again else {
-            return false;
-        };
-        self.asking.is_none()
-            && self.renaming.is_none()
-            && self
-                .view
-                .ui()
-                .dialog()
-                .is_some_and(|d| d.title() == run.title)
-    }
-
-    /// A button of the run-again dialog (`None`: it was dismissed). `false`
-    /// if the dialog isn't the run-again dialog.
-    pub(super) fn run_again_pressed(
+    /// The run-again dialog was answered (`None`: dismissed).
+    pub(super) fn run_again_answered(
         &mut self,
+        run: RunAgain,
         button: Option<&str>,
         surface: &mut dyn Surface,
-    ) -> bool {
-        if !self.run_again_on_screen() {
-            self.run_again = None;
-            return false;
-        }
-        let Some(run) = self.run_again.take() else {
-            return false;
-        };
-        self.view.ui_mut().close_overlay();
-        surface.request_redraw();
+    ) {
         if button == Some(RUN) {
             self.approvals.approve(&run.recipe.name, &run.hash);
             self.send_run_again(run.tab, &run.recipe, &run.tab_name, surface);
         }
-        true
     }
 
     /// Asks the Tab's worker to run the Recipe Tab's commands.

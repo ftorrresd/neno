@@ -420,3 +420,83 @@ fn a_dropped_link_shows_reconnecting_and_the_session_comes_back() {
     }
     window.close();
 }
+
+/// A dialog that opens while the login asks something waits for the
+/// login's answer, and the login's dialog keeps its own buttons: the
+/// other dialog's Enter can't decline the password.
+#[test]
+fn a_dialog_opened_over_a_login_question_waits_for_its_answer() {
+    let desk = tempfile::tempdir().unwrap();
+    let project = desk.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("README"), b"read me").unwrap();
+    let mut window = Window::open(800, 500);
+    connected(&mut window);
+    let asked = ask(&window, |prompter| {
+        Box::pin(async move { prompter.password(&password_request(1)).await })
+    });
+    wait_for_dialog(&mut window, "Log in to lab");
+
+    // A folder dropped meanwhile asks its question after the login's.
+    window.event(neno_platform::Event::FilesDropped {
+        x: 200.0,
+        y: 200.0,
+        paths: vec![project],
+        mods: neno_vt::Mods::empty(),
+    });
+    assert_eq!(
+        window
+            .connection()
+            .ui()
+            .dialog()
+            .map(|d| d.title().to_owned()),
+        Some("Log in to lab".to_owned())
+    );
+    window.type_text("hunter2");
+    enter(&mut window);
+    let password = answer(&mut window, asked).expect("a password");
+    assert_eq!(password.expose(), "hunter2");
+    wait_for_dialog(&mut window, "Drop project?");
+    key(&mut window, Key::Escape);
+    assert!(window.connection().ui().dialog().is_none());
+    window.close();
+}
+
+/// A dialog the login pushed aside comes back after the login's answer,
+/// and what it asked doesn't stick to the dialogs after it: renaming a
+/// Tab still renames.
+#[test]
+fn a_dialog_pushed_aside_by_the_login_comes_back_and_later_dialogs_keep_their_purpose() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut window = Window::open(800, 500);
+    window.configure(&neno::app::AppConfig::new(
+        neno_client_core::config::LiveConfig::load_with_ssh_config(&path, None),
+    ));
+    connected(&mut window);
+    window.key(common::keys::ctrl_shift('p'));
+    window.type_text("Show config file location");
+    enter(&mut window);
+    wait_for_dialog(&mut window, "Config file");
+
+    let asked = ask(&window, |prompter| {
+        Box::pin(async move { prompter.password(&password_request(1)).await })
+    });
+    wait_for_dialog(&mut window, "Log in to lab");
+    window.type_text("hunter2");
+    enter(&mut window);
+    assert_eq!(answer(&mut window, asked).unwrap().expose(), "hunter2");
+    wait_for_dialog(&mut window, "Config file");
+    key(&mut window, Key::Escape);
+    assert!(window.connection().ui().dialog().is_none());
+
+    let tab = window.connection().ui().title_bar().tabs()[0].id;
+    window.double_click_title_bar(neno_render::ui::TitleBarHit::Tab(tab));
+    wait_for_dialog(&mut window, "Rename session");
+    window.type_text("renamed");
+    enter(&mut window);
+    window.wait_until("the new name", |w| {
+        w.connection().ui().title_bar().tabs()[0].title == "renamed"
+    });
+    window.close();
+}

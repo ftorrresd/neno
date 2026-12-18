@@ -35,6 +35,7 @@ use tokio::sync::OnceCell;
 
 use super::super::core::{HostLink, Message, Wake};
 use super::super::surface::Surface;
+use super::dialogs::OpenDialog;
 use super::{Connection, Link};
 
 /// Files bigger than this are asked about before they are Dropped.
@@ -106,8 +107,6 @@ pub(super) struct DropQuestion {
 pub(super) struct DropState {
     /// The Host's Transfer queue, made at the first Drop or Transfer.
     pub queue: DropQueue,
-    /// The open Drop question.
-    pub question: Option<DropQuestion>,
     /// Paths shown in banners, by banner, for their copy button.
     shown: Vec<(u64, String)>,
 }
@@ -241,21 +240,11 @@ impl Connection {
         }
     }
 
-    /// A button of the open Drop question: `false` if none is open.
-    pub(super) fn drop_question_answered(
-        &mut self,
-        button: &str,
-        surface: &mut dyn Surface,
-    ) -> bool {
-        let Some(question) = self.drops.question.take() else {
-            return false;
-        };
-        self.view.ui_mut().close_overlay();
-        surface.request_redraw();
-        if button == DROP {
+    /// The Drop question was answered (`None`: cancelled).
+    pub(super) fn drop_question_answered(&mut self, question: DropQuestion, button: Option<&str>) {
+        if button == Some(DROP) {
             self.start_drops(question.target, question.items);
         }
-        true
     }
 
     /// A Drop finished copying or failed.
@@ -383,14 +372,11 @@ impl Connection {
             ))
             .with_button(DialogButton::new(DONT_DROP, "Don't Drop").as_cancel())
             .with_button(DialogButton::new(DROP, "Drop").as_default());
-        // A question replaces whatever dialog or menu was open.
-        self.renaming = None;
-        self.menu = None;
-        self.displace_window_dialog();
-        self.view.ui_mut().close_overlay();
-        self.view.ui_mut().open_dialog(dialog);
-        self.drops.question = Some(DropQuestion { target, items });
-        surface.request_redraw();
+        self.open_dialog(
+            OpenDialog::Drop(DropQuestion { target, items }),
+            dialog,
+            surface,
+        );
     }
 
     /// Queues `items` for the Host, in order, and reports each as it

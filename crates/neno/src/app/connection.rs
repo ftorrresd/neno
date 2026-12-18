@@ -35,6 +35,7 @@
 //! - `transfers.rs`: Transfers (Shift+drop, `neno get`, Upload… and
 //!   Download…), their progress toasts and the overwrite question.
 
+mod dialogs;
 mod login;
 mod palette;
 mod recipes;
@@ -56,6 +57,7 @@ mod transfers;
 pub(crate) use drops::DropDone;
 pub(crate) use transfers::Queued;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,12 +88,12 @@ use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
 use clipboard::ClipboardState;
-use login::{Asking, Waiting};
+use dialogs::OpenDialog;
+use login::Waiting;
 use palette::Palette;
 pub use palette::PaletteHost;
 use restore::Restore;
 use tabs::NewTabMenu;
-use terminate::WindowDialog;
 use theme_picker::ThemePick;
 
 pub use recipes::RecipeAnswer;
@@ -159,9 +161,11 @@ pub struct Connection {
     state: ConnectionState,
     /// Asks the login's questions in this window.
     prompter: Arc<WindowPrompter>,
-    /// What the open dialog asks for the login, if it does.
-    asking: Option<Asking>,
-    /// The login's questions waiting for that dialog to close.
+    /// What the dialog on screen asks: its one owner (`dialogs.rs`).
+    dialog: Option<OpenDialog>,
+    /// Dialogs pushed aside, to show again once nothing is open.
+    deferred: VecDeque<(OpenDialog, neno_render::ui::Dialog)>,
+    /// The login's questions waiting for the dialog on screen to close.
     waiting: Waiting,
     /// The Tabs, left to right.
     tabs: Vec<Tab>,
@@ -199,13 +203,8 @@ pub struct Connection {
     config_problem: Option<String>,
     /// Why a Theme file as saved isn't in effect (its last good Theme is).
     theme_problem: Option<String>,
-    /// The Tab whose Session the open rename dialog renames.
-    renaming: Option<u64>,
     /// The Sessions lost while the Host kept running, for their details.
     logout_report: Option<neno_client_core::diagnostics::LogoutReport>,
-    /// The open dialog that isn't the rename dialog: Terminate's
-    /// confirmation, or the config file's location.
-    dialog: Option<WindowDialog>,
     /// The config file, once the window is configured (the Theme picker
     /// writes it).
     config_path: Option<PathBuf>,
@@ -246,8 +245,6 @@ pub struct Connection {
     next_part: u64,
     /// The approvals of Recipes' commands (the Workspace state file's).
     approvals: RecipeApprovals,
-    /// The part whose approval dialog is shown, and the dialog's title.
-    approving: Option<(u64, String)>,
     /// The window has nothing left to show: a Recipe's opening was
     /// cancelled in a window that had no Tab.
     close_requested: bool,
@@ -255,8 +252,6 @@ pub struct Connection {
     recipes: Vec<value_step::StepItem>,
     /// The config file's Recipes, for "Run Recipe commands again".
     recipe_book: Vec<Recipe>,
-    /// The run-again dialog on screen.
-    run_again: Option<run_again::RunAgain>,
     /// Transfers, their progress view and overwrite questions.
     transfers: transfers::TransferView,
 }
@@ -296,7 +291,8 @@ impl Connection {
             remote,
             state: ConnectionState::Connecting,
             prompter,
-            asking: None,
+            dialog: None,
+            deferred: VecDeque::new(),
             waiting: Waiting::new(),
             tabs: Vec::new(),
             active: None,
@@ -316,9 +312,7 @@ impl Connection {
             router: KeyRouter::default(),
             config_problem: None,
             theme_problem: None,
-            renaming: None,
             logout_report: None,
-            dialog: None,
             config_path: None,
             menu: None,
             menus: 0,
@@ -338,11 +332,9 @@ impl Connection {
             recipe_parts: Vec::new(),
             next_part: 1,
             approvals: RecipeApprovals::in_memory(),
-            approving: None,
             close_requested: false,
             recipes: Vec::new(),
             recipe_book: Vec::new(),
-            run_again: None,
             transfers: transfers::TransferView::new(downloads),
             host,
         };
@@ -573,6 +565,8 @@ impl Connection {
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
+        // A dialog pushed aside by a menu that closed now.
+        self.show_next_dialog(surface);
         self.sync_tab_bar(surface);
         self.sync_palette(surface);
         self.sync_transfers(surface);
@@ -683,8 +677,8 @@ impl Connection {
             }
         }
         let next = self.read_sessions(surface);
-        // An approval waits for the dialog or menu that was in its way.
-        self.show_approval(surface);
+        // A dialog (an approval, say) waits for the one in its way.
+        self.show_next_dialog(surface);
         // Control may have moved, or a link dropped.
         self.sync_tab_bar(surface);
         // The commands that apply may have changed.
@@ -701,7 +695,8 @@ impl Connection {
         self.cancel_recipe_parts();
         let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
         // Questions still open are declined.
-        self.asking = None;
+        self.dialog = None;
+        self.deferred.clear();
         self.waiting.clear();
         let link = self.remote.connection().clone();
         let done = Arc::new(AtomicBool::new(false));

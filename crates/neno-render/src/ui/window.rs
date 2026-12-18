@@ -377,6 +377,20 @@ impl WindowUi {
         self.overlay.take().is_some()
     }
 
+    /// Closes the open dialog and hands it back, to open it again later.
+    /// `None` (and nothing closes) if the overlay isn't a dialog.
+    pub fn take_dialog(&mut self) -> Option<Dialog> {
+        if !matches!(self.overlay, Some(Overlay::Dialog(_))) {
+            return None;
+        }
+        self.press = None;
+        self.dirty = true;
+        match self.overlay.take() {
+            Some(Overlay::Dialog(dialog)) => Some(dialog),
+            _ => None,
+        }
+    }
+
     /// The open overlay.
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref()
