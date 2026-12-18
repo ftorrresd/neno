@@ -94,7 +94,10 @@ fn export(sandbox: &Sandbox, session: &str) -> Output {
 fn exported_text(sandbox: &Sandbox, session: &str) -> String {
     let output = export(sandbox, session);
     assert!(output.status.success(), "export failed: {output:?}");
-    common::screen_of(&output.stdout)
+    // The main screen and its scrollback, as an 80×24 terminal keeps them.
+    let mut terminal = neno_vt::Terminal::new(80, 24).unwrap();
+    terminal.write(&output.stdout);
+    terminal.text_with_scrollback().unwrap()
 }
 
 /// Runs `neno-server session export --output FILE` and returns the JSON it

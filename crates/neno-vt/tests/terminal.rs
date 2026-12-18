@@ -55,3 +55,19 @@ fn the_title_programs_set_can_be_read_back() {
     assert_eq!(terminal.title(), None);
     assert_eq!(terminal.screen_text().expect("screen text"), "");
 }
+
+#[test]
+fn the_screen_text_is_the_screen_and_the_scrollback_is_apart() {
+    let mut terminal = Terminal::new(20, 3).expect("terminal");
+
+    terminal.write(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+
+    assert_eq!(
+        terminal.screen_text().expect("screen text"),
+        "three\nfour\nfive"
+    );
+    assert_eq!(
+        terminal.text_with_scrollback().expect("all the text"),
+        "one\ntwo\nthree\nfour\nfive"
+    );
+}
