@@ -489,6 +489,60 @@ mod tests {
         assert_eq!(rows, expected);
     }
 
+    /// The text of the `## heading` section, up to the next `## ` heading.
+    fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
+        let start = doc
+            .find(&format!("\n{heading}\n"))
+            .unwrap_or_else(|| panic!("docs/performance.md has no {heading:?}"))
+            + heading.len()
+            + 2;
+        let rest = &doc[start..];
+        &rest[..rest.find("\n## ").unwrap_or(rest.len())]
+    }
+
+    #[test]
+    fn docs_performance_keeps_its_reference_machine_and_a_method_per_measurement() {
+        let doc = std::fs::read_to_string(workspace_root().join("docs/performance.md")).unwrap();
+
+        let machine = section(&doc, "## Reference machine");
+        assert!(
+            machine.contains("CI job `perf`") && machine.contains("ubuntu-24.04"),
+            "the reference machine names the CI runner: {machine}"
+        );
+        assert!(
+            machine.contains("CPU") && machine.contains("memory") && machine.contains("Results"),
+            "the reference machine section records a run with its machine: {machine}"
+        );
+
+        let methods = section(&doc, "## How each budget is measured");
+        let method_heads: Vec<&str> = methods
+            .lines()
+            .filter(|line| line.starts_with("- **"))
+            .map(|line| {
+                let head = &line[4..];
+                &head[..head.find("**").unwrap_or(head.len())]
+            })
+            .collect();
+        for id in BUDGETS.iter().flat_map(|b| b.measurements) {
+            assert!(
+                method_heads
+                    .iter()
+                    .any(|head| head.contains(&format!("`{id}`"))),
+                "docs/performance.md says how `{id}` is measured: {method_heads:?}"
+            );
+        }
+        let table = section(&doc, "## Budgets");
+        for budget in BUDGETS {
+            let row = table
+                .lines()
+                .find(|line| line.starts_with(&format!("| {} |", budget.metric)))
+                .unwrap_or_else(|| panic!("no row for {}", budget.metric));
+            for id in budget.measurements {
+                assert!(row.contains(&format!("`{id}`")), "{row}");
+            }
+        }
+    }
+
     #[test]
     fn reads_targets_with_their_units() {
         assert_eq!(
