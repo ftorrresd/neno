@@ -77,7 +77,11 @@ impl Connection {
                         eprintln!("neno: {}: {warning}", self.host.name);
                     }
                     self.link = Link::Connected(self.remote.clone());
-                    if self.tabs.is_empty() {
+                    // A window opened for a Recipe shows its Tabs, not a
+                    // new Session.
+                    if self.has_recipe_parts() {
+                        self.start_recipe_parts();
+                    } else if self.tabs.is_empty() {
                         self.open_new_tab(surface);
                     }
                 }

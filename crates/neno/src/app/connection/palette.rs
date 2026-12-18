@@ -33,7 +33,7 @@ use super::{Connection, Next};
 pub(super) fn serves_step(id: &CommandId) -> bool {
     matches!(
         id.as_str(),
-        ids::SESSION_RENAME | ids::TRANSFER_UPLOAD | ids::TRANSFER_DOWNLOAD
+        ids::SESSION_RENAME | ids::RECIPE_CHOOSE | ids::TRANSFER_UPLOAD | ids::TRANSFER_DOWNLOAD
     )
 }
 
@@ -143,6 +143,14 @@ impl Connection {
                     initial: step.initial_text(&self.command_context()),
                 },
             )),
+            (ids::RECIPE_CHOOSE, ValueStep::List { .. }) => Some((
+                "Open recipe".to_owned(),
+                StepForm::List {
+                    items: self.recipes.clone(),
+                    current: None,
+                    preview: false,
+                },
+            )),
             // A path on the Host, starting at the shell's directory.
             (ids::TRANSFER_UPLOAD | ids::TRANSFER_DOWNLOAD, ValueStep::Text { prompt, .. }) => {
                 Some((
@@ -164,6 +172,14 @@ impl Connection {
                 Some(tab) => self.rename_session(tab, value),
                 None => Err("There is no Tab to rename.".to_owned()),
             },
+            ids::RECIPE_CHOOSE => {
+                if self.recipes.iter().any(|item| item.value == value) {
+                    self.request_recipe(value);
+                    Ok(())
+                } else {
+                    Err(format!("There is no Recipe called {value}."))
+                }
+            }
             ids::TRANSFER_DOWNLOAD => self.download_from_palette(value),
             // Where on the Host, then which file: the second step
             // replaces the first.
