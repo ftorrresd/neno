@@ -397,10 +397,27 @@ impl Connection {
         surface.request_redraw();
     }
 
-    /// The Sessions the new-tab menu offers: detached (nobody attached)
-    /// and Interrupted ones that no Tab of this window shows, oldest
-    /// first (to the second; then by ID).
+    /// The Sessions the new-tab menu offers.
     fn detached(&self, sessions: &[SessionSummary]) -> Vec<Entry> {
+        self.detached_sessions(sessions)
+            .into_iter()
+            .map(|session| Entry::Session {
+                session_id: session.session_id.clone(),
+                name: session.name.clone(),
+                title: session_title(session),
+                interrupted: session.state == SessionState::Interrupted,
+            })
+            .collect()
+    }
+
+    /// The Sessions a window offers to attach (the new-tab menu, the
+    /// command palette): detached (nobody attached) and Interrupted ones
+    /// that no Tab of this window shows, oldest first (to the second;
+    /// then by ID).
+    pub(super) fn detached_sessions<'a>(
+        &self,
+        sessions: &'a [SessionSummary],
+    ) -> Vec<&'a SessionSummary> {
         let shown: HashSet<&str> = self.tabs.iter().filter_map(Tab::session_id).collect();
         let mut sessions: Vec<&SessionSummary> = sessions.iter().collect();
         sessions.sort_by(|a, b| (a.created_at, &a.session_id).cmp(&(b.created_at, &b.session_id)));
@@ -413,17 +430,18 @@ impl Connection {
                 SessionState::Running => session.attachers.is_none_or(|n| n == 0),
                 _ => false,
             })
-            .map(|session| Entry::Session {
-                session_id: session.session_id.clone(),
-                name: session.name.clone(),
-                title: session
-                    .name
-                    .clone()
-                    .or_else(|| session.cwd.as_ref().map(|cwd| cwd.display().to_string()))
-                    .unwrap_or_else(|| format!("Session {}", session.session_id)),
-                interrupted: session.state == SessionState::Interrupted,
-            })
             .collect()
+    }
+
+    /// Opens a Tab on one of the Host's Sessions: a detached one, or an
+    /// Interrupted one, which attaching Recovers.
+    pub(super) fn attach_in_new_tab(
+        &mut self,
+        session_id: String,
+        name: Option<String>,
+        surface: &mut dyn Surface,
+    ) {
+        self.open_tab(Start::Attach { session_id, name }, surface);
     }
 
     fn menu_items(&self, entries: &[Entry], note: Option<&str>) -> Vec<PickerItem> {
@@ -476,4 +494,14 @@ impl Connection {
             _ => {}
         }
     }
+}
+
+/// How a Session is shown in a list: its name, else its working
+/// directory.
+pub(super) fn session_title(session: &SessionSummary) -> String {
+    session
+        .name
+        .clone()
+        .or_else(|| session.cwd.as_ref().map(|cwd| cwd.display().to_string()))
+        .unwrap_or_else(|| format!("Session {}", session.session_id))
 }

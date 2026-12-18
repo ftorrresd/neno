@@ -18,7 +18,7 @@ use neno_render::Fonts;
 
 use super::commands::Commands;
 use super::config::AppConfig;
-use super::connection::{Closing, Connection, Next, WindowRequest};
+use super::connection::{Closing, Connection, Next, PaletteHost, WindowRequest};
 use super::core::{Connector, Core, Wake};
 use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
@@ -246,7 +246,6 @@ impl Client {
             }
         };
         self.show_host(desktop, id, host);
-        self.picker_choices_changed(desktop);
         Some(id)
     }
 
@@ -396,6 +395,7 @@ impl Client {
         self.windows
             .insert(id, AppWindow::Host(Box::new(connection)));
         self.hosts.insert(name, id);
+        self.picker_choices_changed(desktop);
     }
 
     fn picker_next(&mut self, desktop: &mut dyn Desktop, id: WindowId, next: PickerNext) {
@@ -429,6 +429,9 @@ impl Client {
             match request {
                 WindowRequest::ChooseHost => {
                     self.choose_host(desktop, None);
+                }
+                WindowRequest::OpenHost(host) => {
+                    self.open_host(desktop, host, None);
                 }
             }
         }
@@ -467,6 +470,30 @@ impl Client {
         }
     }
 
+    /// The Hosts the command palettes offer: the config file's, in file
+    /// order, then the ssh_config aliases it doesn't name, then any other
+    /// Host with a window (each window leaves out its own).
+    fn palette_hosts(&self) -> Vec<PaletteHost> {
+        let choices = self.host_choices();
+        let mut others: Vec<Host> = self
+            .windows()
+            .map(|(_, connection)| connection.host().clone())
+            .collect();
+        others.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut hosts: Vec<PaletteHost> = Vec::new();
+        let all = (choices.configured.into_iter())
+            .chain(choices.aliases.into_iter().map(Host::alias))
+            .chain(others);
+        for host in all {
+            // The first of a name wins: the config file's over an alias.
+            if !hosts.iter().any(|known| known.host.name == host.name) {
+                let open = choices.open.contains(&host.name);
+                hosts.push(PaletteHost::new(host, open));
+            }
+        }
+        hosts
+    }
+
     /// The commands and the keys that run them.
     fn commands(&self) -> Commands {
         self.config
@@ -475,9 +502,15 @@ impl Client {
             .unwrap_or_default()
     }
 
-    /// The host picker's list follows the Hosts' windows and the config
-    /// file.
+    /// The host picker's list and the Hosts the windows' command palettes
+    /// offer follow the Hosts' windows and the config file.
     fn picker_choices_changed(&mut self, desktop: &mut dyn Desktop) {
+        let hosts = self.palette_hosts();
+        for window in self.windows.values_mut() {
+            if let AppWindow::Host(connection) = window {
+                connection.set_hosts(hosts.clone());
+            }
+        }
         let Some(id) = self.picker else {
             return;
         };

@@ -66,7 +66,7 @@ mod view;
 pub use client::{Client, Desktop};
 pub use commands::Commands;
 pub use config::AppConfig;
-pub use connection::{Closing, Connection, Next, WindowRequest};
+pub use connection::{Closing, Connection, Next, PaletteHost, WindowRequest};
 pub use core::{Connector, Core, Wake};
 pub use host_picker::{HostChoices, PickerNext, PickerWindow};
 pub use look::Look;

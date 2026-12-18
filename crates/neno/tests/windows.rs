@@ -502,6 +502,73 @@ fn the_command_palette_opens_the_host_picker() {
     assert_eq!(app.client.window_count(), 2);
 }
 
+/// Host window `id`'s palette rows of Hosts, as `title (detail)`.
+fn palette_hosts(app: &App, id: WindowId) -> Vec<String> {
+    let picker = app.client.connection(id).unwrap().ui().picker().unwrap();
+    picker
+        .items()
+        .iter()
+        .filter(|item| item.group.as_deref() == Some("Hosts"))
+        .map(|item| match &item.detail {
+            Some(detail) => format!("{} ({detail})", item.title),
+            None => item.title.clone(),
+        })
+        .collect()
+}
+
+/// Opens window `id`'s palette, types `query` and runs the Host `host`.
+fn palette_choose_host(app: &mut App, id: WindowId, query: &str, host: &str) {
+    app.event(id, Event::Key(ctrl_shift('p')));
+    app.type_text(id, query);
+    loop {
+        let picker = app.client.connection(id).unwrap().ui().picker().unwrap();
+        let selected = &picker.items()[picker.selected().unwrap()];
+        if selected.group.as_deref() == Some("Hosts") && selected.title == host {
+            break;
+        }
+        assert!(
+            picker.selected().unwrap() + 1 < picker.items().len(),
+            "no Host {host} in {:?}",
+            palette_hosts(app, id)
+        );
+        app.key(id, Key::ArrowDown);
+    }
+    app.key(id, Key::Enter);
+}
+
+#[test]
+fn the_command_palette_opens_or_focuses_other_hosts_windows() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(lab);
+
+    // The config file's Hosts and ssh_config's aliases, not this window's.
+    app.event(lab, Event::Key(ctrl_shift('p')));
+    assert_eq!(palette_hosts(&app, lab), ["web (web.example)", "db"]);
+    app.key(lab, Key::Escape);
+
+    // An alias: its window opens.
+    palette_choose_host(&mut app, lab, "db", "db");
+    let db = app.client.host_window("db").expect("db's window");
+    assert_ne!(db, lab);
+    app.wait_for_prompt(db);
+
+    // A Host found by its address; lab is offered as open.
+    app.event(db, Event::Key(ctrl_shift('p')));
+    assert_eq!(palette_hosts(&app, db), ["web (web.example)", "lab (open)"]);
+    app.key(db, Key::Escape);
+    palette_choose_host(&mut app, db, "web.example", "web");
+    let web = app.client.host_window("web").expect("web's window");
+    assert_eq!(app.client.window_count(), 3);
+
+    // A Host with a window: it comes forward, without a second one.
+    palette_choose_host(&mut app, web, "lab", "lab");
+    assert_eq!(app.surface(lab).focused, 1);
+    assert_eq!(app.client.window_count(), 3);
+    assert_eq!(app.desktop.opened.len(), 3);
+    app.wait_for_prompt(web);
+}
+
 #[test]
 fn escape_closes_the_host_picker_and_the_last_window_ends_the_app() {
     let mut app = App::start(&[], CONFIG, SSH_CONFIG);

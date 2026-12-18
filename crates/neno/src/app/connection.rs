@@ -44,6 +44,7 @@ use super::tab::Tab;
 use super::view::{Source, View};
 use clipboard::ClipboardState;
 use palette::Palette;
+pub use palette::PaletteHost;
 use tabs::NewTabMenu;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
@@ -70,6 +71,9 @@ pub enum WindowRequest {
     /// Show the host picker (`host.choose`): another Host's window opens
     /// from it.
     ChooseHost,
+    /// Open this Host's window, or bring it forward if it has one (chosen
+    /// in the command palette).
+    OpenHost(Host),
 }
 
 /// How far the window got in reaching its Host.
@@ -117,6 +121,10 @@ pub struct Connection {
     menus: u64,
     /// The open command palette.
     palette: Option<Palette>,
+    /// How many palettes were opened (to drop a late Session list).
+    palettes: u64,
+    /// The other Hosts the palette offers.
+    hosts: Vec<PaletteHost>,
     /// The items most recently run from the palette.
     recent: RecentList,
     /// The banners shown for failures, numbered from here.
@@ -175,6 +183,8 @@ impl Connection {
             menu: None,
             menus: 0,
             palette: None,
+            palettes: 0,
+            hosts: Vec::new(),
             recent: RecentList::in_memory(),
             next_banner: title_bar::FIRST_FAILURE_BANNER,
             cursor: None,
@@ -225,6 +235,14 @@ impl Connection {
     /// Without it, the window keeps a list of its own in memory.
     pub fn use_recent_list(&mut self, recent: RecentList) {
         self.recent = recent;
+    }
+
+    /// The Hosts the command palette offers besides this window's own:
+    /// choosing one opens or focuses its window
+    /// ([`WindowRequest::OpenHost`]). The app sets them whenever Hosts'
+    /// windows open or close, and when the config file changes.
+    pub fn set_hosts(&mut self, hosts: Vec<PaletteHost>) {
+        self.hosts = hosts;
     }
 
     /// Why the config file as saved isn't in effect, if it isn't.
@@ -416,6 +434,9 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::PaletteSessions { palette, result } => {
+                    self.palette_listed(palette, result);
+                }
             }
         }
         let next = self.read_sessions(surface);

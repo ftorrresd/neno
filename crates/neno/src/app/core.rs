@@ -219,6 +219,11 @@ pub(crate) enum Message {
         menu: u64,
         result: Result<Vec<SessionSummary>, String>,
     },
+    /// The Host's Sessions, for the command palette opened `palette`th.
+    PaletteSessions {
+        palette: u64,
+        result: Result<Vec<SessionSummary>, String>,
+    },
 }
 
 /// One window's messages from the client core. Posting wakes the event

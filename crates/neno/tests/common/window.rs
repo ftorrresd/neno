@@ -97,7 +97,11 @@ impl Window {
 
     /// A window on `host` (its settings; the Host itself is local).
     pub fn open_on(host: Host, width: u32, height: u32) -> Window {
-        let local = LocalHost::new();
+        Window::open_at(LocalHost::new(), host, width, height)
+    }
+
+    /// A window on `host` (its settings), which is `local`.
+    pub fn open_at(local: LocalHost, host: Host, width: u32, height: u32) -> Window {
         let launcher = local.launcher();
         let (tx, wakes) = channel();
         let connector = Connector::Local {
