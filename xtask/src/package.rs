@@ -1111,7 +1111,10 @@ mod tests {
     #[test]
     fn the_toolchains_are_pinned_to_exact_versions() {
         let rust = crate::toolchains::pinned_rust().unwrap();
-        assert!(is_exact_version(&rust), "rust-toolchain.toml channel {rust:?}");
+        assert!(
+            is_exact_version(&rust),
+            "rust-toolchain.toml channel {rust:?}"
+        );
         let zig = crate::toolchains::pinned_zig().unwrap();
         assert!(is_exact_version(&zig), ".zig-version {zig:?}");
 

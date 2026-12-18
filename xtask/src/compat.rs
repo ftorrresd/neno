@@ -566,7 +566,10 @@ fn main() {
         let compat = scratch.join("compat");
         let (tree, bin) = build_tag(&repo, &compat, "v0.0.1", "0.0.1").unwrap();
         assert_eq!(tree, compat.join("0.0.1/src"));
-        assert_eq!(bin, compat.join("0.0.1/neno-server").canonicalize().unwrap());
+        assert_eq!(
+            bin,
+            compat.join("0.0.1/neno-server").canonicalize().unwrap()
+        );
         assert_eq!(release_id_of_binary(&bin).unwrap(), "0.0.1");
         assert_eq!(
             fs::read_to_string(tree.join("src/main.rs")).unwrap(),
