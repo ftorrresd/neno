@@ -195,6 +195,8 @@ fn golden(update: bool) -> Result<(), String> {
         "windows",
         "--test",
         "control",
+        "--test",
+        "theme_picker",
         "--",
         "golden",
     ]);

@@ -15,6 +15,8 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
+//! - `theme_picker.rs`: the Theme picker (`theme.choose`), a value step of
+//!   the palette that previews each Theme in the window.
 //! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
 //!   coming back when neno starts.
 //! - `login.rs`: the Connection's state as the window shows it, and the
@@ -34,6 +36,7 @@ mod restore;
 mod run_again;
 mod tabs;
 mod terminate;
+mod theme_picker;
 mod title_bar;
 mod value_step;
 
@@ -58,6 +61,7 @@ use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
 use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
+use neno_theme::{Theme, ThemeCatalogue};
 use neno_vt::DefaultColors;
 
 use super::approvals::RecipeApprovals;
@@ -65,7 +69,7 @@ use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
 use super::input::{Input, Sent};
-use super::look::Look;
+use super::look::{Look, theme_colors};
 use super::prompts::WindowPrompter;
 use super::recent::RecentList;
 use super::surface::Surface;
@@ -78,6 +82,7 @@ pub use palette::PaletteHost;
 use restore::Restore;
 use tabs::NewTabMenu;
 use terminate::WindowDialog;
+use theme_picker::ThemePick;
 
 pub use recipes::RecipeAnswer;
 
@@ -105,6 +110,9 @@ pub enum WindowRequest {
     /// Show the host picker (`host.choose`): another Host's window opens
     /// from it.
     ChooseHost,
+    /// The window changed the config file (the Theme picker kept a Theme):
+    /// read it now, and give every window the result.
+    ConfigSaved,
     /// Open this Host's window, or bring it forward if it has one (chosen
     /// in the command palette).
     OpenHost(Host),
@@ -154,8 +162,20 @@ pub struct Connection {
     /// couldn't.
     notice: String,
     view: View,
+    /// The Look in effect: its Theme is the kept one, which the Sessions'
+    /// workers are told about.
     look: Look,
+    /// The terminal's default colours as drawn: the kept Theme's, or the
+    /// previewed one's.
     colors: DefaultColors,
+    /// The Theme the Theme picker previews instead of the kept one.
+    previewing: Option<Theme>,
+    /// Every Theme by name, for the Theme picker.
+    themes: ThemeCatalogue,
+    /// The Theme the Host's own entry names, if any.
+    host_theme: Option<String>,
+    /// The Theme picker's progress, while it is open.
+    theme_pick: Option<ThemePick>,
     /// The grid that fits the terminal area: every Session in the window
     /// takes this size.
     grid: GridSize,
@@ -174,7 +194,8 @@ pub struct Connection {
     /// The open dialog that isn't the rename dialog: Terminate's
     /// confirmation, or the config file's location.
     dialog: Option<WindowDialog>,
-    /// The config file, once the window is configured.
+    /// The config file, once the window is configured (the Theme picker
+    /// writes it).
     config_path: Option<PathBuf>,
     /// The open new-tab menu.
     menu: Option<NewTabMenu>,
@@ -268,6 +289,10 @@ impl Connection {
             notice: format!("Connecting to {}…", host.name),
             colors: look.default_colors(),
             look: look.clone(),
+            previewing: None,
+            themes: ThemeCatalogue::bundled(),
+            host_theme: None,
+            theme_pick: None,
             grid,
             cell,
             view,
@@ -361,6 +386,13 @@ impl Connection {
     /// why); the last good configuration stays in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
+        if *config.themes() != self.themes {
+            self.themes = config.themes().clone();
+        }
+        self.host_theme = config
+            .config()
+            .host(&self.host.name)
+            .and_then(|host| host.theme.clone());
         self.recipes = recipes::recipe_items(config.config());
         self.config_path = Some(config.live().path().to_owned());
         self.recipe_book = config.config().recipes.clone();
@@ -537,17 +569,27 @@ impl Connection {
         }
         if look.theme != self.look.theme {
             self.look.theme = look.theme.clone();
-            self.colors = self.look.default_colors();
-            for tab in &mut self.tabs {
-                tab.set_colors(&self.colors);
+            // A previewed Theme stays on screen until the picker closes.
+            if self.previewing.is_none() {
+                self.show_theme(&look.theme, surface);
             }
-            self.view.set_look_colors(&self.colors, look.theme.chrome());
             let facts = self.presentation();
             for tab in &mut self.tabs {
                 tab.set_presentation(&facts);
             }
-            surface.request_redraw();
         }
+    }
+
+    /// Draws every Tab, scrollback included, and the window's chrome in
+    /// `theme`'s colours. Only the window changes: the Sessions' workers
+    /// aren't told ([`Connection::set_look`] tells them).
+    fn show_theme(&mut self, theme: &Theme, surface: &mut dyn Surface) {
+        self.colors = theme_colors(theme);
+        for tab in &mut self.tabs {
+            tab.set_colors(&self.colors);
+        }
+        self.view.set_look_colors(&self.colors, theme.chrome());
+        surface.request_redraw();
     }
 
     /// Whether the active Tab's viewport is scrolled back through the

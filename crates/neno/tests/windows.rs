@@ -826,3 +826,56 @@ fn a_saved_host_theme_repaints_that_hosts_window_and_no_other() {
     // Never reconnected: one Session on the Host per window.
     assert_eq!(app.host.sessions().len(), 2);
 }
+
+/// Chooses `theme` in the Theme picker of window `id` and keeps it for
+/// this Host (`for_host`) or all Hosts.
+fn keep_theme(app: &mut App, id: WindowId, theme: &str, for_host: bool) {
+    app.event(id, Event::Key(ctrl_shift('p')));
+    app.type_text(id, "theme");
+    app.key(id, Key::Enter);
+    app.type_text(id, theme);
+    app.key(id, Key::Enter);
+    let answer = if for_host { "this host" } else { "all hosts" };
+    app.type_text(id, answer);
+    app.key(id, Key::Enter);
+}
+
+#[test]
+fn a_theme_kept_for_all_hosts_reaches_every_window_without_its_own_theme() {
+    let config = "# Mine\n[hosts.lab] # the lab\n";
+    let mut app = App::start(&["lab", "db"], config, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    let db = app.client.host_window("db").unwrap();
+    app.wait_for_prompt(lab);
+    app.wait_for_prompt(db);
+    let ssh_config = std::fs::read_to_string(app.home.path(".ssh/config")).unwrap();
+
+    keep_theme(&mut app, lab, "nord", false);
+    // The comment above the entry stays with it.
+    assert_eq!(
+        app.home.config_text(),
+        "theme = \"Nord\"\n# Mine\n[hosts.lab] # the lab\n"
+    );
+    // At once, without waiting for the file watcher.
+    let nord = theme("Nord");
+    assert!(app.drawn_in(lab, nord));
+    assert!(app.drawn_in(db, nord));
+
+    // db is only an alias in ~/.ssh/config: its entry holds just the
+    // Theme, and ~/.ssh/config is left alone.
+    keep_theme(&mut app, db, "dracula", true);
+    assert_eq!(
+        app.home.config_text(),
+        "theme = \"Nord\"\n# Mine\n[hosts.lab] # the lab\n\n[hosts.db]\ntheme = \"Dracula\"\n"
+    );
+    assert!(app.drawn_in(db, theme("Dracula")));
+    assert!(app.drawn_in(lab, nord));
+    assert_eq!(
+        std::fs::read_to_string(app.home.path(".ssh/config")).unwrap(),
+        ssh_config
+    );
+    // The watcher's own reload changes nothing.
+    app.pump_for(Duration::from_millis(500));
+    assert!(app.drawn_in(db, theme("Dracula")) && app.drawn_in(lab, nord));
+    assert_eq!(app.host.sessions().len(), 2, "never reconnected");
+}
