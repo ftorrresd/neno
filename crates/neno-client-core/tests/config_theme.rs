@@ -164,7 +164,10 @@ fn a_host_with_its_own_theme_uses_it_and_the_others_use_the_default() {
         "theme = \"Nord\"\n\n[hosts.prod]\naddress = \"10.0.0.9\"\ntheme = \"Dracula\"\n\n[hosts.dev]\n",
     );
 
-    assert_eq!(config.host("prod").unwrap().theme.as_deref(), Some("Dracula"));
+    assert_eq!(
+        config.host("prod").unwrap().theme.as_deref(),
+        Some("Dracula")
+    );
     assert_eq!(config.host("dev").unwrap().theme, None);
     assert_eq!(config.theme_name_for("prod"), "Dracula");
     assert_eq!(config.theme_name_for("dev"), "Nord");

@@ -700,13 +700,11 @@ impl App {
         let share = |pixels: &[u32], colour: u32| {
             pixels.iter().filter(|&&pixel| pixel == colour).count() * 2 > pixels.len()
         };
-        share(
-            &surface.screen[..width],
-            packed(theme.chrome().title_bar),
-        ) && share(
-            &surface.screen[TITLE_BAR * width..],
-            packed(theme.background()),
-        )
+        share(&surface.screen[..width], packed(theme.chrome().title_bar))
+            && share(
+                &surface.screen[TITLE_BAR * width..],
+                packed(theme.background()),
+            )
     }
 
     /// Saves the config file, and waits until the app has read it.

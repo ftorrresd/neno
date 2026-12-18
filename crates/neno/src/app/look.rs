@@ -45,8 +45,7 @@ impl Look {
 
     fn with_theme(config: &Config, theme: &str) -> Look {
         // The file was checked: its Themes exist.
-        let theme =
-            neno_theme::bundled_theme(theme).unwrap_or_else(|| neno_theme::default_theme());
+        let theme = neno_theme::bundled_theme(theme).unwrap_or_else(|| neno_theme::default_theme());
         Look {
             theme: theme.clone(),
             font: font_settings(&config.font),
