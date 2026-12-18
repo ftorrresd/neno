@@ -75,8 +75,12 @@ impl Connection {
                         eprintln!("neno: {}: {warning}", self.host.name);
                     }
                     self.link = Link::Connected(self.remote.clone());
-                    // An Update to decide about comes first (ticket 30).
-                    if self.tabs.is_empty() {
+                    // A window opened for a Recipe shows its Tabs, not a
+                    // new Session.
+                    if self.has_recipe_parts() {
+                        self.start_recipe_parts();
+                    } else if self.tabs.is_empty() {
+                        // An Update to decide about comes first (ticket 30).
                         self.reached(surface);
                     }
                 }

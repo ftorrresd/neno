@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use neno_client_core::bridge::{
-    AttachOptions, AttachedSession, BridgeOptions, Launcher, NewSession, SessionSummary,
+    AttachOptions, AttachedSession, BridgeOptions, Launcher, NewSession, RecipeSession,
+    SessionSummary,
 };
 use neno_client_core::config::Host;
 use neno_client_core::connection::{
@@ -65,6 +66,16 @@ impl HostLink {
     /// Starts a new Session (on the Release new Sessions use).
     pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, String> {
         self.connection.create_session(new).await.map_err(message)
+    }
+
+    /// Finds the Session a Recipe's Tab opened before (by the Recipe and
+    /// Tab `new` records), or creates it, under the Host's lock for that
+    /// Recipe and Tab.
+    pub async fn open_recipe_session(&self, new: &NewSession) -> Result<RecipeSession, String> {
+        self.connection
+            .open_recipe_session(new)
+            .await
+            .map_err(message)
     }
 
     /// The Host's Sessions (every Release's).
@@ -331,6 +342,13 @@ pub(crate) enum Message {
     MoveFailed { offer: MoveOffer, error: String },
     /// Sessions were lost while the Host kept running.
     LogoutReport(LogoutReport),
+    /// A Recipe's part on this Host found or created its Tabs' Sessions,
+    /// in Recipe order: all of them, or those before `error`.
+    RecipeSessions {
+        part: u64,
+        sessions: Vec<SessionSummary>,
+        error: Option<String>,
+    },
     /// The Host's Sessions, for the new-tab menu opened `menu`th.
     Sessions {
         menu: u64,
