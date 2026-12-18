@@ -474,6 +474,43 @@ fn a_new_host_key_and_a_password_are_asked_in_dialogs_on_almalinux_9() {
     }
 }
 
+/// ssh_config directives neno doesn't honour are named in the window, not
+/// only on its standard error (which a desktop launch never shows).
+#[test]
+fn ssh_config_directives_neno_does_not_honour_are_named_in_the_window_on_almalinux_9() {
+    let Some(fixture) = Fixture::start(&HostOptions::default()) else {
+        return;
+    };
+    fixture.authorize_new_key("id_lab", "");
+    fixture.write_config(
+        "    IdentityFile ~/.ssh/id_lab\n    IdentitiesOnly yes\n    \
+         ProxyJump bastion.example.org\n    ControlMaster auto\n",
+    );
+    let mut window = fixture.open();
+    window.wait_for_dialog("Trust the host key of lab?");
+    window.press_button("Trust and connect");
+    window.wait_for_prompt();
+
+    let banners: Vec<String> = window
+        .connection()
+        .ui()
+        .banners()
+        .iter()
+        .map(|banner| banner.text.clone())
+        .collect();
+    let warning = banners
+        .iter()
+        .find(|text| text.contains("ProxyJump"))
+        .unwrap_or_else(|| panic!("no banner names ProxyJump: {banners:?}"));
+    assert!(warning.starts_with("~/.ssh/config for lab: "), "{warning}");
+    assert!(
+        warning.contains("connects to the Host directly"),
+        "{warning}"
+    );
+    assert!(warning.contains("ControlMaster"), "{warning}");
+    window.close();
+}
+
 #[test]
 fn a_changed_host_key_blocks_the_window_until_it_is_trusted_on_almalinux_9() {
     let Some(fixture) = Fixture::start(&HostOptions::default()) else {
