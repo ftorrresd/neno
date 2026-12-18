@@ -519,6 +519,18 @@ impl Connection {
         Ok(self.served()?.bridge().await?.check_storage().await?)
     }
 
+    /// The Sessions that didn't survive while the Host kept running, with
+    /// what `neno-server doctor` finds there: see
+    /// [`HostSessions::logout_report`].
+    pub async fn logout_report(
+        &self,
+    ) -> Result<Option<crate::diagnostics::LogoutReport>, ReleaseError> {
+        match self.served()? {
+            Served::Releases { sessions, .. } => sessions.logout_report().await,
+            Served::Bridge(bridge) => Ok(bridge.logout_report().await?),
+        }
+    }
+
     /// Every Session on the Host, whatever its Release: see
     /// [`HostSessions::list_sessions`].
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, ReleaseError> {

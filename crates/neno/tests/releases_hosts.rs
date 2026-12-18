@@ -140,12 +140,13 @@ impl Lab {
                 answers: Some(self.answers()),
             }),
         };
-        Window::open_with(
+        Window::open_through(
             connector,
             LocalHost::new(),
             ConfigHost::alias("lab"),
             900,
             600,
+            |core| core,
         )
     }
 

@@ -293,7 +293,7 @@ impl Connection {
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
         self.menu = None;
         self.close_palette(surface);
-        self.asking = None;
+        self.release_dialog = None;
         self.renaming = Some(id);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -301,6 +301,9 @@ impl Connection {
 
     /// A button of the open dialog.
     pub(super) fn dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
+        if self.login_dialog_pressed(Some(button), surface) {
+            return;
+        }
         if self.asking_pressed(button, surface) {
             return;
         }
@@ -318,6 +321,9 @@ impl Connection {
     }
 
     pub(super) fn close_dialog(&mut self, surface: &mut dyn Surface) {
+        if self.login_dialog_pressed(None, surface) {
+            return;
+        }
         self.renaming = None;
         self.view.ui_mut().close_overlay();
         surface.request_redraw();
@@ -393,7 +399,7 @@ impl Connection {
         picker.set_selected(entries.len() - 1);
         self.renaming = None;
         self.close_palette(surface);
-        self.asking = None;
+        self.release_dialog = None;
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()

@@ -347,3 +347,48 @@ fn the_schema_and_the_parser_agree() {
         );
     }
 }
+
+/// Whether `toml` is a valid Theme file according to the config file's
+/// schema's `$defs.ThemeFile`.
+fn theme_schema_accepts(toml: &str) -> bool {
+    let mut schema = config::schema();
+    schema["$ref"] = json!("#/$defs/ThemeFile");
+    for key in ["properties", "additionalProperties", "type", "required"] {
+        schema.as_object_mut().unwrap().remove(key);
+    }
+    let validator = jsonschema::draft202012::new(&schema).expect("a valid JSON Schema");
+    let instance: Value = toml::from_str(toml).expect("TOML");
+    validator.is_valid(&instance)
+}
+
+#[test]
+fn the_schema_describes_toml_theme_files_and_agrees_with_the_reader() {
+    let schema = config::schema();
+    let theme_file = &schema["$defs"]["ThemeFile"];
+    assert_eq!(theme_file["required"], json!(["background", "foreground"]));
+    assert!(theme_file["properties"]["chrome"]["properties"]["tab-strip"].is_object());
+    let description = schema["properties"]["theme"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(description.contains("themes folder"), "{description}");
+    assert!(description.contains("ThemeFile"), "{description}");
+
+    let samples = [
+        "background = \"#300000\"\nforeground = \"#ffffff\"\n",
+        "background = \"#300000\"\nforeground = \"#ffffff\"\nappearance = \"light\"\n\
+         [palette]\n1 = \"#ff0000\"\n255 = \"#eeeeee\"\n[chrome]\ntab-strip = \"#200000\"\n",
+        "background = \"#300000\"\n",
+        "background = \"#300000\"\nforeground = \"white\"\n",
+        "background = \"#300000\"\nforeground = \"#ffffff\"\n[palette]\n256 = \"#000000\"\n",
+        "background = \"#300000\"\nforeground = \"#ffffff\"\ncursor-color = \"#ffffff\"\n",
+        "background = \"#300000\"\nforeground = \"#ffffff\"\n[chrome]\ntabs = \"#000000\"\n",
+        "background = \"#300000\"\nforeground = \"#ffffff\"\nappearance = \"dim\"\n",
+    ];
+    for sample in samples {
+        assert_eq!(
+            theme_schema_accepts(sample),
+            neno_theme::read_toml_theme("Sample", sample).is_ok(),
+            "{sample}"
+        );
+    }
+}

@@ -11,7 +11,7 @@ use neno_render::ui::{
 use neno_vt::Mods;
 
 use super::super::surface::Surface;
-use super::{Connection, Next, releases};
+use super::{Connection, Next, login, releases};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
@@ -88,8 +88,12 @@ impl Connection {
                 id: releases::LOGOUT_BANNER,
                 action: releases::DETAILS,
             } => self.show_lost_sessions(surface),
-            // Banners and toasts with buttons come with later tickets
-            // (reconnecting, Transfers).
+            UiAction::BannerAction {
+                id: login::CONNECTION_BANNER,
+                action,
+            } => self.connection_banner_action(action, surface),
+            // Other banners and toasts with buttons come with later
+            // tickets (Transfers).
             UiAction::BannerAction { .. } | UiAction::ToastAction { .. } => {}
         }
         surface.request_redraw();
@@ -165,17 +169,17 @@ impl Connection {
         }
     }
 
-    /// Shows or takes down the banner saying why the config file as saved
-    /// isn't in effect.
+    /// Shows or takes down the banner saying why the config file, or else
+    /// a Theme file, as saved isn't in effect.
     pub(super) fn show_config_problem(&mut self, surface: &mut dyn Surface) {
-        match self.config_problem.clone() {
-            Some(problem) => self.show_banner(
-                Banner::new(
-                    CONFIG_BANNER,
-                    BannerKind::Warning,
-                    format!("The config file isn't applied: {problem}"),
-                )
-                .dismissible(),
+        let text = match (&self.config_problem, &self.theme_problem) {
+            (Some(problem), _) => Some(format!("The config file isn't applied: {problem}")),
+            (None, Some(problem)) => Some(format!("The Theme file isn't applied: {problem}")),
+            (None, None) => None,
+        };
+        match text {
+            Some(text) => self.show_banner(
+                Banner::new(CONFIG_BANNER, BannerKind::Warning, text).dismissible(),
                 surface,
             ),
             None => self.remove_banner(CONFIG_BANNER, surface),

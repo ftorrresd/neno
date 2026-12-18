@@ -4,6 +4,9 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use neno_theme::{ThemeCatalogue, ThemeFileFailure};
+
+use super::themes::{UserThemes, themes_folder};
 use super::{CheckContext, Config, Diagnostic, Invalid, Parsed};
 use crate::ssh::SshConfig;
 
@@ -65,6 +68,11 @@ fn parse(path: &Path, text: &str, context: &CheckContext) -> Result<Parsed, Conf
 /// Each reload also reads the aliases of ~/.ssh/config afresh, which
 /// Recipes can name ([`CheckContext`]): a reload after an alias was added
 /// there applies a file that named it too early.
+///
+/// It also holds the Themes of the themes folder next to the file
+/// ([`LiveConfig::themes`]), read again on each reload: a Theme file that
+/// can't be used keeps its last good Theme and is reported by
+/// [`LiveConfig::theme_problems`].
 #[derive(Debug)]
 pub struct LiveConfig {
     path: PathBuf,
@@ -73,6 +81,7 @@ pub struct LiveConfig {
     config: Arc<Config>,
     warnings: Vec<Diagnostic>,
     problem: Option<ConfigError>,
+    themes: UserThemes,
     /// The text last read (`None` for no file) and what was known from
     /// outside it; `None` if the last read failed.
     last_read: Option<(Option<String>, CheckContext)>,
@@ -101,8 +110,10 @@ impl LiveConfig {
     /// Like [`LiveConfig::load`], with the ssh_config whose aliases Recipes
     /// can name (`None`: none).
     pub fn load_with_ssh_config(path: impl Into<PathBuf>, ssh: Option<SshConfig>) -> LiveConfig {
+        let path = path.into();
         let mut live = LiveConfig {
-            path: path.into(),
+            themes: UserThemes::read(themes_folder(&path)),
+            path,
             ssh,
             config: Arc::new(Config::default()),
             warnings: Vec::new(),
@@ -113,9 +124,14 @@ impl LiveConfig {
         live
     }
 
-    /// Reads the file again, and takes it into effect if it, or the
-    /// ssh_config aliases it can name, changed and it is good.
+    /// Reads the file and the themes folder again, and takes the file into
+    /// effect if it, or the ssh_config aliases and Themes it can name,
+    /// changed and it is good. A change of the Themes alone is `Applied`
+    /// (`Rejected` while the file can't be used).
     pub fn reload(&mut self) -> Reload {
+        let themes = self.themes.reread();
+        let themes_changed = themes != self.themes;
+        self.themes = themes;
         let text = match read(&self.path) {
             Ok(text) => text,
             Err(error) => {
@@ -129,9 +145,17 @@ impl LiveConfig {
             .as_ref()
             .map(CheckContext::from_ssh_config)
             .unwrap_or_default();
+        let context = CheckContext {
+            user_themes: self.themes.names(),
+            ..context
+        };
         let read = (text, context);
         if self.last_read.as_ref() == Some(&read) {
-            return Reload::Unchanged;
+            return match (themes_changed, &self.problem) {
+                (false, _) => Reload::Unchanged,
+                (true, None) => Reload::Applied,
+                (true, Some(_)) => Reload::Rejected,
+            };
         }
         let parsed = match &read.0 {
             None => Ok(Parsed::default()),
@@ -172,5 +196,27 @@ impl LiveConfig {
     /// The warnings about the configuration in effect.
     pub fn warnings(&self) -> &[Diagnostic] {
         &self.warnings
+    }
+
+    /// Every Theme by name: the bundled ones, replaced by those of the
+    /// themes folder, where a broken file keeps its last good Theme.
+    pub fn themes(&self) -> &ThemeCatalogue {
+        self.themes.catalogue()
+    }
+
+    /// The themes folder as last read.
+    pub fn user_themes(&self) -> &UserThemes {
+        &self.themes
+    }
+
+    /// The Theme files that can't be used, each with its errors, for the
+    /// window to show.
+    pub fn theme_problems(&self) -> &[ThemeFileFailure] {
+        self.themes.problems()
+    }
+
+    /// The warnings about the good Theme files, each with its path.
+    pub fn theme_warnings(&self) -> &[(PathBuf, neno_theme::Diagnostic)] {
+        self.themes.warnings()
     }
 }

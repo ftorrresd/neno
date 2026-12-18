@@ -21,6 +21,10 @@ const FILES: &[(&str, &str)] = &[
         "recipes.md",
         include_str!("../../../skills/neno-config/recipes.md"),
     ),
+    (
+        "themes.md",
+        include_str!("../../../skills/neno-config/themes.md"),
+    ),
 ];
 
 /// Claude Code's folder for the user's own skills: `~/.claude/skills`.

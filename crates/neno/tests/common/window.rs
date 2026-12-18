@@ -39,7 +39,7 @@ pub struct Headless {
 }
 
 impl Headless {
-    fn new(width: u32, height: u32) -> Headless {
+    pub fn new(width: u32, height: u32) -> Headless {
         Headless {
             size: (width, height),
             redraw: false,
@@ -114,12 +114,33 @@ impl Window {
 
     /// A window on `host` (its settings; the Host itself is local).
     pub fn open_on(host: Host, width: u32, height: u32) -> Window {
-        Window::open_on_local(LocalHost::new(), host, width, height)
+        Window::open_with(host, width, height, |core| core)
+    }
+
+    /// A window on `host`, with the client core `adjust` makes of the
+    /// usual one (a reconnect policy, say).
+    pub fn open_with(
+        host: Host,
+        width: u32,
+        height: u32,
+        adjust: impl FnOnce(Core) -> Core,
+    ) -> Window {
+        Window::open_on_local_with(LocalHost::new(), host, width, height, adjust)
     }
 
     /// A window on `local`, a Host on this computer that a test prepared
     /// (Sessions started or Interrupted before the window connects).
     pub fn open_on_local(local: LocalHost, host: Host, width: u32, height: u32) -> Window {
+        Window::open_on_local_with(local, host, width, height, |core| core)
+    }
+
+    fn open_on_local_with(
+        local: LocalHost,
+        host: Host,
+        width: u32,
+        height: u32,
+        adjust: impl FnOnce(Core) -> Core,
+    ) -> Window {
         let connector = Connector::Local {
             launcher: local.launcher(),
             options: BridgeOptions {
@@ -128,17 +149,18 @@ impl Window {
                 ..BridgeOptions::default()
             },
         };
-        Window::open_with(connector, local, host, width, height)
+        Window::open_through(connector, local, host, width, height, adjust)
     }
 
     /// A window that reaches `host` through `connector` (over SSH, say);
     /// `local` is only kept.
-    pub fn open_with(
+    pub fn open_through(
         connector: Connector,
         local: LocalHost,
         host: Host,
         width: u32,
         height: u32,
+        adjust: impl FnOnce(Core) -> Core,
     ) -> Window {
         let (tx, wakes) = channel();
         let core = Core::new(
@@ -148,6 +170,7 @@ impl Window {
             }),
         )
         .expect("start the client core");
+        let core = adjust(core);
         let notifications = Arc::new(Notifications::default());
         let core = core.with_notifier(notifications.clone());
         let mut surface = Headless::new(width, height);

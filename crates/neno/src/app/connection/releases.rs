@@ -369,14 +369,14 @@ impl Connection {
         self.menu = None;
         self.close_palette(surface);
         self.renaming = None;
-        self.asking = Some(asking);
+        self.release_dialog = Some(asking);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
     }
 
     /// A button of one of this module's dialogs (`false`: none is open).
     pub(super) fn asking_pressed(&mut self, button: &str, surface: &mut dyn Surface) -> bool {
-        let Some(asking) = self.asking.take() else {
+        let Some(asking) = self.release_dialog.take() else {
             return false;
         };
         self.view.ui_mut().close_overlay();
