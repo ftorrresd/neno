@@ -22,7 +22,10 @@ install -m 0755 /tmp/neno-host/start /usr/local/sbin/neno-host-start
 
 # The zsh frameworks the Containerfile fetched: /opt/neno-zsh/<name>, for
 # every account to read and none to write (oh-my-zsh refuses group-writable
-# directories).
+# directories). They must match their pinned hashes first.
+if [ -d /tmp/neno-host/zsh ]; then
+    (cd /tmp/neno-host/zsh && sha256sum -c /tmp/neno-host/zsh.sha256)
+fi
 for archive in /tmp/neno-host/zsh/*.tar.gz; do
     [ -e "$archive" ] || continue
     name=$(basename "$archive" .tar.gz)
