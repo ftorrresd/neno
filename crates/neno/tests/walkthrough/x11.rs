@@ -338,8 +338,10 @@ impl User {
             .expect("GetImage");
         let pixels: Vec<u32> = image
             .data
-            .chunks_exact(4)
-            .map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]) & 0x00ff_ffff)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u32::from_le_bytes(*p) & 0x00ff_ffff)
             .collect();
         let frame = Frame::from_pixels(WIDTH as u32, HEIGHT as u32, pixels);
         if let Some(dir) = path.parent() {

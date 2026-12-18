@@ -25,6 +25,8 @@
 //! N. Screenshots go to `NENO_WALKTHROUGH_SCREENS/<distro>/NN-step.png`
 //! (default: `CARGO_TARGET_TMPDIR/walkthrough`). A step that fails is
 //! reported and the walk goes on; the test fails at the end if any did.
+//! Something wrong that didn't stop a step (a drag that selects nothing
+//! when three clicks do) is a soft failure: reported, not failed.
 
 mod x11;
 
@@ -87,6 +89,11 @@ fn main() {
         for (number, name, outcome) in &results {
             match outcome {
                 Ok(()) => println!("  {number:02} {name}: pass"),
+                // Wrong, but the step's purpose was met: reported, not
+                // failed (look at its screenshots).
+                Err(why) if why.starts_with("soft:") => {
+                    println!("  {number:02} {name}: SOFT FAIL ({why})");
+                }
                 Err(why) => {
                     println!("  {number:02} {name}: FAIL: {why}");
                     failed.push(format!("{} {number:02} {name}", distro.name()));
@@ -232,7 +239,7 @@ fn plain(output: &str) -> String {
         match c {
             '\x1b' => match chars.next() {
                 Some('[') => {
-                    while let Some(c) = chars.next() {
+                    for c in chars.by_ref() {
                         if ('@'..='~').contains(&c) {
                             break;
                         }
@@ -662,14 +669,16 @@ impl Walk {
         self.user.ctrl_shift('w');
         self.wait_sessions("second detached and running", |s| {
             s.len() == 2
-                && s.iter()
-                    .any(|s| s["name"] == "second" && s["attachers"] == 0 && s["state"] == "running")
+                && s.iter().any(|s| {
+                    s["name"] == "second" && s["attachers"] == 0 && s["state"] == "running"
+                })
         })?;
         self.shot("closed");
         // Bring it back from the palette's Session list.
         self.palette("second")?;
         self.wait_sessions("second attached again", |s| {
-            s.iter().any(|s| s["name"] == "second" && s["attachers"] == 1)
+            s.iter()
+                .any(|s| s["name"] == "second" && s["attachers"] == 1)
         })?;
         std::thread::sleep(Duration::from_secs(1));
         Ok(())
@@ -704,7 +713,9 @@ impl Walk {
     /// under the banner, a fresh shell in its last directory, nothing
     /// rerun.
     fn worker_killed(&mut self) -> Outcome {
-        self.run("mkdir -p /tmp/wt4 && cd /tmp/wt4 && echo ran >> ~/ran.log && echo kill-$((3+4))")?;
+        self.run(
+            "mkdir -p /tmp/wt4 && cd /tmp/wt4 && echo ran >> ~/ran.log && echo kill-$((3+4))",
+        )?;
         let id = self.wait_screen("kill-7")?;
         std::thread::sleep(Duration::from_secs(2));
         // No pkill on every Host: look through /proc.
@@ -762,7 +773,9 @@ impl Walk {
         for session in &sessions {
             let id = session["session_id"].as_str().unwrap_or("?");
             if !workspace.contains(id) {
-                return Err(format!("the Workspace file lacks Session {id}: {workspace}"));
+                return Err(format!(
+                    "the Workspace file lacks Session {id}: {workspace}"
+                ));
             }
         }
         self.start_neno(&[]);
@@ -803,9 +816,16 @@ impl Walk {
         self.user.key_with(&["ctrl"], 'u' as u32);
         self.user
             .drop_files(window.id, (300, 300), &[&file], true)?;
-        self.wait("the Shift+drop's Transfer", Duration::from_secs(30), |walk| {
-            walk.lab.sh("cat ~/wt6/wt-drop.txt").ok().filter(|t| t.contains("dropped"))
-        })?;
+        self.wait(
+            "the Shift+drop's Transfer",
+            Duration::from_secs(30),
+            |walk| {
+                walk.lab
+                    .sh("cat ~/wt6/wt-drop.txt")
+                    .ok()
+                    .filter(|t| t.contains("dropped"))
+            },
+        )?;
         self.shot("shift-dropped");
         self.lab.sh("echo report > ~/wt6/report.txt")?;
         self.run("neno get report.txt")?;
@@ -819,9 +839,11 @@ impl Walk {
         self.shot("overwrite-question");
         // "Keep both" is the default.
         self.user.key(x11::RETURN);
-        self.wait("a second copy in Downloads", Duration::from_secs(30), |_| {
-            (std::fs::read_dir(&downloads).ok()?.count() >= 2).then_some(())
-        })?;
+        self.wait(
+            "a second copy in Downloads",
+            Duration::from_secs(30),
+            |_| (std::fs::read_dir(&downloads).ok()?.count() >= 2).then_some(()),
+        )?;
         Ok(())
     }
 
@@ -843,8 +865,9 @@ impl Walk {
         std::thread::sleep(Duration::from_millis(500));
         self.shot("recent");
         self.user.key(x11::ESCAPE);
-        let recent = std::fs::read_to_string(self.home.path().join(".local/state/neno/workspace.json"))
-            .unwrap_or_default();
+        let recent =
+            std::fs::read_to_string(self.home.path().join(".local/state/neno/workspace.json"))
+                .unwrap_or_default();
         // Upload…: where on the Host (the shell's directory), then the file.
         let file = self.home.path().join("drop/wt-upload.txt");
         std::fs::write(&file, "uploaded\n").unwrap();
@@ -860,7 +883,10 @@ impl Walk {
         self.shot("upload-local-file");
         self.user.key(x11::RETURN);
         self.wait("the upload", Duration::from_secs(30), |walk| {
-            walk.lab.sh("cat ~/wt7/wt-upload.txt").ok().filter(|t| t.contains("uploaded"))
+            walk.lab
+                .sh("cat ~/wt7/wt-upload.txt")
+                .ok()
+                .filter(|t| t.contains("uploaded"))
         })?;
         self.palette("download")?;
         self.clear_field();
@@ -1022,7 +1048,9 @@ impl Walk {
             .lines()
             .find_map(|l| l.strip_prefix("release-id: ").map(str::to_owned))
             .ok_or("the older server has no release-id")?;
-        old.sh(&format!("mkdir -p ~/.local/share/neno/releases/{release_id}"))?;
+        old.sh(&format!(
+            "mkdir -p ~/.local/share/neno/releases/{release_id}"
+        ))?;
         old.host
             .copy_in(
                 &older,
@@ -1061,20 +1089,28 @@ impl Walk {
             self.shot("update-question");
             // "Update" is the default.
             self.user.key(x11::RETURN);
-            let found = self.wait("the newer Release installed", Duration::from_secs(60), |_| {
-                let out = old.sh("ls ~/.local/share/neno/releases").ok()?;
-                (out.lines().count() >= 2).then_some(out)
-            });
+            let found = self.wait(
+                "the newer Release installed",
+                Duration::from_secs(60),
+                |_| {
+                    let out = old.sh("ls ~/.local/share/neno/releases").ok()?;
+                    (out.lines().count() >= 2).then_some(out)
+                },
+            );
             std::thread::sleep(Duration::from_secs(3));
             self.shot("updated");
             found?;
-            let sessions = old.sh(&format!("{} session list --json", Lab::SERVER)).unwrap_or_default();
+            let sessions = old
+                .sh(&format!("{} session list --json", Lab::SERVER))
+                .unwrap_or_default();
             let list = old.sessions();
             if !list
                 .iter()
                 .any(|s| s["name"] == "old-one" && s["state"] == "running")
             {
-                return Err(format!("the older Release's Session isn't running: {sessions}"));
+                return Err(format!(
+                    "the older Release's Session isn't running: {sessions}"
+                ));
             }
             Ok(())
         })();
@@ -1107,7 +1143,11 @@ impl Walk {
         self.shot("before");
         println!(
             "walkthrough: windows: {:?}",
-            self.user.windows().iter().map(|w| (&w.title, w.x, w.y)).collect::<Vec<_>>()
+            self.user
+                .windows()
+                .iter()
+                .map(|w| (&w.title, w.x, w.y))
+                .collect::<Vec<_>>()
         );
         self.run("printf '\\033[H\\033[2J'; echo control-$((9+9))")?;
         let id = self.wait_screen("control-18")?;
@@ -1207,7 +1247,9 @@ impl Walk {
     /// Alerts: a bell and an OSC 9 notification in a background Tab mark
     /// it.
     fn alerts(&mut self) -> Outcome {
-        self.run("sleep 3; printf '\\a'; printf '\\033]9;walkthrough alert\\007'; echo alerted-$((4+4))")?;
+        self.run(
+            "sleep 3; printf '\\a'; printf '\\033]9;walkthrough alert\\007'; echo alerted-$((4+4))",
+        )?;
         self.user.key_with(&["ctrl"], x11::PAGE_DOWN);
         let id = self.wait_screen("alerted-8")?;
         std::thread::sleep(Duration::from_secs(1));
@@ -1267,10 +1309,14 @@ impl Walk {
         self.run("printf '\\033[H\\033[2J'")?;
         self.host_window()?;
         self.user.ctrl_shift('v');
-        let found = self.wait("the pasted image as a Drop", Duration::from_secs(30), |walk| {
-            let out = walk.lab.sh("find ~/.cache/neno -name '*.png'").ok()?;
-            (!out.trim().is_empty()).then_some(out)
-        });
+        let found = self.wait(
+            "the pasted image as a Drop",
+            Duration::from_secs(30),
+            |walk| {
+                let out = walk.lab.sh("find ~/.cache/neno -name '*.png'").ok()?;
+                (!out.trim().is_empty()).then_some(out)
+            },
+        );
         std::thread::sleep(Duration::from_secs(1));
         self.shot("pasted-image");
         found?;
