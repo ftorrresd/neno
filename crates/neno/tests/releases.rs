@@ -1,4 +1,4 @@
-//! Updates and lost Sessions in a Host's window (ticket M30), on a
+//! Updates and lost Sessions in a Host's window, on a
 //! headless window against a Host on this computer (Seam 2). A local Host
 //! has no Releases side by side; `releases_hosts.rs` runs the Update
 //! prompt, Moves and older Clients against container Hosts.

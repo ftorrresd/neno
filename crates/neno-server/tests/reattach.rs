@@ -55,6 +55,7 @@ impl Client {
             protocol_revision: PROTOCOL_REVISION,
             capabilities: Vec::new(),
             snapshot_format: snapshot_format.to_owned(),
+            build_sha256: String::new(),
         }));
         client.receive_reply(request);
         client
@@ -127,7 +128,7 @@ impl Client {
 
     fn screen(&self) -> String {
         match self.replica.terminal() {
-            Some(terminal) => terminal.screen_text().unwrap(),
+            Some(terminal) => terminal.text_with_scrollback().unwrap(),
             None => String::new(),
         }
     }

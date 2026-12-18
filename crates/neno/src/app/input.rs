@@ -92,7 +92,7 @@ impl Input {
         if self.keys.encode(key, &mut self.bytes).is_err() || self.bytes.is_empty() {
             return Sent::Nothing;
         }
-        // Refused while another Client holds Control (ticket 29) or the
+        // Refused while another Client holds Control or the
         // link is congested: never sent late.
         let _ = session.input(self.bytes.as_slice());
         to_live_screen(session)

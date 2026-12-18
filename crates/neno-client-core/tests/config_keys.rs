@@ -249,15 +249,28 @@ fn a_value_that_isnt_a_key_is_reported() {
 }
 
 #[test]
-fn an_unknown_recipe_has_no_command() {
-    let found = errors("[keys]\n\"recipe.open.api\" = \"Ctrl+Shift+1\"\n");
+fn a_key_of_an_unknown_recipe_is_a_warning_and_does_nothing() {
+    let parsed = Config::parse(
+        "[keys]\n\"recipe.open.api\" = \"Ctrl+Shift+1\"\n",
+        &CheckContext::default(),
+    )
+    .expect("a warning, not an error");
+    let found: Vec<_> = parsed.warnings.iter().map(located).collect();
 
     assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, 2, "{found:?}");
     assert!(
         found[0]
             .2
-            .starts_with("keys.\"recipe.open.api\": no command has this ID"),
+            .starts_with("keys.\"recipe.open.api\": there is no Recipe called api"),
         "{found:?}"
+    );
+    assert!(
+        parsed
+            .config
+            .key_bindings()
+            .keys("recipe.open.api")
+            .is_empty()
     );
 }
 

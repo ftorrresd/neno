@@ -40,7 +40,7 @@
 //!   A Session listed in [`OpenOptions::open_sessions`] (its Tab is open in
 //!   the window already) isn't attached again: focus that Tab.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -52,9 +52,10 @@ use crate::bridge::{
     ActivityHandler, AttachOptions, AttachedSession, BridgeError, NewSession, RecipeLink,
     SessionState, SessionSummary,
 };
-use crate::config::{Recipe, RecipeTab};
+use crate::config::{Config, Host, Recipe, RecipeTab};
 use crate::connection::{Connection, ConnectionState};
 use crate::releases::ReleaseError;
+use crate::ssh::{AuthMethod, SshConfig};
 
 /// A Recipe's Tabs grouped by Host, and the Tab to focus once it is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,20 +126,88 @@ impl RecipePlan {
     }
 }
 
+/// Where each Host that a Recipe can name connects, as far as the config
+/// file and ssh_config tell: the address, port, user, host key alias and
+/// key files that decide which machine and account its commands run on
+/// (ADR 0017). An approval covers them, so that editing `[hosts.<name>]`
+/// or the ssh_config alias behind it asks again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecipeHosts(BTreeMap<String, String>);
+
+impl RecipeHosts {
+    /// Every Host the Recipes of `config` name, resolved through `ssh`
+    /// (`None`: no ssh_config; only the config file's settings count).
+    pub fn from_config(config: &Config, ssh: Option<&SshConfig>) -> RecipeHosts {
+        let mut hosts = BTreeMap::new();
+        for tab in config.recipes.iter().flat_map(|recipe| &recipe.tabs) {
+            if hosts.contains_key(&tab.host) {
+                continue;
+            }
+            let host = config
+                .host(&tab.host)
+                .cloned()
+                .unwrap_or_else(|| Host::alias(&tab.host));
+            hosts.insert(tab.host.clone(), describe(&host, ssh));
+        }
+        RecipeHosts(hosts)
+    }
+
+    /// Where `host` connects, in a form only meant for hashing; empty if
+    /// it isn't known.
+    pub fn connection(&self, host: &str) -> &str {
+        self.0.get(host).map_or("", String::as_str)
+    }
+}
+
+/// What decides where `host` connects, one `key=value` line each.
+fn describe(host: &Host, ssh: Option<&SshConfig>) -> String {
+    let mut text = format!(
+        "address={:?}\nuser={:?}\nport={:?}\nidentity-file={:?}\n",
+        host.address, host.user, host.port, host.identity_file
+    );
+    let Some(ssh) = ssh else {
+        return text;
+    };
+    match host.resolve(ssh) {
+        Ok(resolved) => {
+            let target = resolved.target;
+            text.push_str(&format!(
+                "resolved-host={:?}\nresolved-port={}\nresolved-user={:?}\nhost-key-alias={:?}\n",
+                target.host, target.port, target.user, target.host_key_alias
+            ));
+            for method in &target.auth {
+                let files: Vec<&PathBuf> = match method {
+                    AuthMethod::KeyFile(file) => vec![file],
+                    AuthMethod::AgentKeys { key_files, .. } => key_files.iter().collect(),
+                    AuthMethod::Certificate { certificate, key } => vec![certificate, key],
+                    _ => Vec::new(),
+                };
+                for file in files {
+                    text.push_str(&format!("key-file={file:?}\n"));
+                }
+            }
+        }
+        Err(error) => text.push_str(&format!("unresolved={error}\n")),
+    }
+    text
+}
+
 /// The hash an approval of `recipe`'s commands is kept under (ADR 0017):
-/// SHA-256, in hex, of every Tab's Host, starting directory and commands,
-/// in Recipe order. Tab names and focus don't count: they run nothing.
-pub fn approval_hash(recipe: &Recipe) -> String {
+/// SHA-256, in hex, of every Tab's Host, where that Host connects
+/// (`hosts`), its starting directory and commands, in Recipe order. Tab
+/// names and focus don't count: they run nothing.
+pub fn approval_hash(recipe: &Recipe, hosts: &RecipeHosts) -> String {
     let mut hasher = Sha256::new();
     // Every string length-prefixed, so that no two contents read alike.
     let mut put = |bytes: &[u8]| {
         hasher.update((bytes.len() as u64).to_be_bytes());
         hasher.update(bytes);
     };
-    put(b"neno recipe approval 1");
+    put(b"neno recipe approval 2");
     for tab in &recipe.tabs {
         put(b"tab");
         put(tab.host.as_bytes());
+        put(hosts.connection(&tab.host).as_bytes());
         match &tab.directory {
             Some(directory) => {
                 put(b"directory");
@@ -656,10 +725,15 @@ mod tests {
             commands_tab("web", Some("~/src"), &["make", "make run"]),
             commands_tab("lab", None, &[]),
         ]);
-        let hash = approval_hash(&base);
+        let hosts = RecipeHosts::default();
+        let hash = approval_hash(&base, &hosts);
         assert_eq!(hash.len(), 64);
         assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(approval_hash(&base.clone()), hash, "the same content");
+        assert_eq!(
+            approval_hash(&base.clone(), &hosts),
+            hash,
+            "the same content"
+        );
 
         let mut changes = Vec::new();
         let mut changed = base.clone();
@@ -687,14 +761,75 @@ mod tests {
         changed.tabs[0].commands = vec!["makemake run".into()];
         changes.push(changed);
         for changed in &changes {
-            assert_ne!(approval_hash(changed), hash, "{changed:?}");
+            assert_ne!(approval_hash(changed, &hosts), hash, "{changed:?}");
         }
 
         // What runs nowhere else: names and focus.
         let mut same = base.clone();
         same.tabs[0].name = "build".into();
         same.tabs[1].focus = true;
-        assert_eq!(approval_hash(&same), hash);
+        assert_eq!(approval_hash(&same, &hosts), hash);
+    }
+
+    /// The config file with `[hosts.web]` set to `settings`, and a Recipe
+    /// that runs `make` on web.
+    fn config_with_web(settings: &str) -> Config {
+        let text = format!(
+            "[hosts.web]\n{settings}\n[recipes.build]\n[[recipes.build.tabs]]\nname = \"dev\"\n\
+             host = \"web\"\ncommands = [\"make\"]\n"
+        );
+        let context = crate::config::CheckContext::default();
+        crate::config::Config::parse(&text, &context)
+            .expect("a good config")
+            .config
+    }
+
+    #[test]
+    fn the_approval_hash_covers_where_each_host_connects() {
+        let hash = |settings: &str| {
+            let config = config_with_web(settings);
+            let hosts = RecipeHosts::from_config(&config, None);
+            approval_hash(config.recipe("build").unwrap(), &hosts)
+        };
+        let base = hash("address = \"10.0.0.1\"\nuser = \"deploy\"");
+        assert_eq!(hash("address = \"10.0.0.1\"\nuser = \"deploy\""), base);
+        for changed in [
+            "address = \"10.0.0.2\"\nuser = \"deploy\"",
+            "address = \"10.0.0.1\"\nuser = \"root\"",
+            "address = \"10.0.0.1\"\nuser = \"deploy\"\nport = 2222",
+            "address = \"10.0.0.1\"\nuser = \"deploy\"\nidentity-file = \"~/.ssh/other\"",
+        ] {
+            assert_ne!(hash(changed), base, "{changed}");
+        }
+    }
+
+    #[test]
+    fn the_approval_hash_covers_the_ssh_config_alias_behind_a_host() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        let ssh = SshConfig {
+            path: home.path().join(".ssh/config"),
+            local: crate::ssh::LocalAccount {
+                user: "alice".to_owned(),
+                home: home.path().to_owned(),
+                uid: 1000,
+                host_name: "desk".to_owned(),
+            },
+            neno_known_hosts: home.path().join("known_hosts"),
+        };
+        let config = config_with_web("address = \"web-alias\"");
+        let recipe = config.recipe("build").unwrap();
+        let hash = |ssh_config: &str| {
+            std::fs::write(home.path().join(".ssh/config"), ssh_config).unwrap();
+            approval_hash(recipe, &RecipeHosts::from_config(&config, Some(&ssh)))
+        };
+        let base = hash("Host web-alias\n  HostName 10.0.0.1\n");
+        assert_eq!(hash("Host web-alias\n  HostName 10.0.0.1\n"), base);
+        assert_ne!(hash("Host web-alias\n  HostName 10.0.0.9\n"), base);
+        assert_ne!(
+            hash("Host web-alias\n  HostName 10.0.0.1\n  User root\n"),
+            base
+        );
     }
 
     #[test]

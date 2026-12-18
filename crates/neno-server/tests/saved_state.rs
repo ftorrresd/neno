@@ -94,7 +94,10 @@ fn export(sandbox: &Sandbox, session: &str) -> Output {
 fn exported_text(sandbox: &Sandbox, session: &str) -> String {
     let output = export(sandbox, session);
     assert!(output.status.success(), "export failed: {output:?}");
-    common::screen_of(&output.stdout)
+    // The main screen and its scrollback, as an 80×24 terminal keeps them.
+    let mut terminal = neno_vt::Terminal::new(80, 24).unwrap();
+    terminal.write(&output.stdout);
+    terminal.text_with_scrollback().unwrap()
 }
 
 /// Runs `neno-server session export --output FILE` and returns the JSON it
@@ -144,6 +147,7 @@ impl Client {
             protocol_revision: PROTOCOL_REVISION,
             capabilities: Vec::new(),
             snapshot_format: String::new(),
+            build_sha256: String::new(),
         }));
         match client.request(Body::Attach(Attach {
             session_id: session.to_owned(),
@@ -280,7 +284,7 @@ fn the_export_recreates_the_saved_terminal_with_its_resizes() {
         copy.semantic_digest().unwrap().as_bytes()[..],
         digest.digest[..],
         "the export differs from the worker's terminal; it shows:\n{}",
-        copy.screen_text().unwrap()
+        copy.text_with_scrollback().unwrap()
     );
 }
 
@@ -555,4 +559,37 @@ fn a_worker_killed_at_any_moment_leaves_a_consistent_saved_screen() {
         let last = assert_consecutive_numbers(&text);
         eprintln!("run {n}: killed after {delay} ms at {last}");
     }
+}
+
+/// A saved file larger than any neno-server writes (here a sparse 2 GiB
+/// journal) is refused, not read into memory, and so is a huge
+/// `session.json`.
+#[test]
+fn saved_files_larger_than_neno_server_writes_are_refused_unread() {
+    let sandbox = Sandbox::new();
+    let (session, journal) = killed_session_with_two_outputs(&sandbox);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&journal)
+        .unwrap()
+        .set_len(2 << 30)
+        .unwrap();
+    let started = std::time::Instant::now();
+    let output = export(&sandbox, &session);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr.contains("more than neno-server writes"), "{stderr}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    let record = session_dir(&sandbox, &session).join("session.json");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&record)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let output = export(&sandbox, &session);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(stderr.contains("more than neno-server writes"), "{stderr}");
 }

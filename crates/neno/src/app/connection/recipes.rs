@@ -37,7 +37,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use neno_client_core::bridge::{NewSession, RecipeLink, SessionSummary};
+use neno_client_core::bridge::{NewSession, RecipeLink, RecipeSession, SessionSummary};
 use neno_client_core::config::{Config, Recipe, RecipeTab};
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::recipes::{HostTabs, approval_hash, recipe_session, runs_commands};
@@ -48,6 +48,7 @@ use super::super::approvals::RecipeApprovals;
 
 use super::super::core::{HostLink, Message};
 use super::super::surface::Surface;
+use super::dialogs::OpenDialog;
 use super::tabs::Start;
 use super::value_step::StepItem;
 use super::{Connection, Link, WindowRequest};
@@ -136,12 +137,12 @@ const ATTEMPTS: u32 = 5;
 /// Finds or creates a Tab's Session. When the link drops midway, it
 /// waits until the Host's Connection is back and tries again (opening is
 /// idempotent); `Err` once it gives up or the Connection is disconnected.
-async fn open_session(link: &HostLink, new: &NewSession) -> Result<SessionSummary, String> {
+async fn open_session(link: &HostLink, new: &NewSession) -> Result<RecipeSession, String> {
     let mut attempt = 0;
     loop {
         attempt += 1;
         let error = match link.open_recipe_session(new).await {
-            Ok(found) => return Ok(found.session),
+            Ok(found) => return Ok(found),
             Err(error) => error,
         };
         let connection = link.connection();
@@ -185,7 +186,7 @@ impl Connection {
             number,
             opening,
             recipe: recipe.clone(),
-            hash: approval_hash(recipe),
+            hash: approval_hash(recipe, &self.recipe_hosts),
             tabs: tabs.tabs.clone(),
             focus: focus.map(str::to_owned),
             answer: None,
@@ -205,7 +206,9 @@ impl Connection {
 
     /// The Recipe whose approval dialog the window shows, if it shows one.
     pub fn approval_asked(&self) -> Option<&str> {
-        let (number, _) = self.approving.as_ref()?;
+        let Some(OpenDialog::Approval(number)) = &self.dialog else {
+            return None;
+        };
         self.recipe_parts
             .iter()
             .find(|part| part.number == *number)
@@ -313,8 +316,12 @@ impl Connection {
         let (cols, rows) = (self.grid.cols, self.grid.rows);
         let recipe = part.recipe.name.clone();
         let tabs = part.tabs.clone();
+        // Nobody chose to leave the commands out: the listing said no Tab
+        // with commands would be created.
+        let unchosen = !run && part.answer != Some(RecipeAnswer::OpenWithoutRunning);
         let task = self.core.runtime.spawn(async move {
             let mut sessions = Vec::new();
+            let mut unrun = Vec::new();
             let mut error = None;
             for tab in tabs {
                 let new = NewSession {
@@ -335,7 +342,12 @@ impl Connection {
                     }),
                 };
                 match open_session(&link, &new).await {
-                    Ok(found) => sessions.push(found),
+                    Ok(found) => {
+                        if unchosen && found.created && !tab.commands.is_empty() {
+                            unrun.push(tab.name.clone());
+                        }
+                        sessions.push(found.session);
+                    }
                     Err(message) => {
                         error = Some(format!("the Tab {}: {message}", tab.name));
                         break;
@@ -346,6 +358,7 @@ impl Connection {
                 part: number,
                 sessions,
                 error,
+                unrun,
             });
         });
         part.stage = Stage::Opening(task.abort_handle());
@@ -355,11 +368,7 @@ impl Connection {
     /// unless the window shows a dialog or menu already (it asks once that
     /// one closes).
     pub(super) fn show_approval(&mut self, surface: &mut dyn Surface) {
-        if self.approving.is_some() && self.approval_on_screen() {
-            return;
-        }
-        self.approving = None;
-        if self.view.ui().overlay().is_some() {
+        if self.dialog.is_some() || self.view.ui().overlay().is_some() {
             return;
         }
         let Some(part) = self
@@ -370,45 +379,25 @@ impl Connection {
             return;
         };
         let dialog = approval_dialog(&part.recipe);
-        self.approving = Some((part.number, dialog.title().to_owned()));
-        self.displace_window_dialog();
-        self.drops.question = None;
-        self.view.ui_mut().open_dialog(dialog);
-        surface.request_redraw();
+        let number = part.number;
+        self.open_dialog(OpenDialog::Approval(number), dialog, surface);
     }
 
-    /// Whether the dialog on screen is the approval dialog.
-    fn approval_on_screen(&self) -> bool {
-        let Some((_, title)) = &self.approving else {
-            return false;
-        };
-        self.asking.is_none()
-            && self.renaming.is_none()
-            && self.view.ui().dialog().is_some_and(|d| d.title() == title)
-    }
-
-    /// A button of the approval dialog (`None`: it was dismissed). `false`
-    /// if the dialog isn't the approval dialog.
-    pub(super) fn approval_pressed(
+    /// The approval dialog of part `number` was answered (`None`:
+    /// dismissed).
+    pub(super) fn approval_answered(
         &mut self,
+        number: u64,
         button: Option<&str>,
         surface: &mut dyn Surface,
-    ) -> bool {
-        if !self.approval_on_screen() {
-            return false;
-        }
-        let Some((number, _)) = self.approving.take() else {
-            return false;
-        };
-        self.view.ui_mut().close_overlay();
-        surface.request_redraw();
+    ) {
         let answer = match button {
             Some(RUN) => RecipeAnswer::Run,
             Some(OPEN_WITHOUT_RUNNING) => RecipeAnswer::OpenWithoutRunning,
             _ => RecipeAnswer::Cancel,
         };
         let Some(part) = self.recipe_parts.iter().find(|p| p.number == number) else {
-            return true;
+            return;
         };
         let opening = part.opening;
         if answer == RecipeAnswer::Run {
@@ -417,7 +406,6 @@ impl Connection {
         self.requests
             .push(WindowRequest::RecipeAnswered { opening, answer });
         self.recipe_answered(opening, answer, surface);
-        true
     }
 
     /// The user answered the approval of the Recipe opened `opening`th
@@ -442,17 +430,10 @@ impl Connection {
                 go.push(part.number);
             }
         }
-        if self
-            .approving
-            .as_ref()
-            .is_some_and(|(number, _)| go.contains(number))
-        {
-            if self.approval_on_screen() {
-                self.view.ui_mut().close_overlay();
-                surface.request_redraw();
-            }
-            self.approving = None;
-        }
+        self.close_dialog_if(
+            |open| matches!(open, OpenDialog::Approval(number) if go.contains(number)),
+            surface,
+        );
         if answer == RecipeAnswer::Cancel {
             self.recipe_parts.retain(|part| {
                 let cancelled = part.opening == opening && !matches!(part.stage, Stage::Opening(_));
@@ -466,7 +447,7 @@ impl Connection {
                 self.open_part(number, answer == RecipeAnswer::Run);
             }
         }
-        self.show_approval(surface);
+        self.show_next_dialog(surface);
         let empty = had_part
             && answer == RecipeAnswer::Cancel
             && self.tabs.is_empty()
@@ -485,6 +466,7 @@ impl Connection {
         number: u64,
         sessions: Vec<SessionSummary>,
         error: Option<String>,
+        unrun: Vec<String>,
         surface: &mut dyn Surface,
     ) {
         let Some(index) = self.recipe_parts.iter().position(|p| p.number == number) else {
@@ -523,6 +505,14 @@ impl Connection {
         if part.focus.is_some() {
             surface.focus();
         }
+        if !unrun.is_empty() {
+            let text = unrun_notice(&part.recipe.name, &unrun);
+            let id = self.next_banner_id();
+            self.show_banner(
+                Banner::new(id, BannerKind::Info, text).dismissible(),
+                surface,
+            );
+        }
         if let Some(error) = error {
             let what = format!(
                 "Recipe {} couldn't open all its Tabs on {}",
@@ -532,8 +522,7 @@ impl Connection {
                 self.show_failure(&what, &error, surface);
             } else {
                 eprintln!("neno: {what}: {error}");
-                let id = self.next_banner;
-                self.next_banner += 1;
+                let id = self.next_banner_id();
                 self.show_banner(
                     Banner::new(id, BannerKind::Warning, format!("{what}: {error}")).dismissible(),
                     surface,
@@ -551,11 +540,26 @@ impl Connection {
 
     /// Stops the parts under way: the window is closing.
     pub(super) fn cancel_recipe_parts(&mut self) {
-        self.approving = None;
+        if matches!(self.dialog, Some(OpenDialog::Approval(_))) {
+            self.dialog = None;
+        }
         for part in self.recipe_parts.drain(..) {
             part.stage.abort();
         }
     }
+}
+
+/// What a window says of Tabs of `recipe` that were created without their
+/// commands, though nobody chose that.
+fn unrun_notice(recipe: &str, tabs: &[String]) -> String {
+    let (which, their, sessions) = match tabs {
+        [tab] => (format!("Tab {tab}"), "its", "Session"),
+        _ => (format!("Tabs {}", tabs.join(", ")), "their", "Sessions"),
+    };
+    format!(
+        "Recipe {recipe}'s {which} started without running {their} commands: {their} \
+         {sessions} ended while the Recipe opened. \"Run Recipe commands again\" runs them."
+    )
 }
 
 /// The approval dialog for `recipe`'s commands: every Tab's Host, starting
@@ -593,4 +597,23 @@ pub(super) fn recipe_listing(recipe: &Recipe) -> String {
         }
     }
     detail
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unrun_notice;
+
+    #[test]
+    fn the_notice_names_the_tabs_whose_commands_did_not_run() {
+        assert_eq!(
+            unrun_notice("api", &["server".to_owned()]),
+            "Recipe api's Tab server started without running its commands: its Session ended \
+             while the Recipe opened. \"Run Recipe commands again\" runs them."
+        );
+        assert_eq!(
+            unrun_notice("api", &["server".to_owned(), "logs".to_owned()]),
+            "Recipe api's Tabs server, logs started without running their commands: their \
+             Sessions ended while the Recipe opened. \"Run Recipe commands again\" runs them."
+        );
+    }
 }

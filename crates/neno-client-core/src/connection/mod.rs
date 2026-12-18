@@ -61,7 +61,7 @@ use neno_proto::capability;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use backoff::Backoff;
-pub(crate) use relink::{Found, Links, Relink, Route};
+pub(crate) use relink::{Found, GIVE_UP_AFTER, Links, Relink, Route};
 
 use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, ConnectError, Launcher,
@@ -710,11 +710,14 @@ async fn supervise(
     let mut backoff = Backoff::new(&shared.policy);
     let mut ever_connected = false;
     let mut epoch = 0;
+    // Reconnects in a row that reached the Host but failed there.
+    let mut failed_on_host = 0;
     loop {
         shared.set_state(ConnectionState::Connecting);
         let error = match dial_phase(&shared, &dial, &mut commands).await {
             Ok(up) => {
                 ever_connected = true;
+                failed_on_host = 0;
                 backoff.reset();
                 epoch += 1;
                 shared.up(&up, epoch);
@@ -728,11 +731,24 @@ async fn supervise(
                     Outcome::Stop(done) => return shared.stop(done),
                 }
             }
-            Err(Outcome::Dropped(error)) => *error,
+            Err(Outcome::Dropped(error)) => {
+                if reached_the_host(&error) {
+                    failed_on_host += 1;
+                } else {
+                    failed_on_host = 0;
+                }
+                *error
+            }
             Err(Outcome::Stop(done)) => return shared.stop(done),
         };
         let error = Arc::new(error);
         let waiting = match classify(&error) {
+            // The Host answers, but its bridge keeps failing the same way
+            // (it hangs, or closes at once): retrying won't help.
+            Kind::Transient if failed_on_host >= GIVE_UP_AFTER => {
+                shared.set_state(ConnectionState::Failed { error });
+                None
+            }
             Kind::Transient if ever_connected => {
                 let delay = backoff.next_delay();
                 shared.set_state(ConnectionState::Reconnecting {
@@ -901,6 +917,19 @@ fn classify(error: &ConnectError) -> Kind {
             ReleaseError::Bridge(error) => classify_bridge(error),
             _ => Kind::Permanent,
         },
+    }
+}
+
+/// Whether connecting got as far as the Host's `neno-server` before it
+/// failed, so the network isn't what failed.
+fn reached_the_host(error: &ConnectError) -> bool {
+    match error {
+        ConnectError::Bridge(_) => true,
+        ConnectError::Install(error) | ConnectError::Release(ReleaseError::Install(error)) => {
+            !matches!(error, InstallError::Ssh(_))
+        }
+        ConnectError::Release(ReleaseError::Bridge(_)) => true,
+        _ => false,
     }
 }
 

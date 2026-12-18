@@ -21,12 +21,12 @@ use std::process::{Command, ExitCode};
 const SERVER_TARGET: &str = "x86_64-unknown-linux-musl";
 
 /// The Release ID of the older `neno-server` that `ci compat` builds for the
-/// tests of Releases side by side (ticket 17): the same tree with another
+/// tests of Releases side by side: the same tree with another
 /// identity, older than the default `<version>-dev` and within the
 /// Client's floor (`0.1.0-0`).
 const OLDER_RELEASE_ID: &str = "0.1.0-0.older";
 
-/// The libghostty-vt snapshot format the older Release claims (ticket 18):
+/// The libghostty-vt snapshot format the older Release claims:
 /// it stands in for a Release built on another libghostty-vt, so it and
 /// this tree's Clients sync through plain terminal output, and this tree's
 /// `neno-server` can't read its saved snapshots without its own binary.

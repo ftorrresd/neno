@@ -34,7 +34,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use neno_proto::Body;
 use tokio::task::JoinHandle;
@@ -216,7 +216,7 @@ impl Saving {
                 len: 0,
                 compressed_len: 0,
                 crc32: 0,
-                created_at: now(),
+                created_at: crate::record::now(),
             };
             let bytes = encode_snapshot_file(header, snapshot);
             match write_atomically(dir, &snapshot_name(generation, 0), &bytes) {
@@ -403,7 +403,7 @@ impl Saving {
             len: 0,
             compressed_len: 0,
             crc32: 0,
-            created_at: now(),
+            created_at: crate::record::now(),
         };
         let dir = self.dir.clone();
         self.job = Some(tokio::task::spawn_blocking(move || {
@@ -489,7 +489,7 @@ fn new_journal(
         sequence: start.sequence,
         cols: size.cols,
         rows: size.rows,
-        created_at: now(),
+        created_at: crate::record::now(),
     };
     JournalWriter::create(
         dir,
@@ -618,11 +618,4 @@ fn remove(path: &Path) {
     {
         log(format_args!("cannot delete {}: {error}", path.display()));
     }
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }

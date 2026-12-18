@@ -12,7 +12,10 @@
 //! saved in its state file whenever it changes, and restored when the
 //! Client starts. Closing a window takes it out of the Workspace, except
 //! the last one: closing that quits neno, and it comes back next time
-//! (unless its last Tab was closed).
+//! (unless its last Tab was closed). "Quit neno" (`app.quit`) keeps every
+//! window. So does neno ending any other way (a signal, the display
+//! going away): the Workspace on disk is the one saved after the last
+//! change, which only closing a window by hand takes a window out of.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -658,6 +661,7 @@ impl Client {
         match next {
             PickerNext::Open => {}
             PickerNext::Close => self.close(desktop, id),
+            PickerNext::Quit => self.quit(desktop),
             PickerNext::Connect(host) => {
                 if self.hosts.contains_key(&host.name) {
                     // Its window comes forward; the picker goes.
@@ -686,6 +690,7 @@ impl Client {
                 WindowRequest::ChooseHost => {
                     self.choose_host(desktop, None);
                 }
+                WindowRequest::Quit => self.quit(desktop),
                 WindowRequest::ConfigSaved => {
                     // Every window takes the change now, not when the
                     // watcher notices.
@@ -811,6 +816,18 @@ impl Client {
         {
             picker.set_commands(commands);
             picker.set_choices(choices, window);
+        }
+    }
+
+    /// Quits neno: every Host window stays in the Workspace, and every
+    /// window closes (its Sessions detach and keep running).
+    fn quit(&mut self, desktop: &mut dyn Desktop) {
+        self.save_workspace();
+        // What the windows closing now do isn't the user's doing.
+        self.workspace = None;
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for id in ids {
+            self.close(desktop, id);
         }
     }
 

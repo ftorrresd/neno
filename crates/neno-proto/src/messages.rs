@@ -72,6 +72,7 @@
 //! message Hello {
 //!   string release_id = 1; uint32 protocol_revision = 2;
 //!   repeated string capabilities = 3; string snapshot_format = 4;
+//!   string build_sha256 = 5;
 //! }
 //! message Attach {
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
@@ -281,7 +282,8 @@
 //! Client sends, across connections. The worker considers each input ID of
 //! a Client once: a repeat is dropped without a reply, whatever happened to
 //! the first, so input whose delivery was uncertain is never applied twice
-//! even if it is sent again. Input from another generation is refused with
+//! even if it is sent again. Only input from the holder counts: input
+//! refused for Control uses up no input ID. Input from another generation is refused with
 //! [`ErrorCode::GenerationMismatch`]. Whoever gains Control should send its
 //! size (unless its `TakeControl` carried it) and its presentation facts.
 //! [`crate::control::Control`] keeps track of all this on the attacher's
@@ -300,7 +302,13 @@
 //!   [`Terminate`] with a `session_id`; about its Releases:
 //!   [`RemoveUnusedReleases`] and [`MoveSession`]; and what may keep neno
 //!   from working there: [`Diagnose`]. Requests are answered in any order,
-//!   each by its `request_id`.
+//!   each by its `request_id`. A bridge serves at most 16 at once and
+//!   refuses more with [`ErrorCode::Busy`]. Each has a deadline on both
+//!   sides: the Client gives up on a reply after its request timeout, and
+//!   the bridge bounds what it waits for (a worker's reply, a new worker
+//!   becoming ready, a child process). No request can be cancelled: one
+//!   the Client gave up on still runs to its end on the Host (a Session
+//!   it created stays), and its late reply is dropped.
 //! - **A terminal channel** starts with [`Attach`]. The bridge finds the
 //!   Session's worker, Recovering the Session first if it is Interrupted,
 //!   and from then on the channel carries that worker's connection as it is:
@@ -315,7 +323,11 @@
 //! ([`ErrorCode::OtherRelease`]); an Interrupted Session it Recovers onto its
 //! own Release, so Clients attach Interrupted Sessions through the bridge
 //! of the newest Release installed. A running Session moves to a newer
-//! Release only when asked ([`MoveSession`]).
+//! Release only when asked ([`MoveSession`]). Two builds may carry one
+//! Release ID (a rebuild, or another Client's binary under that ID): a
+//! worker's `Hello` names its build (`build_sha256`), and the bridge refuses
+//! to pipe to a worker of another build ([`ErrorCode::OtherBuild`]), which
+//! attaching again won't change.
 //!
 //! # Transfers
 //!
@@ -684,6 +696,14 @@ pub enum ErrorCode {
     /// No attacher in Control can take the request: nothing is attached,
     /// or the Client in Control is too old for it (`neno get`).
     NoClient = 160,
+    /// The Session's worker runs another `neno-server` build that carries
+    /// the same Release ID as the bridge (a rebuilt or replaced binary):
+    /// the two may not speak the same wire format, so the bridge refuses
+    /// to pipe to it. Attaching again won't help.
+    OtherBuild = 180,
+    /// The bridge has as many control requests in flight as it serves at
+    /// once: try again after one finished.
+    Busy = 181,
 }
 
 /// The first message each side sends.
@@ -701,6 +721,12 @@ pub struct Hello {
     /// The libghostty-vt snapshot format the sender reads and writes.
     #[prost(string, tag = "4")]
     pub snapshot_format: String,
+    /// The SHA-256 of the sender's `neno-server` executable, when the
+    /// sender is a worker: two builds may carry the same Release ID, and a
+    /// bridge pipes only to a worker of its own build. Empty from older
+    /// Releases and from Clients.
+    #[prost(string, tag = "5")]
+    pub build_sha256: String,
 }
 
 /// Start showing a Session.

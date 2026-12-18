@@ -301,6 +301,31 @@ impl Terminal {
         let Some(selection) = self.selection() else {
             return Ok(None);
         };
+        self.format_selection(&selection, true).map(Some)
+    }
+
+    /// The active screen as plain text, without the scrollback: one line
+    /// per row, trailing spaces and trailing blank rows removed.
+    pub fn screen_text(&self) -> Result<String, Error> {
+        let (cols, rows) = self.size();
+        let selection = sel::GhosttySelection {
+            start: self.active_ref(0, 0)?,
+            end: self.active_ref(cols.saturating_sub(1), rows.saturating_sub(1))?,
+            rectangle: false,
+        };
+        let text = self.format_selection(&selection, false)?;
+        Ok(text.trim_end_matches('\n').to_owned())
+    }
+
+    /// The text `selection` covers (made from this terminal, unchanged
+    /// since), trailing spaces trimmed; rows that wrapped joined again if
+    /// `unwrap`.
+    fn format_selection(
+        &self,
+        selection: &sel::GhosttySelection,
+        unwrap: bool,
+    ) -> Result<String, Error> {
+        let selection = *selection;
         let mut formatter: ffi::GhosttyFormatter = std::ptr::null_mut();
         // SAFETY: the terminal outlives the formatter, which is freed below.
         check(unsafe {
@@ -321,7 +346,7 @@ impl Terminal {
                 check(ffi::ghostty_formatter_set(
                     formatter,
                     ffi::GHOSTTY_FORMATTER_OPT_UNWRAP,
-                    (&raw const yes).cast(),
+                    (&raw const unwrap).cast(),
                 ))?;
                 check(ffi::ghostty_formatter_set(
                     formatter,
@@ -341,7 +366,26 @@ impl Terminal {
         })();
         // SAFETY: `formatter` came from `ghostty_formatter_terminal_new` and is freed once.
         unsafe { ffi::ghostty_formatter_free(formatter) };
-        result.map(Some)
+        result
+    }
+
+    /// The cell (`col`, `row`) of the active screen (its rows below the
+    /// scrollback).
+    fn active_ref(&self, col: u16, row: u16) -> Result<sel::GhosttyGridRef, Error> {
+        let point = sel::GhosttyPoint {
+            tag: sel::GHOSTTY_POINT_TAG_ACTIVE,
+            value: sel::GhosttyPointValue {
+                coordinate: sel::GhosttyPointCoordinate {
+                    x: col,
+                    y: u32::from(row),
+                },
+            },
+        };
+        let mut reference = sel::GhosttyGridRef::default();
+        // SAFETY: the handle is live and `reference` is a valid place for
+        // the result.
+        check(unsafe { sel::ghostty_terminal_grid_ref(self.raw.as_ptr(), point, &mut reference) })?;
+        Ok(reference)
     }
 
     fn gesture(&mut self) -> Result<&Gesture, Error> {

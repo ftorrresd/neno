@@ -4,9 +4,9 @@
 
 use schemars::{Schema, SchemaGenerator, json_schema};
 
-use super::CheckContext;
 use super::keys::edit_distance;
 use super::parse::{Part, Problems, Segment};
+use super::{CheckContext, Severity};
 
 /// The `theme` setting, checked: a Theme that doesn't exist is an error
 /// (the last good Theme stays in effect), and is left out.
@@ -72,12 +72,15 @@ fn checked(
         } else {
             ", and the themes folder holds yours"
         };
-        problems.error(
+        // A warning: a Theme file deleted or renamed leaves the rest of
+        // the file applying, drawn in the fallback.
+        problems.add(
+            Severity::Warning,
             path,
             Part::Value,
             format!(
-                "there is no Theme named {name:?}{hint}; `neno config schema` lists the \
-                 bundled Themes{yours}"
+                "there is no Theme named {name:?}{hint}, so {fallback} draws instead; \
+                 `neno config schema` lists the bundled Themes{yours}"
             ),
         );
         return None;

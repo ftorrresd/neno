@@ -1,4 +1,4 @@
-//! Terminating a Session and finding the config file (MVP ticket 31), on a
+//! Terminating a Session and finding the config file, on a
 //! headless window (Seam 2) against a Host on this computer: both are
 //! commands, run here from the command palette.
 

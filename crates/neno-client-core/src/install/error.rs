@@ -240,6 +240,23 @@ pub enum InstallError {
         /// The digest the uploaded binary reported (empty if none).
         reported: String,
     },
+    /// Another Client installed its own build of this Release ID, which
+    /// differs from this Client's: both Clients carry the same Release ID
+    /// but not the same binary (one of them is a rebuild).
+    #[error(
+        "the Host has another build of neno-server {release_id} installed by another neno \
+         (SHA-256 {reported}, while this neno's is {expected}): two different neno builds \
+         with the same Release ID keep replacing each other's server. Use the same neno build \
+         on every computer that connects to this Host"
+    )]
+    OtherBuild {
+        /// The Release ID both builds carry.
+        release_id: String,
+        /// This Client's digest.
+        expected: String,
+        /// The digest of the installed copy.
+        reported: String,
+    },
     /// The uploaded binary is another Release than the one asked for.
     #[error(
         "the uploaded neno-server is Release {reported:?}, not {expected:?}; nothing was installed"

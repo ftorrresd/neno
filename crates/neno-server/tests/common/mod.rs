@@ -327,7 +327,24 @@ pub fn proc_list(pid: u32, file: &str) -> Vec<String> {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         let uid = rustix::process::getuid().as_raw();
-        for session in self.sessions.lock().unwrap().iter() {
+        // The Sessions the test created itself, and any it had a bridge or
+        // a Recipe create: every Session directory in the sandbox.
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Ok(machines) = fs::read_dir(self.state_home.join("neno/machines")) {
+            for machine in machines.filter_map(Result::ok) {
+                if let Ok(dirs) = fs::read_dir(machine.path().join("sessions")) {
+                    sessions.extend(
+                        dirs.filter_map(Result::ok)
+                            .filter_map(|dir| dir.file_name().into_string().ok()),
+                    );
+                }
+            }
+        }
+        for session in &sessions {
             if let Some(pid) = worker_pid(session) {
                 kill(pid, "KILL");
             }
@@ -337,7 +354,13 @@ impl Drop for Sandbox {
         // A test may have left the root read-only.
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700));
-        let _ = fs::remove_dir_all(&self.root);
+        // A worker killed just now may still be writing its last file.
+        for _ in 0..20 {
+            if fs::remove_dir_all(&self.root).is_ok() || !self.root.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -460,7 +483,7 @@ pub fn screen_of(bytes: &[u8]) -> String {
 pub fn screen_of_size(bytes: &[u8], cols: u16, rows: u16) -> String {
     let mut terminal = neno_vt::Terminal::new(cols, rows).unwrap();
     terminal.write(bytes);
-    terminal.screen_text().unwrap()
+    terminal.text_with_scrollback().unwrap()
 }
 
 /// Polls `check` until it returns `Some`, or panics after [`TIMEOUT`].
@@ -569,4 +592,32 @@ impl Drop for Attacher {
 pub fn is_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+/// Writes an executable file through a child process, so that no file
+/// descriptor open for writing it is ever in this process: another test
+/// thread forking meanwhile would carry one into its child, and running
+/// the file would then fail with "Text file busy" (ETXTBSY).
+#[allow(dead_code)]
+pub fn write_executable(path: &Path, contents: &[u8]) {
+    use std::io::Write as _;
+    let mut child = Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("run sh");
+    child.stdin.take().unwrap().write_all(contents).unwrap();
+    assert!(child.wait().unwrap().success(), "writing {path:?} failed");
+}
+
+/// Copies an executable file the same way as [`write_executable`].
+#[allow(dead_code)]
+pub fn copy_executable(from: &Path, to: &Path) {
+    let status = Command::new("cp")
+        .arg(from)
+        .arg(to)
+        .status()
+        .expect("run cp");
+    assert!(status.success(), "copying {from:?} to {to:?} failed");
 }

@@ -42,7 +42,7 @@ pub fn load(path: &Path, context: &CheckContext) -> Result<Parsed, ConfigError> 
 }
 
 fn read(path: &Path) -> Result<Option<String>, ConfigError> {
-    match std::fs::read_to_string(path) {
+    match crate::atomic_file::read_text_capped(path, crate::atomic_file::MAX_CONFIG_LEN) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(source) => Err(ConfigError::Read {
@@ -174,6 +174,11 @@ impl LiveConfig {
                 Reload::Rejected
             }
         }
+    }
+
+    /// The ssh_config the Recipes' aliases come from (`None`: none).
+    pub fn ssh_config(&self) -> Option<&SshConfig> {
+        self.ssh.as_ref()
     }
 
     /// The config file.

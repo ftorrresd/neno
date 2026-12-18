@@ -89,6 +89,21 @@ impl AppConfig {
         self.live.problem().map(ToString::to_string)
     }
 
+    /// What the config file in effect warns about, for the windows to
+    /// show (a Theme it names that is gone, a key of a Recipe it no longer
+    /// has): its path, the first warning's line and message.
+    pub fn warning(&self) -> Option<String> {
+        let warnings = self.live.warnings();
+        let first = warnings.first()?;
+        let mut shown = format!("{}, {first}", self.live.path().display());
+        match warnings.len() {
+            1 => {}
+            2 => shown.push_str(" (and 1 more warning)"),
+            n => shown.push_str(&format!(" (and {} more warnings)", n - 1)),
+        }
+        Some(shown)
+    }
+
     /// Every Theme by name: bundled, and from the themes folder.
     pub fn themes(&self) -> &ThemeCatalogue {
         self.live.themes()

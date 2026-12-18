@@ -18,7 +18,8 @@ use neno_render::ui::{
 use super::super::core::Message;
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Connection, Link, Next, WindowDialog};
+use super::dialogs::OpenDialog;
+use super::{Connection, Link, Next};
 
 /// The rename dialog's buttons.
 const RENAME: &str = "rename";
@@ -181,8 +182,7 @@ impl Connection {
         }
         self.show_tabs();
         eprintln!("neno: {what}: {error}");
-        let id = self.next_banner;
-        self.next_banner += 1;
+        let id = self.next_banner_id();
         self.show_banner(
             Banner::new(id, BannerKind::Warning, format!("{what}: {error}")).dismissible(),
             surface,
@@ -232,10 +232,10 @@ impl Connection {
             return Next::Open;
         };
         self.tabs.remove(index);
-        if self.renaming == Some(id) {
-            self.renaming = None;
-            self.view.ui_mut().close_overlay();
-        }
+        self.close_dialog_if(
+            |open| matches!(open, OpenDialog::Rename(tab) if *tab == id),
+            surface,
+        );
         if self.tabs.is_empty() {
             self.active = None;
             return Next::Close;
@@ -297,63 +297,30 @@ impl Connection {
             .with_field(DialogField::new("Name:", field))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
-        self.menu = None;
-        self.close_palette(surface);
-        self.displace_window_dialog();
-        self.renaming = Some(id);
-        self.view.ui_mut().open_dialog(dialog);
-        surface.request_redraw();
+        self.open_dialog(OpenDialog::Rename(id), dialog, surface);
     }
 
     /// A button of the open dialog.
     pub(super) fn dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
-        if self.login_dialog_pressed(Some(button), surface)
-            || self.approval_pressed(Some(button), surface)
-            || self.run_again_pressed(Some(button), surface)
-            || self.drop_question_answered(button, surface)
-        {
-            return;
-        }
-        if self.dialog.is_some() {
-            self.window_dialog_pressed(button, surface);
-            return;
-        }
-        match (self.renaming, button) {
-            (Some(id), RENAME) => self.rename(id, surface),
-            _ => self.close_dialog(surface),
-        }
+        self.dialog_answered(Some(button), surface);
     }
 
     /// The open dialog was cancelled (Escape): as its cancel button.
     pub(super) fn dialog_cancelled(&mut self, surface: &mut dyn Surface) {
-        // Declining an Update is an answer too, and so is not copying a
-        // Transfer over an existing file.
-        if matches!(
-            self.dialog,
-            Some(WindowDialog::Release(_) | WindowDialog::Overwrite(_))
-        ) {
-            self.window_dialog_pressed("", surface);
-        } else {
-            self.close_dialog(surface);
-        }
+        self.dialog_answered(None, surface);
     }
 
-    pub(super) fn close_dialog(&mut self, surface: &mut dyn Surface) {
-        if self.login_dialog_pressed(None, surface)
-            || self.approval_pressed(None, surface)
-            || self.run_again_pressed(None, surface)
-        {
-            return;
-        }
-        self.renaming = None;
-        self.drops.question = None;
-        let closed = self.dialog.take();
-        self.view.ui_mut().close_overlay();
-        surface.request_redraw();
-        // An overwrite question closed without an answer: the file isn't
-        // copied.
-        if let Some(WindowDialog::Overwrite(transfer)) = closed {
-            self.transfer_question_answered(transfer, "", surface);
+    /// The rename dialog of Tab `id` was answered.
+    pub(super) fn rename_answered(
+        &mut self,
+        id: u64,
+        button: Option<&str>,
+        surface: &mut dyn Surface,
+    ) {
+        if button == Some(RENAME) {
+            self.rename(id, surface);
+        } else {
+            self.close_dialog_overlay(surface);
         }
     }
 
@@ -372,9 +339,11 @@ impl Connection {
                 if let Some(dialog) = self.view.ui_mut().dialog_mut() {
                     dialog.set_error(Some(error));
                 }
+                // It stays open to try again.
+                self.dialog = Some(OpenDialog::Rename(id));
                 surface.request_redraw();
             }
-            Ok(()) => self.close_dialog(surface),
+            Ok(()) => self.close_dialog_overlay(surface),
         }
     }
 
@@ -425,9 +394,8 @@ impl Connection {
         let mut picker = ListPicker::menu();
         picker.set_items(self.menu_items(&entries, Some("Looking for detached sessions…")));
         picker.set_selected(entries.len() - 1);
-        self.renaming = None;
         self.close_palette(surface);
-        self.displace_window_dialog();
+        self.set_dialog_aside();
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()

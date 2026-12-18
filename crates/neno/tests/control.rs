@@ -1,4 +1,4 @@
-//! Control in the window (ticket 29), on a headless window (Seam 2: what
+//! Control in the window, on a headless window (Seam 2: what
 //! the window shows and does), against a Host on this computer: another
 //! Client taking Control makes the Tab read-only under a Control bar,
 //! "Take back" (the bar's button or the palette) brings Control back, and
@@ -272,7 +272,7 @@ fn while_the_host_is_disconnected_typing_is_off_and_the_window_says_why() {
 
     window.host.cut_bridges();
     window.wait_until("reconnecting", reconnecting);
-    // The Connection's banner says why (ticket 27), and no Control bar
+    // The Connection's banner says why, and no Control bar
     // shows meanwhile.
     let banners = window.connection().ui().banners().to_vec();
     assert_eq!(banners.len(), 1, "{banners:?}");

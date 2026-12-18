@@ -124,7 +124,7 @@ async fn attach(bridge: &Bridge, session: &str, theme: &Theme) -> AttachedSessio
 fn screen(session: &AttachedSession) -> String {
     session
         .terminal()
-        .map(|terminal| terminal.screen_text().unwrap())
+        .map(|terminal| terminal.text_with_scrollback().unwrap())
         .unwrap_or_default()
 }
 

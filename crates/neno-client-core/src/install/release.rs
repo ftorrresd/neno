@@ -98,9 +98,9 @@ impl ServerRelease {
                 Binary::Embedded { zlib: ZLIB, size },
                 env!("NENO_EMBEDDED_SERVER_SHA256").to_owned(),
             );
-            return Some(release.expect("build.rs checked the embedded Release"));
+            Some(release.expect("build.rs checked the embedded Release"))
         }
-        #[allow(unreachable_code)]
+        #[cfg(not(neno_embedded_server))]
         None
     }
 

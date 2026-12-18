@@ -1,4 +1,4 @@
-//! The Workspace (ticket 28): the Host windows and the Sessions their Tabs
+//! The Workspace: the Host windows and the Sessions their Tabs
 //! show come back when neno starts, and Interrupted Sessions are Recovered
 //! only when a Tab attaches them. Seam 2: the app on a desktop without a
 //! display, against a Host on this computer (`neno-server bridge` started
@@ -385,6 +385,34 @@ fn closing_a_window_while_another_stays_open_takes_it_out_of_the_workspace() {
         .map(|c| c.host.clone())
         .collect();
     assert_eq!(hosts, ["lab"]);
+    app.quit();
+}
+
+/// "Quit neno" (Ctrl+Shift+Q) keeps every window in the Workspace, and
+/// they all come back next time.
+#[test]
+fn quitting_neno_keeps_every_window_in_the_workspace() {
+    let host = LocalHost::new();
+    let state = State::new();
+    let mut app = App::start(&host, &state.file(), &["lab", "other"]);
+    app.wait_for_tabs("lab", 1);
+    app.wait_for_tabs("other", 1);
+
+    let other = app.window("other");
+    app.event(other, Event::Key(ctrl_shift('q')));
+    app.wait_until("the app to end", |app| app.desktop.exited);
+    let hosts: Vec<String> = state
+        .workspace()
+        .connections
+        .iter()
+        .map(|c| c.host.clone())
+        .collect();
+    assert_eq!(hosts, ["lab", "other"]);
+    drop(app);
+
+    let mut app = App::start(&host, &state.file(), &[]);
+    app.wait_for_tabs("lab", 1);
+    app.wait_for_tabs("other", 1);
     app.quit();
 }
 

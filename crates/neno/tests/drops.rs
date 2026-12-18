@@ -1,4 +1,4 @@
-//! Drops by drag and drop (ticket 33; Seam 2, no display): files dragged
+//! Drops by drag and drop (Seam 2, no display): files dragged
 //! onto a Tab are copied into its Session's Drops folder on the Host, and
 //! their paths are typed into that Session, never with Enter, and only
 //! while that is safe; otherwise the window shows the path.
@@ -321,7 +321,7 @@ fn without_control_the_path_is_shown_and_not_typed() {
             .any(|(_, text)| text.contains(&remote.display().to_string()))
     });
     assert!(remote.exists());
-    // The Control bar (ticket 29) shows above it.
+    // The Control bar shows above it.
     let (kind, text) = banners(&window)
         .into_iter()
         .find(|(_, text)| text.contains(&remote.display().to_string()))

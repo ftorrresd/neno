@@ -148,6 +148,7 @@ fn attach(method: SyncMethod) -> Vec<u8> {
             protocol_revision: neno_proto::PROTOCOL_REVISION,
             capabilities: vec!["bridge".to_owned()],
             snapshot_format: neno_vt::snapshot_format().to_owned(),
+            build_sha256: String::new(),
         }),
         attached(method, 1, 5),
     ];

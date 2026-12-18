@@ -1,4 +1,4 @@
-//! One window per Host, and the host picker (ticket 26), on a desktop
+//! One window per Host, and the host picker, on a desktop
 //! without a display (Seam 2: what the app's windows show and do, from
 //! their keys), against a Host on this computer: `neno-server bridge`
 //! started directly, without SSH.

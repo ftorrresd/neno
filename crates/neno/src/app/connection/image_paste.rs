@@ -1,4 +1,4 @@
-//! Pasting a screenshot as a Drop (ticket 34): Ctrl+Shift+V
+//! Pasting a screenshot as a Drop: Ctrl+Shift+V
 //! (`clipboard.paste`) with an image and no text on the clipboard copies
 //! the image into the active Tab's Session's Drops folder on the Host as a
 //! PNG file and types its path there, by the rules of Drops

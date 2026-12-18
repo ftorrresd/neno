@@ -177,6 +177,15 @@ impl Connection {
         true
     }
 
+    /// A banner ID of its own, for a banner that more of its kind may
+    /// join (failures, finished Transfers): from [`FIRST_FAILURE_BANNER`]
+    /// up.
+    pub(super) fn next_banner_id(&mut self) -> u64 {
+        let id = self.next_banner;
+        self.next_banner += 1;
+        id
+    }
+
     /// Shows a banner below the title bar (the terminal makes room).
     pub(super) fn show_banner(&mut self, banner: Banner, surface: &mut dyn Surface) {
         self.view.ui_mut().show_banner(banner);
@@ -237,12 +246,18 @@ impl Connection {
     }
 
     /// Shows or takes down the banner saying why the config file, or else
-    /// a Theme file, as saved isn't in effect.
+    /// a Theme file, as saved isn't in effect, or else what the config
+    /// file in effect warns about.
     pub(super) fn show_config_problem(&mut self, surface: &mut dyn Surface) {
-        let text = match (&self.config_problem, &self.theme_problem) {
-            (Some(problem), _) => Some(format!("The config file isn't applied: {problem}")),
-            (None, Some(problem)) => Some(format!("The Theme file isn't applied: {problem}")),
-            (None, None) => None,
+        let text = match (
+            &self.config_problem,
+            &self.theme_problem,
+            &self.config_warning,
+        ) {
+            (Some(problem), _, _) => Some(format!("The config file isn't applied: {problem}")),
+            (None, Some(problem), _) => Some(format!("The Theme file isn't applied: {problem}")),
+            (None, None, Some(warning)) => Some(format!("The config file: {warning}")),
+            (None, None, None) => None,
         };
         match text {
             Some(text) => self.show_banner(

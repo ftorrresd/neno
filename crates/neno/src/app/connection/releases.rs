@@ -18,7 +18,8 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 use super::super::core::{HostLink, Message};
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Connection, Link, WindowDialog};
+use super::terminate::WindowDialog;
+use super::{Connection, Link};
 
 /// The banner saying how an Update went.
 pub(super) const UPDATE_BANNER: u64 = 30;

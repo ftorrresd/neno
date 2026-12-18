@@ -29,7 +29,8 @@ pub(super) fn registry(recipes: &[Recipe]) -> Registry {
 /// Checks the `[keys]` table against the commands of `registry`: unknown
 /// IDs, malformed keys, commands listed twice and keys bound to more than
 /// one command are errors; old IDs (aliases) are warnings that name the
-/// current ID.
+/// current ID, and so are the commands of Recipes the file doesn't have
+/// (deleting a Recipe leaves its key doing nothing, not the file invalid).
 pub(super) fn check(
     table: &KeysTable,
     registry: &Registry,
@@ -39,6 +40,19 @@ pub(super) fn check(
     let entries = Entries::find(table, source);
     for problem in table.check(registry) {
         match problem {
+            KeysProblem::UnknownCommand { id } if KeysProblem::is_recipe_command(&id) => {
+                let entry = entries.written(&id);
+                let name = &id[ids::RECIPE_OPEN_PREFIX.len()..];
+                problems.add_at(
+                    Severity::Warning,
+                    &entry.path,
+                    entry.key_offset,
+                    format!(
+                        "there is no Recipe called {name}, so this key does nothing; \
+                         delete it, or add [recipes.{name}]"
+                    ),
+                );
+            }
             KeysProblem::UnknownCommand { id } => {
                 let entry = entries.written(&id);
                 let hint = match closest_id(&id, registry) {

@@ -1,10 +1,10 @@
-//! Selection and the clipboard in a Host's window (ticket 24).
+//! Selection and the clipboard in a Host's window.
 //!
 //! - The left button selects: drag over cells, two clicks select a word,
 //!   three a line, Ctrl+Alt drags a block. Letting go puts the selection on
 //!   the primary selection, as other terminals on Linux do. While a program
 //!   has asked for mouse reports only a Shift drag selects (unless it asked
-//!   for Shift too); the rest is reported to it (`Input`, ticket 23), and
+//!   for Shift too); the rest is reported to it (`Input`), and
 //!   so is the wheel. Typing clears the selection.
 //! - `clipboard.copy` (Ctrl+Shift+C) copies the selection;
 //!   `clipboard.paste` (Ctrl+Shift+V) pastes the clipboard (an image
@@ -74,7 +74,7 @@ impl Connection {
 
     /// The pointer over the terminal, in the terminal area's coordinates
     /// (the title bar's widgets had it first): the program's while it has
-    /// the pointer (mouse reports, ticket 23), else selection. The wheel
+    /// the pointer (mouse reports), else selection. The wheel
     /// goes to the program or scrolls (`Input::scroll`).
     pub(super) fn terminal_pointer(
         &mut self,
@@ -305,7 +305,7 @@ impl Connection {
             .active_tab_mut()
             .and_then(|t| t.attached())
             .is_some_and(|session| session.in_control());
-        // A window without Control can't type (ticket 29 says so).
+        // A window without Control can't type.
         if in_control {
             self.clipboard.paste = Some(Paste { tab, clipboard });
             match clipboard {

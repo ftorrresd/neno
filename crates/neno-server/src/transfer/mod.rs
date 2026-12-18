@@ -230,6 +230,7 @@ fn own_hello() -> Hello {
             .map(|&capability| capability.to_owned())
             .collect(),
         snapshot_format: release.snapshot_format.to_owned(),
+        build_sha256: String::new(),
     }
 }
 

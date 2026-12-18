@@ -17,6 +17,7 @@ pub mod ids {
     pub const TAB_NEXT: &str = "tab.next";
     pub const TAB_PREVIOUS: &str = "tab.previous";
     pub const HOST_CHOOSE: &str = "host.choose";
+    pub const APP_QUIT: &str = "app.quit";
     pub const CLIPBOARD_COPY: &str = "clipboard.copy";
     pub const CLIPBOARD_PASTE: &str = "clipboard.paste";
     pub const SESSION_RENAME: &str = "session.rename";
@@ -491,6 +492,7 @@ fn builtin_commands() -> Vec<Command> {
             .with_default_key(key("Ctrl+PageUp")),
         Command::new(id(ids::HOST_CHOOSE), "Open host picker")
             .with_default_key(key("Ctrl+Shift+N")),
+        Command::new(id(ids::APP_QUIT), "Quit neno").with_default_key(key("Ctrl+Shift+Q")),
         Command::new(id(ids::CLIPBOARD_COPY), "Copy")
             .when(InTab)
             .with_default_key(key("Ctrl+Shift+C")),

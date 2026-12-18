@@ -13,7 +13,7 @@ The file belongs to the neno Client, the desktop app, so this skill is for an ag
 
 1. **Check that you're on the desktop.** If the `NENO_SESSION_ID` environment variable is set, you're inside a neno Session on a Host: stop, and tell the user to ask an agent on their desktop, or to edit the file there themselves. If there's no `neno` command, neno isn't installed on this computer: tell the user that.
 2. **Find the file.** `neno config path` prints where it is. It may not exist yet; then create it, and its folder.
-3. **Look up the keys.** `neno config schema` prints the file's JSON Schema, whose descriptions say what each key means and what it defaults to. Write only keys the schema has: neno rejects an unknown key, and a file with an error isn't applied at all (the window keeps the last good configuration and shows the error).
+3. **Look up the keys.** `neno config schema` prints the file's JSON Schema, whose descriptions say what each key means and what it defaults to. Write only keys the schema has: neno rejects an unknown key, and a file with an error isn't applied at all (the window keeps the last good configuration and shows the error). A `theme` naming no Theme, or a key for a Recipe the file doesn't have, is only a warning: the rest applies, with the default Theme or without that key, and `neno config check` still prints it.
 4. **Edit the file in place.** Change what the user asked for, and keep everything else as it was: their comments, order and formatting.
 5. **Check the file.** Run `neno config check`. It prints each problem as `FILE:LINE:COLUMN: error: message` (or `warning:`). Fix each one and check again, until it prints `<path>: no problems found`.
 6. **Tell the user what changed.** neno applies the saved file by itself, so there is nothing to restart.
@@ -48,6 +48,7 @@ address = "10.0.0.7"
 - A Host's own settings win over `~/.ssh/config`.
 - `identity-file` is a private key that neno tries first, like `ssh -i`. `~` and relative paths start in the home directory.
 - There is no key for passwords: neno asks for one when it connects, and keeps it only in memory.
+- Host keys: neno checks them against the OpenSSH known_hosts files (`~/.ssh/known_hosts`, or the files `UserKnownHostsFile` and `GlobalKnownHostsFile` name in `~/.ssh/config`) and its own `known_hosts` next to the config file. It never writes the OpenSSH files: a key the user accepts goes to neno's own file, and a changed key is replaced only when the user says so. To trust a Host's key, the user connects and accepts it; don't edit either file for them.
 - Programs on a Host can put text on the local clipboard (OSC 52, as when vim yanks). To lock down a Host the user doesn't trust, turn that off; programs can never read the clipboard either way:
 
 ```toml config.toml
@@ -156,4 +157,5 @@ A key runs one command. To give a command a key that another command has by defa
 - Write each command ID in quotes, as above; neno writes the table that way too.
 - A key is one combination: modifiers (`Ctrl`, `Alt`, `Shift`, `Super`) and one key, joined by `+`, such as `Ctrl+Shift+T`, `Ctrl+PageDown` or `Alt+F2`. A character means the key that types it on the user's keyboard layout without modifiers, so write `Ctrl+Shift+1` rather than `Ctrl+!`. Each binding is a single combination, never a sequence.
 - Every key that no command has goes to the program in the terminal. neno's defaults all hold Ctrl+Shift (or are Ctrl+PageUp/PageDown), because programs rely on the plain Ctrl and Alt keys: Ctrl+P is the previous command in bash, completion in vim and "up" in fzf. Suggest a Ctrl+Shift or Super combination for a new binding; when the user asks for a plain Ctrl or Alt key, bind it and tell them which programs lose it.
+- "Quit neno" (`app.quit`, Ctrl+Shift+Q) closes every window and keeps them all for the next start; closing a window by hand forgets that window. Users who rebind Ctrl+Shift+Q for a program can give `app.quit` another key.
 - When `neno config check` warns that an ID is old, write the new ID it names.

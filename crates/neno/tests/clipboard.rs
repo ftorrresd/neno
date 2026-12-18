@@ -1,4 +1,4 @@
-//! Selection and the text clipboard in a Host's window (ticket 24; Seam 2,
+//! Selection and the text clipboard in a Host's window (Seam 2,
 //! no display): selecting with the pointer, Ctrl+Shift+C and Ctrl+Shift+V,
 //! the primary selection, and programs' OSC 52 clipboard writes, which the
 //! window takes only while it holds Control and its Host allows them.

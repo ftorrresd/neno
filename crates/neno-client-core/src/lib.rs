@@ -28,6 +28,7 @@
 //! - [`workspace`]: the Workspace state file, which neno restores at launch.
 
 mod atomic_file;
+mod base_dirs;
 pub mod bridge;
 pub mod config;
 pub mod connection;

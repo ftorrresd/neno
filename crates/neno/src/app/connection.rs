@@ -35,6 +35,7 @@
 //! - `transfers.rs`: Transfers (Shift+drop, `neno get`, Upload… and
 //!   Download…), their progress toasts and the overwrite question.
 
+mod dialogs;
 mod login;
 mod palette;
 mod recipes;
@@ -56,6 +57,7 @@ mod transfers;
 pub(crate) use drops::DropDone;
 pub(crate) use transfers::Queued;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,12 +88,12 @@ use super::surface::Surface;
 use super::tab::Tab;
 use super::view::{Source, View};
 use clipboard::ClipboardState;
-use login::{Asking, Waiting};
+use dialogs::OpenDialog;
+use login::Waiting;
 use palette::Palette;
 pub use palette::PaletteHost;
 use restore::Restore;
 use tabs::NewTabMenu;
-use terminate::WindowDialog;
 use theme_picker::ThemePick;
 
 pub use recipes::RecipeAnswer;
@@ -120,6 +122,8 @@ pub enum WindowRequest {
     /// Show the host picker (`host.choose`): another Host's window opens
     /// from it.
     ChooseHost,
+    /// Quit neno (`app.quit`), keeping every window in the Workspace.
+    Quit,
     /// The window changed the config file (the Theme picker kept a Theme):
     /// read it now, and give every window the result.
     ConfigSaved,
@@ -159,9 +163,11 @@ pub struct Connection {
     state: ConnectionState,
     /// Asks the login's questions in this window.
     prompter: Arc<WindowPrompter>,
-    /// What the open dialog asks for the login, if it does.
-    asking: Option<Asking>,
-    /// The login's questions waiting for that dialog to close.
+    /// What the dialog on screen asks: its one owner (`dialogs.rs`).
+    dialog: Option<OpenDialog>,
+    /// Dialogs pushed aside, to show again once nothing is open.
+    deferred: VecDeque<(OpenDialog, neno_render::ui::Dialog)>,
+    /// The login's questions waiting for the dialog on screen to close.
     waiting: Waiting,
     /// The Tabs, left to right.
     tabs: Vec<Tab>,
@@ -197,15 +203,12 @@ pub struct Connection {
     router: KeyRouter,
     /// Why the config file as saved isn't in effect.
     config_problem: Option<String>,
+    /// What the config file in effect warns about.
+    config_warning: Option<String>,
     /// Why a Theme file as saved isn't in effect (its last good Theme is).
     theme_problem: Option<String>,
-    /// The Tab whose Session the open rename dialog renames.
-    renaming: Option<u64>,
     /// The Sessions lost while the Host kept running, for their details.
     logout_report: Option<neno_client_core::diagnostics::LogoutReport>,
-    /// The open dialog that isn't the rename dialog: Terminate's
-    /// confirmation, or the config file's location.
-    dialog: Option<WindowDialog>,
     /// The config file, once the window is configured (the Theme picker
     /// writes it).
     config_path: Option<PathBuf>,
@@ -246,8 +249,6 @@ pub struct Connection {
     next_part: u64,
     /// The approvals of Recipes' commands (the Workspace state file's).
     approvals: RecipeApprovals,
-    /// The part whose approval dialog is shown, and the dialog's title.
-    approving: Option<(u64, String)>,
     /// The window has nothing left to show: a Recipe's opening was
     /// cancelled in a window that had no Tab.
     close_requested: bool,
@@ -255,8 +256,9 @@ pub struct Connection {
     recipes: Vec<value_step::StepItem>,
     /// The config file's Recipes, for "Run Recipe commands again".
     recipe_book: Vec<Recipe>,
-    /// The run-again dialog on screen.
-    run_again: Option<run_again::RunAgain>,
+    /// Where the Hosts the Recipes name connect, which their approvals
+    /// cover.
+    recipe_hosts: neno_client_core::recipes::RecipeHosts,
     /// Transfers, their progress view and overwrite questions.
     transfers: transfers::TransferView,
 }
@@ -296,7 +298,8 @@ impl Connection {
             remote,
             state: ConnectionState::Connecting,
             prompter,
-            asking: None,
+            dialog: None,
+            deferred: VecDeque::new(),
             waiting: Waiting::new(),
             tabs: Vec::new(),
             active: None,
@@ -315,10 +318,9 @@ impl Connection {
             commands: Commands::default(),
             router: KeyRouter::default(),
             config_problem: None,
+            config_warning: None,
             theme_problem: None,
-            renaming: None,
             logout_report: None,
-            dialog: None,
             config_path: None,
             menu: None,
             menus: 0,
@@ -338,11 +340,10 @@ impl Connection {
             recipe_parts: Vec::new(),
             next_part: 1,
             approvals: RecipeApprovals::in_memory(),
-            approving: None,
             close_requested: false,
             recipes: Vec::new(),
             recipe_book: Vec::new(),
-            run_again: None,
+            recipe_hosts: Default::default(),
             transfers: transfers::TransferView::new(downloads),
             host,
         };
@@ -413,15 +414,24 @@ impl Connection {
         self.recipes = recipes::recipe_items(config.config());
         self.config_path = Some(config.live().path().to_owned());
         self.recipe_book = config.config().recipes.clone();
+        self.recipe_hosts = neno_client_core::recipes::RecipeHosts::from_config(
+            config.config(),
+            config.live().ssh_config(),
+        );
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
         );
         let problem = config.problem();
         let theme_problem = config.theme_problem();
-        if problem != self.config_problem || theme_problem != self.theme_problem {
+        let warning = config.warning();
+        if problem != self.config_problem
+            || theme_problem != self.theme_problem
+            || warning != self.config_warning
+        {
             self.config_problem = problem;
             self.theme_problem = theme_problem;
+            self.config_warning = warning;
             self.show_title(surface);
             self.show_config_problem(surface);
         }
@@ -573,6 +583,8 @@ impl Connection {
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
+        // A dialog pushed aside by a menu that closed now.
+        self.show_next_dialog(surface);
         self.sync_tab_bar(surface);
         self.sync_palette(surface);
         self.sync_transfers(surface);
@@ -668,7 +680,8 @@ impl Connection {
                     part,
                     sessions,
                     error,
-                } => self.recipe_sessions(part, sessions, error, surface),
+                    unrun,
+                } => self.recipe_sessions(part, sessions, error, unrun, surface),
                 Message::TerminateChecked {
                     tab,
                     session_id,
@@ -683,8 +696,8 @@ impl Connection {
             }
         }
         let next = self.read_sessions(surface);
-        // An approval waits for the dialog or menu that was in its way.
-        self.show_approval(surface);
+        // A dialog (an approval, say) waits for the one in its way.
+        self.show_next_dialog(surface);
         // Control may have moved, or a link dropped.
         self.sync_tab_bar(surface);
         // The commands that apply may have changed.
@@ -701,7 +714,8 @@ impl Connection {
         self.cancel_recipe_parts();
         let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
         // Questions still open are declined.
-        self.asking = None;
+        self.dialog = None;
+        self.deferred.clear();
         self.waiting.clear();
         let link = self.remote.connection().clone();
         let done = Arc::new(AtomicBool::new(false));
@@ -773,6 +787,7 @@ impl Connection {
             ids::CLIPBOARD_PASTE => self.paste(Clipboard::Standard, surface),
             ids::TAB_NEW => self.open_new_tab(surface),
             ids::HOST_CHOOSE => self.requests.push(WindowRequest::ChooseHost),
+            ids::APP_QUIT => self.requests.push(WindowRequest::Quit),
             ids::TAB_CLOSE => {
                 if let Some(active) = self.active {
                     return self.close_tab(active, surface);

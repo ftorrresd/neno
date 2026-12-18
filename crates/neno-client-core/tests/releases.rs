@@ -271,7 +271,7 @@ fn sorted(ids: &[&str]) -> Vec<String> {
 fn screen(session: &AttachedSession) -> String {
     session
         .terminal()
-        .map(|terminal| terminal.screen_text().unwrap())
+        .map(|terminal| terminal.text_with_scrollback().unwrap())
         .unwrap_or_default()
 }
 

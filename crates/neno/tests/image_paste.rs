@@ -1,7 +1,7 @@
-//! Pasting a screenshot as a Drop (ticket 34; Seam 2, no display):
+//! Pasting a screenshot as a Drop (Seam 2, no display):
 //! Ctrl+Shift+V with only an image on the clipboard copies it into the
 //! Session's Drops folder on the Host as a PNG file and types its path, by
-//! the rules of ticket 33 (a space, never Enter; nothing replaced). Text
+//! the rules of Drops (a space, never Enter; nothing replaced). Text
 //! on the clipboard is pasted as before, and Ctrl+V is only a key.
 
 mod common;

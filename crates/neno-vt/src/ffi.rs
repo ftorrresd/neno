@@ -266,7 +266,7 @@ pub type GhosttyFormatterFormat = c_int;
 pub const GHOSTTY_FORMATTER_FORMAT_PLAIN: GhosttyFormatterFormat = 0;
 pub const GHOSTTY_FORMATTER_FORMAT_VT: GhosttyFormatterFormat = 1;
 
-// ---- re-attach sync (M03): terminal data, formatter options, snapshots ----
+// ---- re-attach sync: terminal data, formatter options, snapshots ----
 
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP: GhosttyTerminalData = 5;
 pub const GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN: GhosttyTerminalData = 6;

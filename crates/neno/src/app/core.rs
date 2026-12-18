@@ -373,6 +373,10 @@ pub(crate) enum Message {
         part: u64,
         sessions: Vec<SessionSummary>,
         error: Option<String>,
+        /// The Tabs created without the commands they have, though
+        /// nobody chose "Open without running": their Sessions ended
+        /// after the listing said nothing would run.
+        unrun: Vec<String>,
     },
     /// The Host's Sessions, for the Tabs the Workspace restores.
     Restorable(Result<Vec<SessionSummary>, String>),

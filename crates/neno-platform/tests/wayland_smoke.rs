@@ -1,4 +1,4 @@
-//! Wayland smoke test (spec, Seam 3; ticket 42): a window on Weston gets
+//! Wayland smoke test (spec, Seam 3): a window on Weston gets
 //! real keys from a German keyboard (another layout than `x11_input`'s),
 //! with a dead key and a compose sequence; text goes to and comes from the
 //! clipboard through other Wayland clients (wl-clipboard); a PNG image on

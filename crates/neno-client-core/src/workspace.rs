@@ -35,8 +35,8 @@ pub struct Workspace {
 
 /// An approval of a Recipe's commands: its name, and the hash of what it
 /// runs where ([`crate::recipes::approval_hash`]). Any change to a Tab's
-/// Host, starting directory or commands changes the hash, so it asks
-/// again.
+/// Host, where that Host connects, starting directory or commands changes
+/// the hash, so it asks again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecipeApproval {
@@ -131,20 +131,13 @@ impl Workspace {
     /// `~/.local/state/neno/workspace.json`. `None` without either
     /// variable.
     pub fn default_path() -> Option<PathBuf> {
-        let state_home = match std::env::var_os("XDG_STATE_HOME") {
-            Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
-            _ => std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|home| home.is_absolute())?
-                .join(".local/state"),
-        };
-        Some(state_home.join("neno/workspace.json"))
+        crate::base_dirs::state_file("workspace.json")
     }
 
     /// Loads the Workspace saved at `path`. No file means an empty
     /// Workspace.
     pub fn load(path: &Path) -> Result<Workspace, WorkspaceError> {
-        let text = match std::fs::read(path) {
+        let text = match crate::atomic_file::read_capped(path, crate::atomic_file::MAX_STATE_LEN) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Workspace::default()),
             Err(source) => {

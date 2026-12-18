@@ -92,6 +92,31 @@ fn when_the_shell_exits_the_session_ends_and_its_state_is_deleted() {
     );
 }
 
+/// A shell that exits with a status above 128 (`exit 130` after a
+/// Ctrl+C) wasn't killed by a signal: its Session ends at once, without
+/// waiting to see whether the Host is shutting down.
+#[test]
+fn a_shell_exiting_with_a_status_above_128_ends_its_session_at_once() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    attacher.shell_pid();
+
+    let typed = std::time::Instant::now();
+    attacher.type_bytes(b"exit 130\n");
+    attacher.wait();
+    let waited = typed.elapsed();
+    assert!(
+        attacher.stderr.text().contains("exited with status 130"),
+        "{}",
+        attacher.stderr.text()
+    );
+    assert!(
+        waited < std::time::Duration::from_millis(800),
+        "the Session took {waited:?} to end"
+    );
+}
+
 #[test]
 fn attaching_a_session_whose_worker_died_replaces_its_stale_socket() {
     let sandbox = Sandbox::new();
@@ -103,7 +128,7 @@ fn attaching_a_session_whose_worker_died_replaces_its_stale_socket() {
     });
     assert!(common::is_socket(&sandbox.socket_path(&session)));
 
-    // Attaching Recovers the Session (ticket 09): a new worker listens
+    // Attaching Recovers the Session: a new worker listens
     // where the dead one did.
     let output = sandbox
         .server()

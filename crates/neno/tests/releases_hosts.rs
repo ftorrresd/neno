@@ -1,4 +1,4 @@
-//! Releases side by side in a Host's window (ticket M30, ADR 0009), on a
+//! Releases side by side in a Host's window (ADR 0009), on a
 //! headless window connected over SSH to a container Host (Seam 2 against
 //! a real Host): the Update prompt, asked once per Host per Client release
 //! with "Don't ask again for this Host"; the "Update neno-server" command;

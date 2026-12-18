@@ -55,6 +55,8 @@ pub enum PickerNext {
     Close,
     /// Open or focus this Host's window.
     Connect(Host),
+    /// Quit neno (`app.quit`).
+    Quit,
 }
 
 /// What one of the picker's items does.
@@ -226,6 +228,7 @@ impl PickerWindow {
             }
             // The picker is open already; other commands need a Host.
             KeyResult::Command(id) if id.as_str() == ids::HOST_CHOOSE => PickerNext::Open,
+            KeyResult::Command(id) if id.as_str() == ids::APP_QUIT => PickerNext::Quit,
             KeyResult::Command(_) | KeyResult::Handled(None) | KeyResult::Terminal => {
                 PickerNext::Open
             }

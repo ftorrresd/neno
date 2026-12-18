@@ -1,4 +1,4 @@
-//! Files to and from where the shell is (ticket 35), through the client
+//! Files to and from where the shell is, through the client
 //! core's Session API against real `neno-server bridge` processes started
 //! in a sandbox: the attached Client learns the directory the shell
 //! reports at each prompt, and `neno get FILE` inside the Session asks the
@@ -58,7 +58,7 @@ async fn attach(bridge: &Bridge, id: &str) -> AttachedSession {
 fn screen(session: &AttachedSession) -> String {
     session
         .terminal()
-        .map(|terminal| terminal.screen_text().unwrap())
+        .map(|terminal| terminal.text_with_scrollback().unwrap())
         .unwrap_or_default()
 }
 

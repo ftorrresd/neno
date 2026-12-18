@@ -166,6 +166,12 @@ pub fn run(args: WorkerArgs) -> ExitCode {
         if let Err(error) = report("ready") {
             log(format_args!("cannot report readiness: {error}"));
         }
+        // Worked out aside, so the first attach doesn't wait for it (it
+        // reads /proc/self/exe, the file this process started from even
+        // if an installer replaced it since).
+        std::thread::spawn(|| {
+            crate::release::build_sha256();
+        });
         worker.run().await
     });
     std::process::exit(if code == ExitCode::SUCCESS { 0 } else { 1 });
@@ -693,9 +699,13 @@ impl Worker {
             Ok(status) => (status.code(), status.signal()),
             Err(_) => (None, None),
         };
-        // A shell that dies of a signal reports it, or exits with 128 plus
-        // its number (zsh after SIGHUP).
-        let killed = signal.is_some() || exit_code.is_some_and(|code| code > 128);
+        // A shell that dies of a signal reports it, or, catching a
+        // shutdown's SIGHUP or SIGTERM, exits with 128 plus its number
+        // (zsh after SIGHUP). Other statuses above 128 are the user's
+        // (`exit 130` after a Ctrl+C): those end the Session at once.
+        const CAUGHT_SHUTDOWN: [i32; 2] = [128 + 1, 128 + 15];
+        let killed =
+            signal.is_some() || exit_code.is_some_and(|code| CAUGHT_SHUTDOWN.contains(&code));
         if !terminated
             && killed
             && tokio::time::timeout(SHUTDOWN_GRACE, stopping.recv())

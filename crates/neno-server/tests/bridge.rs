@@ -110,6 +110,7 @@ fn client_hello() -> Hello {
         protocol_revision: PROTOCOL_REVISION,
         capabilities: Vec::new(),
         snapshot_format: neno_vt::snapshot_format().to_owned(),
+        build_sha256: String::new(),
     }
 }
 
@@ -338,4 +339,33 @@ fn new_sessions_are_refused_over_the_storage_quota() {
         Body::Storage(storage) => assert_eq!(storage.quota, 2 * 1024 * 1024 * 1024),
         other => panic!("expected Storage, got {other:?}"),
     }
+}
+
+/// A control channel serves a bounded number of requests at once: past
+/// that, a request is refused as busy at once, and every request gets
+/// exactly one reply.
+#[test]
+fn a_control_channel_refuses_requests_beyond_its_limit_as_busy() {
+    let sandbox = Sandbox::new();
+    let mut bridge = RawBridge::start(&sandbox);
+    bridge.hello();
+    let count = 200;
+    for request_id in 1000..1000 + count {
+        bridge.send(&Envelope::request(
+            request_id,
+            Body::Diagnose(neno_proto::Diagnose::default()),
+        ));
+    }
+    let replies = bridge.finish();
+    let mut ids: Vec<u64> = replies.iter().map(|reply| reply.request_id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1000..1000 + count).collect::<Vec<_>>());
+    let busy = replies
+        .iter()
+        .filter(|reply| {
+            matches!(&reply.body, Some(Body::Error(error)) if error.code() == ErrorCode::Busy)
+        })
+        .count();
+    assert!(busy > 0, "nothing was refused as busy");
+    assert!(busy < count as usize, "everything was refused");
 }

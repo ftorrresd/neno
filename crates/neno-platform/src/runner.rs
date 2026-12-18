@@ -89,7 +89,7 @@ pub enum Event {
     /// the local files, in the order given, and where the pointer was
     /// (physical pixels from the window's top-left corner). `mods` are the
     /// modifiers held when they were let go (Shift: a Transfer rather than
-    /// a Drop, ticket 35).
+    /// a Drop).
     FilesDropped {
         /// Where.
         x: f64,

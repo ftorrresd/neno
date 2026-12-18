@@ -100,7 +100,7 @@ impl Lab {
         )
         .unwrap();
         // As if the user had accepted it with `ssh lab` once: neno asks
-        // nothing yet (ticket 27).
+        // nothing yet.
         let scan = Command::new("ssh-keyscan")
             .args(["-p", &port.to_string(), "127.0.0.1"])
             .stderr(Stdio::null())

@@ -59,7 +59,7 @@ fn sized(cols: u16, rows: u16) -> AttachOptions {
 fn screen(session: &AttachedSession) -> String {
     session
         .terminal()
-        .map(|terminal| terminal.screen_text().unwrap())
+        .map(|terminal| terminal.text_with_scrollback().unwrap())
         .unwrap_or_default()
 }
 
@@ -145,17 +145,31 @@ async fn digest_agrees(session: &mut AttachedSession) -> Option<bool> {
 
 /// The shell's PID, from `echo $$` with a fresh marker.
 async fn shell_pid(session: &mut AttachedSession, marker: &str) -> u32 {
-    run(session, &format!("echo {marker}=$$"), &format!("{marker}=")).await;
-    // Let the rest of the line arrive.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    while session.try_next_event().is_some() {}
-    let text = screen(session);
-    let line = text
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix(&format!("{marker}=")))
-        .unwrap();
-    line.trim().parse().unwrap()
+    session
+        .input(format!("echo {marker}=$$\n").into_bytes())
+        .expect("type");
+    // The output line is whole once a line (the next prompt) follows it.
+    let prefix = format!("{marker}=");
+    let pid = |text: &str| -> Option<u32> {
+        let lines: Vec<&str> = text.lines().collect();
+        lines.iter().enumerate().rev().find_map(|(i, line)| {
+            let pid = line.strip_prefix(&prefix)?.trim().parse().ok()?;
+            (i + 1 < lines.len()).then_some(pid)
+        })
+    };
+    let found = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let Some(pid) = pid(&screen(session)) {
+                return Some(pid);
+            }
+            session.next_event().await?;
+        }
+    })
+    .await;
+    match found {
+        Ok(Some(pid)) => pid,
+        _ => panic!("no {prefix} line; the screen:\n{}", screen(session)),
+    }
 }
 
 #[tokio::test]
@@ -570,16 +584,14 @@ async fn login_scripts_that_print_are_explained() {
     let sandbox = Sandbox::new();
     // A "login shell" that greets before neno-server starts.
     let script = sandbox.root.join("noisy-server");
-    std::fs::write(
+    common::write_executable(
         &script,
         format!(
             "#!/bin/sh\necho 'Welcome to the build farm!'\nexec '{}' \"$@\"\n",
             common::server_bin()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        )
+        .as_bytes(),
+    );
     let launcher = Launcher::Local {
         program: script,
         env: sandbox
@@ -609,4 +621,28 @@ async fn attaching_a_session_that_does_not_exist_is_refused() {
     }
     // The control channel is unaffected.
     assert!(bridge.list_sessions().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_of_another_build_with_the_same_release_id_is_refused() {
+    let sandbox = Sandbox::new();
+    // A worker started from another binary that carries this Release ID.
+    let session = sandbox.create_session_with(|command| {
+        command.env("NENO_TEST_BUILD_SHA256", "another-build");
+    });
+    let bridge = start(&sandbox).await;
+    match bridge.attach(&session, sized(80, 24)).await {
+        Err(error) => {
+            assert_eq!(error.code(), Some(neno_proto::ErrorCode::OtherBuild));
+            let message = error.to_string();
+            assert!(
+                message.contains("different neno-server build with the same Release ID"),
+                "{message}"
+            );
+        }
+        Ok(_) => panic!("piped to a worker of another build"),
+    }
+    // A Session of this build still attaches.
+    let ours = create(&bridge, &sandbox).await;
+    bridge.attach(&ours, sized(80, 24)).await.expect("attach");
 }

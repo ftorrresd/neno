@@ -87,7 +87,22 @@ impl KeysProblem {
     /// Whether the table is invalid. An invalid table isn't applied: the last
     /// good bindings stay in effect.
     pub fn is_error(&self) -> bool {
-        !matches!(self, KeysProblem::Alias { .. })
+        match self {
+            KeysProblem::Alias { .. } => false,
+            // A Recipe the file no longer has: the binding does nothing,
+            // and the rest of the table applies.
+            KeysProblem::UnknownCommand { id } => !Self::is_recipe_command(id),
+            _ => true,
+        }
+    }
+
+    /// Whether `id` names a Recipe's command, `recipe.open.<name>`.
+    pub fn is_recipe_command(id: &str) -> bool {
+        id.starts_with(crate::registry::ids::RECIPE_OPEN_PREFIX)
+            && crate::registry::Command::open_recipe(
+                &id[crate::registry::ids::RECIPE_OPEN_PREFIX.len()..],
+            )
+            .is_ok()
     }
 }
 

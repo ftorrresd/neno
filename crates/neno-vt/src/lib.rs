@@ -24,7 +24,7 @@ mod mouse;
 mod render_state;
 mod terminal_setup;
 
-// Selection and paste for the Client (ticket 24).
+// Selection and paste for the Client.
 mod ffi_selection;
 mod selection;
 
@@ -349,9 +349,9 @@ impl Terminal {
         }
     }
 
-    /// The visible screen as plain text: one line per row, trailing spaces
-    /// and trailing blank rows removed.
-    pub fn screen_text(&self) -> Result<String, Error> {
+    /// The screen and its scrollback as plain text: one line per row,
+    /// trailing spaces and trailing blank rows removed.
+    pub fn text_with_scrollback(&self) -> Result<String, Error> {
         let bytes = self.format(ffi::GHOSTTY_FORMATTER_FORMAT_PLAIN)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }

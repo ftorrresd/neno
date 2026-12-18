@@ -1,4 +1,4 @@
-//! A Host's window with its own title bar and many Tabs (ticket 25), on a
+//! A Host's window with its own title bar and many Tabs, on a
 //! headless surface (Seam 2: what the window shows and does, from its
 //! keys and pointer events), against a Host on this computer:
 //! `neno-server bridge` started directly, without SSH.

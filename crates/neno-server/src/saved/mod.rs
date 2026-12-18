@@ -48,6 +48,32 @@ use snapshot::decode_snapshot_file;
 /// The longest JSON header a reader accepts.
 const MAX_HEADER_LEN: usize = 64 * 1024;
 
+/// The largest saved file a reader takes in. A journal never grows past
+/// its Session's storage quota, which is at most this (the worker refuses
+/// a larger one), and a snapshot file holds one compressed snapshot of at
+/// most [`snapshot::MAX_SNAPSHOT_LEN`] bytes, well under it.
+pub const MAX_FILE_LEN: u64 = 1 << 30;
+
+/// Reads a whole file of at most `limit` bytes; a longer one is
+/// [`io::ErrorKind::InvalidData`], and only `limit` bytes of it are read.
+pub fn read_capped(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is larger than {limit} bytes, more than neno-server writes",
+                path.display()
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// The start of every saved file:
 ///
 /// ```text
@@ -379,11 +405,15 @@ fn load_once(
     for (position, is_snapshot) in starts {
         let (name, found) = if is_snapshot {
             let name = snapshot_name(position.generation, position.sequence);
-            let found = read_snapshot(&fs::read(dir.join(&name))?, position, options);
+            let found = read_snapshot(
+                &read_capped(&dir.join(&name), MAX_FILE_LEN)?,
+                position,
+                options,
+            );
             (name, found)
         } else {
             let name = journal_name(position.generation, position.sequence);
-            let found = start_of_journal(&fs::read(dir.join(&name))?, options);
+            let found = start_of_journal(&read_capped(&dir.join(&name), MAX_FILE_LEN)?, options);
             (name, found)
         };
         match found {
@@ -418,8 +448,9 @@ fn load_after_newest_snapshot(
         return nothing("no journal follows the newest snapshot");
     }
     let name = journal_name(position.generation, position.sequence);
-    let (terminal, release_id) = start_of_journal(&fs::read(dir.join(&name))?, options)
-        .map_err(|reason| LoadError::NothingSaved(vec![format!("{name}: {reason}")]))?;
+    let (terminal, release_id) =
+        start_of_journal(&read_capped(&dir.join(&name), MAX_FILE_LEN)?, options)
+            .map_err(|reason| LoadError::NothingSaved(vec![format!("{name}: {reason}")]))?;
     let snapshot = snapshot_name(position.generation, position.sequence);
     let base = Base {
         terminal,
@@ -452,7 +483,7 @@ fn apply_journals(
     let mut journal_end = JournalEnd::Complete;
     while files.journals.contains(&at) {
         let name = journal_name(at.generation, at.sequence);
-        let bytes = fs::read(dir.join(&name))?;
+        let bytes = read_capped(&dir.join(&name), MAX_FILE_LEN)?;
         let journal = match parse_journal(&bytes) {
             Ok(journal) => journal,
             Err(error) => {

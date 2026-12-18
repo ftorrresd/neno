@@ -225,3 +225,15 @@ fn recipe_approvals_are_kept_by_name_and_hash() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("\"recipe_approvals\""), "{text}");
 }
+
+#[test]
+fn a_workspace_file_too_large_to_be_ours_is_refused_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(1 << 30)
+        .unwrap();
+    let error = neno_client_core::workspace::Workspace::load(&path).unwrap_err();
+    assert!(error.to_string().contains("larger than"), "{error}");
+}

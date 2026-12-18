@@ -363,9 +363,26 @@ impl Window {
     }
 
     /// Clicks with the left button at `(x, y)` (physical pixels).
-    pub fn click_at(&mut self, (x, y): (f64, f64)) {
+    pub fn click_at(&mut self, at: (f64, f64)) {
+        self.click_after(at, Duration::from_millis(500));
+    }
+
+    /// Clicks twice in quick succession on a part of the title bar.
+    pub fn double_click_title_bar(&mut self, hit: neno_render::ui::TitleBarHit) {
+        let rect = self
+            .connection_mut()
+            .layout()
+            .title_bar
+            .part(hit)
+            .unwrap_or_else(|| panic!("no {hit:?} in the title bar"));
+        self.click_at(centre(rect));
+        self.click_after(centre(rect), Duration::from_millis(50));
+    }
+
+    /// Clicks at `(x, y)`, `after` the last click.
+    fn click_after(&mut self, (x, y): (f64, f64), after: Duration) {
         use neno_render::ui::{PointerButton, PointerEvent};
-        self.clock += Duration::from_millis(500);
+        self.clock += after;
         let time = self.clock;
         let button = PointerButton::Left;
         for event in [

@@ -10,7 +10,7 @@
 //! does.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -51,11 +51,7 @@ impl KnownHostsFiles {
 
     /// `$XDG_CONFIG_HOME/neno/known_hosts`, or `~/.config/neno/known_hosts`.
     pub fn default_neno_file() -> Option<PathBuf> {
-        let config = match std::env::var_os("XDG_CONFIG_HOME") {
-            Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
-            _ => home_dir()?.join(".config"),
-        };
-        Some(config.join("neno/known_hosts"))
+        crate::base_dirs::config_file("known_hosts")
     }
 }
 
@@ -376,19 +372,9 @@ impl KnownHosts {
         let openssh = entry_key.to_openssh().map_err(io::Error::other)?;
         kept.push_str(&format!("{name} {}\n", openssh.trim_end()));
 
-        let temporary = path.with_file_name(format!(
-            ".{}.{}.tmp",
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            std::process::id()
-        ));
-        let mut file = private_file(&temporary, true)?;
-        file.write_all(kept.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)?;
-        File::open(dir)?.sync_all()?;
+        // Under the lock, so that two Clients trusting keys at once keep
+        // both.
+        crate::atomic_file::write(path, kept.as_bytes(), 0o600)?;
         lock.unlock()
     }
 

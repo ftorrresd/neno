@@ -196,6 +196,15 @@ impl Drop for LocalHost {
                 let _ = Command::new("kill")
                     .args(["-KILL", &pid.to_string()])
                     .status();
+                // Gone before its folder is deleted, so that it writes
+                // nothing back into it.
+                let proc = PathBuf::from(format!("/proc/{pid}"));
+                for _ in 0..40 {
+                    if !proc.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
         }
     }

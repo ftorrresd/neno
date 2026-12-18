@@ -1,4 +1,4 @@
-//! The compatibility matrix (ADR 0009, ticket 38): this tree's Client
+//! The compatibility matrix (ADR 0009): this tree's Client
 //! against the oldest and the newest `neno-server` Release it supports,
 //! each built from its release tag.
 

@@ -179,3 +179,23 @@ fn a_missing_themes_folder_holds_no_themes() {
     assert!(folder.themes.is_empty());
     assert!(folder.failures.is_empty());
 }
+
+#[test]
+fn a_theme_file_larger_than_any_theme_is_a_failure_not_read() {
+    let dir = TempDir::new("huge");
+    dir.write("Prod.toml", TOML_THEME);
+    // Sparse: 4 GiB that take no room.
+    std::fs::File::create(dir.path().join("Huge.toml"))
+        .unwrap()
+        .set_len(4 << 30)
+        .unwrap();
+
+    let folder = read_themes_folder(dir.path()).unwrap();
+
+    assert_eq!(folder.themes.len(), 1);
+    assert_eq!(folder.failures.len(), 1, "{:?}", folder.failures);
+    let failure = &folder.failures[0];
+    assert_eq!(failure.path, dir.path().join("Huge.toml"));
+    let message = format!("{:?}", failure.errors);
+    assert!(message.contains("larger than"), "{message}");
+}

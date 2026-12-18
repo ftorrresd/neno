@@ -1,4 +1,4 @@
-//! The manual release checklist (`docs/release-checklist.md`, ticket 42)
+//! The manual release checklist (`docs/release-checklist.md`)
 //! and each release's results (`docs/releases/<release-id>.md`).
 //!
 //! - `cargo xtask checklist new ID` writes an empty results file: a row per

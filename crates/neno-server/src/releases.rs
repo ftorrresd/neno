@@ -164,11 +164,16 @@ fn used_by_sessions(layout: &Layout) -> io::Result<BTreeSet<String>> {
     for machine in read_dir_or_empty(&layout.machines_dir())? {
         for session in read_dir_or_empty(&machine.join("sessions"))? {
             let path = session.join(crate::record::RECORD_FILE);
-            let record = match fs::read(&path) {
+            let record = match crate::saved::read_capped(&path, crate::record::MAX_RECORD_LEN) {
                 Ok(record) => record,
                 // Ended meanwhile, or still being created (its worker runs,
                 // which `running_programs` sees).
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                // Such a Session can't be listed or attached either.
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    eprintln!("neno-server: ignoring the damaged record: {error}");
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             match serde_json::from_slice::<RecordRelease>(&record) {

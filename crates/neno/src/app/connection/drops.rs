@@ -1,4 +1,4 @@
-//! Drops by drag and drop (ticket 33): files dragged onto a Tab are copied
+//! Drops by drag and drop: files dragged onto a Tab are copied
 //! into its Session's private Drops folder on the Host, and their paths are
 //! typed into the Session, so a coding agent running there can read them.
 //!
@@ -35,6 +35,7 @@ use tokio::sync::OnceCell;
 
 use super::super::core::{HostLink, Message, Wake};
 use super::super::surface::Surface;
+use super::dialogs::OpenDialog;
 use super::{Connection, Link};
 
 /// Files bigger than this are asked about before they are Dropped.
@@ -106,8 +107,6 @@ pub(super) struct DropQuestion {
 pub(super) struct DropState {
     /// The Host's Transfer queue, made at the first Drop or Transfer.
     pub queue: DropQueue,
-    /// The open Drop question.
-    pub question: Option<DropQuestion>,
     /// Paths shown in banners, by banner, for their copy button.
     shown: Vec<(u64, String)>,
 }
@@ -116,7 +115,7 @@ pub(super) struct DropState {
 /// core: the launcher of the Release new Sessions use, on the window's
 /// Connection), together with whether its `neno-server` Drops folders.
 /// After the Connection reconnects, the queue moves to the new link and
-/// resumes what was Interrupted. Transfers (ticket 35) share it: it wakes
+/// resumes what was Interrupted. Transfers share it: it wakes
 /// the window whenever a Transfer's status changes.
 #[derive(Clone, Default)]
 pub(crate) struct DropQueue(Arc<OnceCell<Queue>>);
@@ -241,21 +240,11 @@ impl Connection {
         }
     }
 
-    /// A button of the open Drop question: `false` if none is open.
-    pub(super) fn drop_question_answered(
-        &mut self,
-        button: &str,
-        surface: &mut dyn Surface,
-    ) -> bool {
-        let Some(question) = self.drops.question.take() else {
-            return false;
-        };
-        self.view.ui_mut().close_overlay();
-        surface.request_redraw();
-        if button == DROP {
+    /// The Drop question was answered (`None`: cancelled).
+    pub(super) fn drop_question_answered(&mut self, question: DropQuestion, button: Option<&str>) {
+        if button == Some(DROP) {
             self.start_drops(question.target, question.items);
         }
-        true
     }
 
     /// A Drop finished copying or failed.
@@ -383,14 +372,11 @@ impl Connection {
             ))
             .with_button(DialogButton::new(DONT_DROP, "Don't Drop").as_cancel())
             .with_button(DialogButton::new(DROP, "Drop").as_default());
-        // A question replaces whatever dialog or menu was open.
-        self.renaming = None;
-        self.menu = None;
-        self.displace_window_dialog();
-        self.view.ui_mut().close_overlay();
-        self.view.ui_mut().open_dialog(dialog);
-        self.drops.question = Some(DropQuestion { target, items });
-        surface.request_redraw();
+        self.open_dialog(
+            OpenDialog::Drop(DropQuestion { target, items }),
+            dialog,
+            surface,
+        );
     }
 
     /// Queues `items` for the Host, in order, and reports each as it
@@ -440,8 +426,7 @@ impl Connection {
         path: Option<String>,
         surface: &mut dyn Surface,
     ) {
-        let id = self.next_banner;
-        self.next_banner += 1;
+        let id = self.next_banner_id();
         eprintln!("neno: {}: {text}", self.host.name);
         let mut banner = Banner::new(id, kind, text).dismissible();
         if let Some(path) = path {

@@ -1,4 +1,4 @@
-//! Opening Recipes from the app (recipes ticket 05: Tabs only, no
+//! Opening Recipes from the app (Tabs only, no
 //! commands run), on a desktop without a display (Seam 2: what the
 //! windows show and do, from their keys, the palette and `neno --recipe`
 //! requests), against Hosts on this computer: `neno-server bridge` started
@@ -801,7 +801,7 @@ fn the_open_recipe_step_golden() {
     );
 }
 
-// Approval of a Recipe's commands (recipes ticket 06) -----------------------
+// Approval of a Recipe's commands -----------------------
 
 /// A Recipe whose Tabs run commands on two Hosts. `{suffix}` goes into the
 /// Tab names (new names: new Sessions), `{n}` into what the first command
@@ -1204,6 +1204,12 @@ fn run_again_applies_only_in_a_tab_whose_recipe_and_tab_are_still_configured() {
     // It is back with the Recipe.
     reload(&mut app, &build_config("", 2, "/tmp"));
     assert!(palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+    // Not once the Recipe's Tab moved to another Host: its commands are
+    // meant for that Host now, not this Session.
+    let moved =
+        build_config("", 2, "/tmp").replacen("name = \"dev\"", "name = \"dev\"\nhost = \"lab\"", 1);
+    reload(&mut app, &moved);
+    assert!(!palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
 }
 
 #[test]

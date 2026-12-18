@@ -239,13 +239,17 @@ pub enum AppearanceRecord {
     Dark,
 }
 
+/// The largest `session.json` a reader takes in: what a worker writes is
+/// a few KiB (names, paths and limits are bounded).
+pub(crate) const MAX_RECORD_LEN: u64 = 1024 * 1024;
+
 impl SessionRecord {
     /// The current record format.
     pub const FORMAT: u32 = 1;
 
     /// Reads the record from a Session directory.
     pub fn read(session_dir: &Path) -> io::Result<SessionRecord> {
-        let bytes = fs::read(session_dir.join(RECORD_FILE))?;
+        let bytes = crate::saved::read_capped(&session_dir.join(RECORD_FILE), MAX_RECORD_LEN)?;
         serde_json::from_slice(&bytes).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,

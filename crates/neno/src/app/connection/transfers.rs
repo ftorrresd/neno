@@ -1,4 +1,4 @@
-//! Transfers in the window (ticket 35): files copied on request between
+//! Transfers in the window: files copied on request between
 //! this computer and the Host, in either direction, with their progress
 //! shown and a way to cancel.
 //!
@@ -40,7 +40,8 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, TitleBarHit, Toa
 
 use super::super::core::Message;
 use super::super::surface::Surface;
-use super::{Connection, Link, WindowDialog};
+use super::terminate::WindowDialog;
+use super::{Connection, Link};
 
 /// Toasts of Transfers are numbered from here (one per Transfer shown).
 const FIRST_TOAST: u64 = 1_000_000;
@@ -95,7 +96,7 @@ pub(super) struct TransferView {
     shown: Vec<Shown>,
     next_toast: u64,
     /// Transfers whose destination exists, waiting for their question.
-    asking: VecDeque<TransferId>,
+    pub(super) asking: VecDeque<TransferId>,
     /// Upload…'s path on the Host, between its two steps, with the Tab it
     /// was run in.
     pub upload_to: Option<String>,
@@ -584,7 +585,7 @@ impl Connection {
 
     /// Opens the next overwrite question, if one waits and nothing else is
     /// open.
-    fn ask_next_question(&mut self, surface: &mut dyn Surface) {
+    pub(super) fn ask_next_question(&mut self, surface: &mut dyn Surface) {
         if self.dialog.is_some() || self.view.ui().overlay().is_some() {
             return;
         }
@@ -644,17 +645,8 @@ impl Connection {
         self.sync_transfers(surface);
     }
 
-    /// Another dialog or menu takes the place of the window's dialog: an
-    /// overwrite question is asked again once nothing is open.
-    pub(super) fn displace_window_dialog(&mut self) {
-        if let Some(WindowDialog::Overwrite(transfer)) = self.dialog.take() {
-            self.transfers.asking.push_front(transfer);
-        }
-    }
-
     fn transfer_banner(&mut self, text: String, surface: &mut dyn Surface) {
-        let id = self.next_banner;
-        self.next_banner += 1;
+        let id = self.next_banner_id();
         self.show_banner(
             Banner::new(id, BannerKind::Warning, text).dismissible(),
             surface,

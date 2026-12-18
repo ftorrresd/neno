@@ -666,7 +666,7 @@ impl AttachedSession {
                 }
                 self.begin(channel, true);
             }
-            Found::Closed(reason) => self.connection_closed(reason),
+            Found::Closed(reason) | Found::Failed(reason) => self.connection_closed(reason),
         }
     }
 
@@ -740,6 +740,13 @@ impl AttachedSession {
         }
         if !caught_up {
             relink.failed();
+            if relink.should_give_up() {
+                let tries = relink.failures();
+                self.connection_closed(format!(
+                    "attaching the Session failed {tries} times in a row: {reason}"
+                ));
+                return;
+            }
         }
         relink.request(
             self.on_activity.clone(),
