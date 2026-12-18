@@ -69,14 +69,19 @@ pub(crate) struct DropDone {
     pub result: Result<PathBuf, String>,
 }
 
-/// One thing dropped: a file, or a folder with the files in it.
+/// One thing dropped: a file, a folder with the files in it, or bytes
+/// under a name (a pasted image).
 #[derive(Clone, Debug)]
-enum Item {
+pub(super) enum Item {
     File(PathBuf),
     Folder {
         path: PathBuf,
         /// Its files, relative to it.
         files: Vec<PathBuf>,
+    },
+    Bytes {
+        name: String,
+        data: Arc<[u8]>,
     },
 }
 
@@ -84,6 +89,7 @@ impl Item {
     fn name(&self) -> String {
         let path = match self {
             Item::File(path) | Item::Folder { path, .. } => path,
+            Item::Bytes { name, .. } => return name.clone(),
         };
         display_name(path)
     }
@@ -335,6 +341,9 @@ impl Connection {
                     display_name(path),
                     size_text(std::fs::metadata(path).map_or(0, |m| m.len()))
                 )),
+                Item::Bytes { name, data } => {
+                    lines.push(format!("{name} is {}.", size_text(data.len() as u64)))
+                }
                 Item::Folder { path, files } => {
                     let size: u64 = files
                         .iter()
@@ -376,7 +385,7 @@ impl Connection {
 
     /// Queues `items` for the Host, in order, and reports each as it
     /// settles.
-    fn start_drops(&mut self, target: DropTarget, items: Vec<Item>) {
+    pub(super) fn start_drops(&mut self, target: DropTarget, items: Vec<Item>) {
         if items.is_empty() {
             return;
         }
@@ -413,7 +422,7 @@ impl Connection {
 
     /// Shows a banner about a Drop; `path` is put on the clipboard by its
     /// button.
-    fn drop_banner(
+    pub(super) fn drop_banner(
         &mut self,
         kind: BannerKind,
         text: String,
@@ -444,6 +453,19 @@ async fn drop_item(
     item: &Item,
 ) -> Result<PathBuf, String> {
     let (path, files) = match item {
+        Item::Bytes { name, data } => {
+            let transfer = transfers.upload(Upload {
+                source: UploadSource::Bytes {
+                    name: name.clone(),
+                    data: data.clone(),
+                },
+                destination: RemoteDestination::Drops {
+                    session_id: session_id.to_owned(),
+                },
+                if_exists: IfExists::KeepBoth,
+            });
+            return settle(vec![transfer]).await;
+        }
         Item::File(path) => {
             let transfer = transfers.upload(Upload {
                 source: UploadSource::File(path.clone()),

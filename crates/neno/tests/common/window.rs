@@ -14,7 +14,7 @@ use neno::app::{
 };
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::Host;
-use neno_platform::{Clipboard, Event};
+use neno_platform::{Clipboard, ClipboardImageError, Event};
 use neno_render::{CellSize, Damage, FontSettings, Fonts, Frame, TerminalRenderer};
 
 use neno_vt::KeyEvent;
@@ -36,6 +36,10 @@ pub struct Headless {
     pub reads: Vec<Clipboard>,
     /// Every read ever asked for.
     pub reads_asked: u32,
+    /// What the clipboard offers as an image when it holds no text.
+    pub image: Option<Result<Vec<u8>, ClipboardImageError>>,
+    /// Pastes asked for and not answered yet.
+    pub pastes: u32,
 }
 
 impl Headless {
@@ -48,6 +52,8 @@ impl Headless {
             clipboards: HashMap::new(),
             reads: Vec::new(),
             reads_asked: 0,
+            image: None,
+            pastes: 0,
         }
     }
 }
@@ -79,6 +85,11 @@ impl Surface for Headless {
 
     fn read_clipboard(&mut self, clipboard: Clipboard) {
         self.reads.push(clipboard);
+        self.reads_asked += 1;
+    }
+
+    fn read_paste(&mut self) {
+        self.pastes += 1;
         self.reads_asked += 1;
     }
 }
@@ -209,6 +220,18 @@ impl Window {
         for clipboard in std::mem::take(&mut self.surface.reads) {
             let text = self.surface.clipboards.get(&clipboard).cloned();
             self.event(Event::ClipboardText { clipboard, text });
+        }
+        // A paste takes the text, else the image, as the platform does.
+        for _ in 0..std::mem::take(&mut self.surface.pastes) {
+            let clipboard = Clipboard::Standard;
+            let text = self.surface.clipboards.get(&clipboard).cloned();
+            match (&text, &self.surface.image) {
+                (None, Some(image)) => {
+                    let image = image.clone();
+                    self.event(Event::ClipboardImage { image });
+                }
+                _ => self.event(Event::ClipboardText { clipboard, text }),
+            }
         }
     }
 

@@ -86,6 +86,13 @@ pub trait Surface {
     fn read_clipboard(&mut self, clipboard: Clipboard) {
         let _ = clipboard;
     }
+
+    /// Asks for what a paste takes from the clipboard: its text, as
+    /// [`neno_platform::Event::ClipboardText`], or, when it holds only an
+    /// image, the image as [`neno_platform::Event::ClipboardImage`].
+    fn read_paste(&mut self) {
+        self.read_clipboard(Clipboard::Standard);
+    }
 }
 
 impl Surface for neno_platform::Window {
@@ -159,5 +166,9 @@ impl Surface for neno_platform::Window {
 
     fn read_clipboard(&mut self, clipboard: Clipboard) {
         neno_platform::Window::read_clipboard(self, clipboard);
+    }
+
+    fn read_paste(&mut self) {
+        neno_platform::Window::read_paste(self);
     }
 }
