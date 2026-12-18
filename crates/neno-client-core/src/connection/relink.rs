@@ -14,6 +14,11 @@
 //!
 //! Attaches that fail before the replica caught up wait longer each time
 //! ([`Backoff`]), so a Session its worker keeps refusing doesn't spin.
+//! Failing does not go on for ever: a channel that can't be opened for a
+//! reason that won't change, [`GIVE_UP_AFTER`] failed launches in a row on
+//! one link, or as many failed attaches in a row on one link close the
+//! Session for good with the reason (a new link starts the count again,
+//! since a dropped link explains failures on the old one).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,12 +65,19 @@ impl Route {
     }
 }
 
+/// How many launches, or attaches, in a row may fail on one link before a
+/// Session stops attaching again by itself.
+pub(crate) const GIVE_UP_AFTER: u32 = 8;
+
 /// What a Session waiting for a new channel gets.
 pub(crate) enum Found {
     /// A fresh channel, on the Connection's link `epoch`.
     Channel { channel: Channel, epoch: u64 },
     /// The Connection was closed for good.
     Closed(String),
+    /// No channel can be opened for the Session, for this reason, though
+    /// the link is up: trying again won't help.
+    Failed(String),
 }
 
 /// A Session's way back after its channel dropped. See the module docs.
@@ -128,8 +140,12 @@ impl Relink {
         self.epoch = self.current_epoch();
     }
 
-    /// The Session's channel runs on the link `epoch` now.
+    /// The Session's channel runs on the link `epoch` now. Failures on an
+    /// earlier link don't count against this one.
     pub(crate) fn on_link(&mut self, epoch: u64) {
+        if self.epoch != Some(epoch) {
+            self.failures = 0;
+        }
         self.epoch = Some(epoch);
     }
 
@@ -154,6 +170,12 @@ impl Relink {
     /// Attaches in a row that failed before catching up.
     pub(crate) fn failures(&self) -> u32 {
         self.failures
+    }
+
+    /// Whether attaches failed so often in a row on this link that trying
+    /// again won't help.
+    pub(crate) fn should_give_up(&self) -> bool {
+        self.failures >= GIVE_UP_AFTER
     }
 
     /// An attach caught up.
@@ -276,6 +298,8 @@ async fn find(mut links: watch::Receiver<Links>, looking: Looking) -> Found {
     } = looking;
     tokio::time::sleep(delay).await;
     let mut backoff = Backoff::new(&policy);
+    // Launches that failed in a row on the link `failing.0`.
+    let mut failing: (u64, u32) = (0, 0);
     loop {
         let links_now = links.borrow_and_update().clone();
         match links_now {
@@ -292,7 +316,17 @@ async fn find(mut links: watch::Receiver<Links>, looking: Looking) -> Found {
                             epoch,
                         };
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        if failing.0 != epoch {
+                            failing = (epoch, 0);
+                            backoff = Backoff::new(&policy);
+                        }
+                        failing.1 += 1;
+                        if is_permanent(&error) || failing.1 >= GIVE_UP_AFTER {
+                            return Found::Failed(format!(
+                                "cannot attach the Session again: {error}"
+                            ));
+                        }
                         tokio::select! {
                             changed = links.changed() => if changed.is_err() {
                                 return Found::Closed(GONE.to_owned());
@@ -309,4 +343,16 @@ async fn find(mut links: watch::Receiver<Links>, looking: Looking) -> Found {
             return Found::Closed(GONE.to_owned());
         }
     }
+}
+
+/// Whether a failed launch will fail the same way however often it is
+/// tried on this link.
+fn is_permanent(error: &BridgeError) -> bool {
+    !matches!(
+        error,
+        BridgeError::Launch(_)
+            | BridgeError::Closed { .. }
+            | BridgeError::Timeout { .. }
+            | BridgeError::NotConnected { .. }
+    )
 }

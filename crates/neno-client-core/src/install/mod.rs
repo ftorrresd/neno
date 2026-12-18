@@ -689,11 +689,20 @@ mod tests {
         let theirs = report(&"ab".repeat(32), "1.0.0");
         let error = verify_theirs(&theirs, &release, "/home/u/.local/share/neno").unwrap_err();
         let message = error.to_string();
-        assert!(matches!(error, InstallError::OtherBuild { .. }), "{error:?}");
+        assert!(
+            matches!(error, InstallError::OtherBuild { .. }),
+            "{error:?}"
+        );
         assert!(!message.contains("corrupt"), "{message}");
-        assert!(message.contains("another build of neno-server 1.0.0"), "{message}");
+        assert!(
+            message.contains("another build of neno-server 1.0.0"),
+            "{message}"
+        );
         // Our own copy that comes back different is still a corrupt upload.
         let error = verify(&theirs, &release, "/home/u/.local/share/neno").unwrap_err();
-        assert!(matches!(error, InstallError::DigestMismatch { .. }), "{error:?}");
+        assert!(
+            matches!(error, InstallError::DigestMismatch { .. }),
+            "{error:?}"
+        );
     }
 }

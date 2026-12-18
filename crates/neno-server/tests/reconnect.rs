@@ -403,3 +403,137 @@ async fn a_failed_first_connect_waits_for_a_retry() {
     assert!(matches!(refused, BridgeError::NotConnected { .. }));
     assert_eq!(refused.code(), None::<ErrorCode>);
 }
+
+/// The process ID of the newest bridge the Connection tagged `tag`
+/// started: the terminal channel of the Session attached last.
+fn newest_bridge(tag: &str) -> u32 {
+    let marker = format!("{TAG}={tag}");
+    let mut newest: Option<(u64, u32)> = None;
+    for entry in fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(environ) = fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if !environ
+            .split(|&byte| byte == 0)
+            .any(|var| var == marker.as_bytes())
+        {
+            continue;
+        }
+        let started: u64 = common::stat_field(pid, 22).parse().unwrap_or(0);
+        if newest.is_none_or(|(at, _)| started > at) {
+            newest = Some((started, pid));
+        }
+    }
+    newest.expect("no bridge to kill").1
+}
+
+/// A Connection whose bridges start through `program`, and its tag.
+async fn open_through(sandbox: &Sandbox, program: &std::path::Path) -> (Connection, String) {
+    let tag = unique_tag("broken");
+    let mut launcher = launcher(sandbox, &tag);
+    if let Launcher::Local { program: p, .. } = &mut launcher {
+        *p = program.to_owned();
+    }
+    let connection = Connection::over(launcher, options("desk"), quick());
+    connection.connected().await.expect("connected");
+    (connection, tag)
+}
+
+/// A script that runs neno-server, or fails at once once the returned
+/// file exists.
+fn breakable_bridge(sandbox: &Sandbox) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let broken = sandbox.root.join("broken");
+    let wrapper = sandbox.root.join("bridge.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\n[ -e {broken} ] && {{ echo 'this bridge is broken' >&2; exit 3; }}\n\
+             exec {server} \"$@\"\n",
+            broken = broken.display(),
+            server = common::server_bin()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    (wrapper, broken)
+}
+
+/// A Session whose new channels keep closing before it caught up stops
+/// attaching again after a few tries and says why, instead of showing
+/// "Reconnecting" for ever.
+#[tokio::test]
+async fn a_session_that_keeps_failing_to_attach_again_gives_up_with_the_reason() {
+    let sandbox = Sandbox::new();
+    let (wrapper, broken) = breakable_bridge(&sandbox);
+    let (connection, tag) = open_through(&sandbox, &wrapper).await;
+    let id = create(&connection, &sandbox).await;
+    let mut session = connection.attach(&id, sized(80, 24)).await.expect("attach");
+    run(&mut session, "echo up-$((1+1))", "up-2").await;
+
+    fs::write(&broken, "").unwrap();
+    kill(newest_bridge(&tag), "KILL");
+    let closed = wait_for_event(&mut session, "the Session giving up", |e| {
+        matches!(e, SessionEvent::Closed { .. })
+    })
+    .await;
+    let SessionEvent::Closed { reason } = closed else {
+        unreachable!()
+    };
+    assert!(reason.contains("times in a row"), "{reason}");
+    // The Connection itself is fine.
+    assert_eq!(connection.state(), ConnectionState::Connected);
+}
+
+/// A Session whose channel can't even be started gives up too.
+#[tokio::test]
+async fn a_session_whose_bridge_cannot_start_gives_up_with_the_reason() {
+    let sandbox = Sandbox::new();
+    let link = sandbox.root.join("neno-server");
+    std::os::unix::fs::symlink(common::server_bin(), &link).unwrap();
+    let (connection, tag) = open_through(&sandbox, &link).await;
+    let id = create(&connection, &sandbox).await;
+    let mut session = connection.attach(&id, sized(80, 24)).await.expect("attach");
+    run(&mut session, "echo up-$((1+1))", "up-2").await;
+
+    fs::remove_file(&link).unwrap();
+    kill(newest_bridge(&tag), "KILL");
+    let closed = wait_for_event(&mut session, "the Session giving up", |e| {
+        matches!(e, SessionEvent::Closed { .. })
+    })
+    .await;
+    let SessionEvent::Closed { reason } = closed else {
+        unreachable!()
+    };
+    assert!(reason.contains("cannot run"), "{reason}");
+}
+
+/// A Host whose bridge keeps failing when the Connection reconnects (the
+/// link is fine: the bridge closes at once) ends as Failed with the
+/// reason after a few tries, instead of "Reconnecting" for ever.
+#[tokio::test]
+async fn a_connection_whose_bridge_keeps_failing_gives_up() {
+    let sandbox = Sandbox::new();
+    let (wrapper, broken) = breakable_bridge(&sandbox);
+    let (connection, tag) = open_through(&sandbox, &wrapper).await;
+    fs::write(&broken, "").unwrap();
+    drop_link(&tag);
+    let state = wait_for_state(&connection, "failed", |state| {
+        matches!(state, ConnectionState::Failed { .. })
+    })
+    .await;
+    assert!(
+        state.to_string().contains("this bridge is broken"),
+        "{state}"
+    );
+    // A retry once the Host is fixed connects again.
+    fs::remove_file(&broken).unwrap();
+    connection.retry();
+    wait_for_state(&connection, "connected", |state| {
+        *state == ConnectionState::Connected
+    })
+    .await;
+}
