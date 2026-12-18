@@ -25,8 +25,6 @@
 //! N. Screenshots go to `NENO_WALKTHROUGH_SCREENS/<distro>/NN-step.png`
 //! (default: `CARGO_TARGET_TMPDIR/walkthrough`). A step that fails is
 //! reported and the walk goes on; the test fails at the end if any did.
-//! Something wrong that didn't stop a step (a drag that selects nothing
-//! when three clicks do) is a soft failure: reported, not failed.
 
 mod x11;
 
@@ -89,11 +87,6 @@ fn main() {
         for (number, name, outcome) in &results {
             match outcome {
                 Ok(()) => println!("  {number:02} {name}: pass"),
-                // Wrong, but the step's purpose was met: reported, not
-                // failed (look at its screenshots).
-                Err(why) if why.starts_with("soft:") => {
-                    println!("  {number:02} {name}: SOFT FAIL ({why})");
-                }
                 Err(why) => {
                     println!("  {number:02} {name}: FAIL: {why}");
                     failed.push(format!("{} {number:02} {name}", distro.name()));
@@ -144,16 +137,7 @@ fn walk(distro: Distro, last: u32, screens: &Path) -> Vec<(u32, &'static str, Ou
         println!("walkthrough: {} step {number:02} {name}", distro.name());
         walk.step = number;
         walk.shots = 0;
-        let mut outcome = step(&mut walk);
-        let notes: Vec<String> = walk
-            .notes
-            .iter()
-            .filter(|(n, _)| *n == number)
-            .map(|(_, what)| what.clone())
-            .collect();
-        if !notes.is_empty() && outcome.is_ok() {
-            outcome = Err(format!("soft: {}", notes.join("; ")));
-        }
+        let outcome = step(&mut walk);
         walk.shot(if outcome.is_ok() { "done" } else { "failed" });
         if let Err(why) = &outcome {
             println!("walkthrough: step {number:02} {name} failed: {why}");
@@ -281,8 +265,6 @@ struct Walk {
     host_name: String,
     /// Another Client (step 11), kept attached while the step looks.
     observer: Option<(tokio::runtime::Runtime, AttachedSession)>,
-    /// (step, what) noted along the way.
-    notes: Vec<(u32, String)>,
 }
 
 impl Walk {
@@ -317,7 +299,6 @@ impl Walk {
             shots: 0,
             host_name: "127.0.0.1".to_owned(),
             observer: None,
-            notes: Vec::new(),
         }
     }
 
@@ -375,12 +356,6 @@ impl Walk {
             .as_ref()
             .map(|(_, log)| log.lock().unwrap().clone())
             .unwrap_or_default()
-    }
-
-    /// Something wrong that doesn't stop the step: reported with it.
-    fn note(&mut self, what: &str) {
-        println!("walkthrough: step {:02}: note: {what}", self.step);
-        self.notes.push((self.step, what.to_owned()));
     }
 
     fn neno_exited(&mut self) -> Option<std::process::ExitStatus> {
@@ -569,6 +544,13 @@ impl Walk {
             TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0).unwrap();
         let cell = renderer.cell_size();
         (cell.width, cell.height)
+    }
+
+    /// The space between the terminal area's left edge and its cells.
+    fn padding(&self) -> u32 {
+        TerminalRenderer::new(Fonts::embedded(), &FontSettings::default(), 1.0)
+            .unwrap()
+            .padding()
     }
 
     // ---- the steps ----
@@ -1127,13 +1109,15 @@ impl Walk {
         self.host_window()?;
         std::thread::sleep(Duration::from_secs(1));
         self.shot("uncovered");
+        result?;
         if self.screen_pixels_show_banner() {
-            self.note(
-                "after the window on top closed, the window under it kept the closed \
-                 window's pixels (no full repaint on expose)",
+            return Err(
+                "after the window on top closed, the window under it kept the \
+                 closed window's pixels (no full repaint on expose)"
+                    .to_owned(),
             );
         }
-        result
+        Ok(())
     }
 
     /// Control: a second Client attaches → this window is read-only and
@@ -1269,10 +1253,14 @@ impl Walk {
         let top = window.y as i32 + 38;
         let row = top + ch as i32 / 2;
         let left = window.x as i32 + 2;
-        self.user.drag(
-            (left as i16 + 1, row as i16),
-            ((left + cw as i32 * 9 - 2) as i16, row as i16),
-        );
+        // From the left part of the first cell to the right part of the
+        // ninth, as a user would. Not from the padding: the window's
+        // edge, its first 6 pixels, resizes it (a press there selected
+        // nothing in an earlier version of this step).
+        let first = window.x as i32 + self.padding() as i32 + cw as i32 / 3;
+        let last = window.x as i32 + self.padding() as i32 + cw as i32 * 8 + cw as i32 * 3 / 4;
+        self.user
+            .drag((first as i16, row as i16), (last as i16, row as i16));
         std::thread::sleep(Duration::from_millis(300));
         self.shot("dragged");
         self.user.ctrl_shift('c');
@@ -1280,14 +1268,7 @@ impl Walk {
         self.user.ctrl_shift('v');
         std::thread::sleep(Duration::from_millis(500));
         self.user.key(x11::RETURN);
-        if self
-            .wait("", Duration::from_secs(5), |walk| {
-                walk.screen_shows("dragged:copyme-42").then_some(())
-            })
-            .is_err()
-        {
-            self.note("a drag over the text selected nothing (three clicks did)");
-        }
+        self.wait_screen("dragged:copyme-42")?;
         self.run("printf '\\033[H\\033[2J'; echo copyme-$((20+22))")?;
         self.wait_screen("copyme-42")?;
         std::thread::sleep(Duration::from_secs(1));
