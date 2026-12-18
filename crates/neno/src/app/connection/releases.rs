@@ -18,7 +18,7 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 use super::super::core::{HostLink, Message};
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Connection, Link};
+use super::{Connection, Link, WindowDialog};
 
 /// The banner saying how an Update went.
 pub(super) const UPDATE_BANNER: u64 = 30;
@@ -49,12 +49,13 @@ pub(super) enum Asking {
 }
 
 impl Connection {
-    /// The Host is reached: ask about an Update if there is one to decide
-    /// (new Sessions wait for the answer, so the first one lands on the
-    /// Release the user chose), else open the first Tab.
-    pub(super) fn reached(&mut self, surface: &mut dyn Surface) {
+    /// The Host is reached for the first time: asks about an Update if
+    /// there is one to decide, and returns `true` then (the window's first
+    /// Sessions wait for the answer, so they land on the Release the user
+    /// chose); else asks the Host for Sessions lost while it kept running.
+    pub(super) fn ask_about_update(&mut self, surface: &mut dyn Surface) -> bool {
         let Some(link) = self.link() else {
-            return;
+            return false;
         };
         let host = self.host.name.clone();
         match link.decision() {
@@ -102,12 +103,13 @@ impl Connection {
             }
             UpdateDecision::UpToDate | UpdateDecision::Declined { .. } => {
                 self.report_lost_sessions();
-                self.open_new_tab(surface);
+                return false;
             }
         }
         self.show_notice();
         self.view.invalidate();
         surface.request_redraw();
+        true
     }
 
     /// The "Update neno-server" command: Updates the Host whether or not
@@ -147,7 +149,7 @@ impl Connection {
                 // A Host that had to be Updated shows its first Tab now.
                 if self.tabs.is_empty() {
                     self.report_lost_sessions();
-                    self.open_new_tab(surface);
+                    self.start_sessions(surface);
                 }
             }
             Err(error) => {
@@ -172,7 +174,7 @@ impl Connection {
                 // Asked at connect: new Sessions stay on the Host's Release.
                 if self.tabs.is_empty() {
                     self.report_lost_sessions();
-                    self.open_new_tab(surface);
+                    self.start_sessions(surface);
                 }
             }
         }
@@ -190,7 +192,7 @@ impl Connection {
         }
         self.report_lost_sessions();
         if self.tabs.is_empty() {
-            self.open_new_tab(surface);
+            self.start_sessions(surface);
         }
     }
 
@@ -292,7 +294,7 @@ impl Connection {
     // Sessions lost at a logout ---------------------------------------------
 
     /// Asks the Host which Sessions were lost while it kept running.
-    fn report_lost_sessions(&mut self) {
+    pub(super) fn report_lost_sessions(&mut self) {
         let Some(link) = self.link() else {
             return;
         };
@@ -366,21 +368,17 @@ impl Connection {
     // Dialogs ----------------------------------------------------------------
 
     fn ask(&mut self, asking: Asking, dialog: Dialog, surface: &mut dyn Surface) {
-        self.menu = None;
-        self.close_palette(surface);
-        self.renaming = None;
-        self.release_dialog = Some(asking);
-        self.view.ui_mut().open_dialog(dialog);
-        surface.request_redraw();
+        self.open_window_dialog(WindowDialog::Release(asking), dialog, surface);
     }
 
-    /// A button of one of this module's dialogs (`false`: none is open).
-    pub(super) fn asking_pressed(&mut self, button: &str, surface: &mut dyn Surface) -> bool {
-        let Some(asking) = self.release_dialog.take() else {
-            return false;
-        };
-        self.view.ui_mut().close_overlay();
-        surface.request_redraw();
+    /// A button of one of this module's dialogs (`""`: it was cancelled),
+    /// once it is closed.
+    pub(super) fn release_dialog_pressed(
+        &mut self,
+        asking: Asking,
+        button: &str,
+        surface: &mut dyn Surface,
+    ) {
         match (asking, button) {
             (Asking::Update { .. }, UPDATE) => self.update_server(surface),
             (Asking::Update { required: false }, NEVER) => self.decline_update(true, surface),
@@ -389,7 +387,6 @@ impl Connection {
             (Asking::Move { offer, tab }, MOVE) => self.move_session(offer, tab, surface),
             (Asking::Move { .. } | Asking::LogoutReport, _) => {}
         }
-        true
     }
 
     /// The link to the Host, once reached.

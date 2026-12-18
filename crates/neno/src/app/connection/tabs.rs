@@ -18,7 +18,7 @@ use neno_render::ui::{
 use super::super::core::Message;
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Connection, Link, Next};
+use super::{Connection, Link, Next, WindowDialog};
 
 /// The rename dialog's buttons.
 const RENAME: &str = "rename";
@@ -295,7 +295,7 @@ impl Connection {
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
         self.menu = None;
         self.close_palette(surface);
-        self.release_dialog = None;
+        self.dialog = None;
         self.renaming = Some(id);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -308,7 +308,8 @@ impl Connection {
         {
             return;
         }
-        if self.asking_pressed(button, surface) {
+        if self.dialog.is_some() {
+            self.window_dialog_pressed(button, surface);
             return;
         }
         match (self.renaming, button) {
@@ -319,7 +320,10 @@ impl Connection {
 
     /// The open dialog was cancelled (Escape): as its cancel button.
     pub(super) fn dialog_cancelled(&mut self, surface: &mut dyn Surface) {
-        if !self.asking_pressed("", surface) {
+        // Declining an Update is an answer too.
+        if matches!(self.dialog, Some(WindowDialog::Release(_))) {
+            self.window_dialog_pressed("", surface);
+        } else {
             self.close_dialog(surface);
         }
     }
@@ -330,6 +334,7 @@ impl Connection {
         }
         self.renaming = None;
         self.drops.question = None;
+        self.dialog = None;
         self.view.ui_mut().close_overlay();
         surface.request_redraw();
     }
@@ -404,7 +409,7 @@ impl Connection {
         picker.set_selected(entries.len() - 1);
         self.renaming = None;
         self.close_palette(surface);
-        self.release_dialog = None;
+        self.dialog = None;
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()
@@ -541,9 +546,7 @@ impl Connection {
                 self.view.ui_mut().close_overlay();
                 surface.request_redraw();
                 match menu.entries.into_iter().nth(index) {
-                    Some(Entry::New) => {
-                        let _ = self.open_tab(Start::New, surface);
-                    }
+                    Some(Entry::New) => self.open_new_tab(surface),
                     Some(Entry::Move(offer)) => self.confirm_move(offer, None, surface),
                     Some(Entry::Session {
                         unavailable: Some(_),

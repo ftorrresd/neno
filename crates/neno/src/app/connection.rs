@@ -18,17 +18,23 @@
 //! - `releases.rs`: the Update prompt and command, Moves, and Sessions
 //!   lost while the Host kept running.
 //! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
+//! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
+//!   coming back when neno starts.
 //! - `login.rs`: the Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
 //! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
 //!   paths typed into that Tab's Session (Drops).
+//! - `terminate.rs`: terminating a Tab's Session, and showing where the
+//!   config file is.
 
 mod login;
 mod palette;
 mod recipes;
 mod releases;
+mod restore;
 mod tabs;
+mod terminate;
 mod title_bar;
 mod value_step;
 
@@ -38,6 +44,7 @@ mod drops;
 
 pub(crate) use drops::DropDone;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -46,6 +53,7 @@ use neno_client_core::bridge::AttachedSession;
 use neno_client_core::config::Host;
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::ssh::Prompter;
+use neno_client_core::workspace::SavedConnection;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
@@ -66,8 +74,9 @@ use super::view::{Source, View};
 use clipboard::ClipboardState;
 use login::{Asking, Waiting};
 use palette::Palette;
-use releases::Asking as ReleaseAsking;
+use restore::Restore;
 use tabs::NewTabMenu;
+use terminate::WindowDialog;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -152,10 +161,13 @@ pub struct Connection {
     theme_problem: Option<String>,
     /// The Tab whose Session the open rename dialog renames.
     renaming: Option<u64>,
-    /// What the open Update, Move or lost-Sessions dialog is about.
-    release_dialog: Option<ReleaseAsking>,
     /// The Sessions lost while the Host kept running, for their details.
     logout_report: Option<neno_client_core::diagnostics::LogoutReport>,
+    /// The open dialog that isn't the rename dialog: Terminate's
+    /// confirmation, or the config file's location.
+    dialog: Option<WindowDialog>,
+    /// The config file, once the window is configured.
+    config_path: Option<PathBuf>,
     /// The open new-tab menu.
     menu: Option<NewTabMenu>,
     /// How many new-tab menus were opened (to drop a late Session list).
@@ -177,6 +189,8 @@ pub struct Connection {
     clipboard: ClipboardState,
     /// What the window asks of the app, until it takes it.
     requests: Vec<WindowRequest>,
+    /// The Tabs the Workspace restores, until the Host is reached.
+    restore: Option<Restore>,
     /// Whether the window has the keyboard focus: the user is looking at
     /// its active Tab.
     focused: bool,
@@ -240,8 +254,9 @@ impl Connection {
             config_problem: None,
             theme_problem: None,
             renaming: None,
-            release_dialog: None,
             logout_report: None,
+            dialog: None,
+            config_path: None,
             menu: None,
             menus: 0,
             palette: None,
@@ -252,6 +267,7 @@ impl Connection {
             field_paste: None,
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
+            restore: None,
             focused: true,
             drops: drops::DropState::default(),
             recipe_parts: Vec::new(),
@@ -270,6 +286,23 @@ impl Connection {
         surface.enable_ime(connection.view.first_cell());
         surface.request_redraw();
         connection.watch_state();
+        connection
+    }
+
+    /// Opens `host`'s window as the Workspace saved it (`saved`): once
+    /// the Host is reached, its Tabs attach their Sessions again (an
+    /// Interrupted one Recovers), and the Tab that was shown is shown.
+    /// Without Tabs to restore, it opens as [`Connection::open`] does.
+    pub fn restore(
+        core: &Core,
+        host: Host,
+        saved: &SavedConnection,
+        fonts: Fonts,
+        look: &Look,
+        surface: &mut dyn Surface,
+    ) -> Connection {
+        let mut connection = Connection::open(core, host, fonts, look, surface);
+        connection.restore = Restore::of(saved);
         connection
     }
 
@@ -300,6 +333,7 @@ impl Connection {
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
         self.recipes = recipes::recipe_items(config.config());
+        self.config_path = Some(config.live().path().to_owned());
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
@@ -518,12 +552,19 @@ impl Connection {
                 Message::Updated(result) => self.updated(result, surface),
                 Message::MoveFailed { offer, error } => self.move_failed(&offer, &error, surface),
                 Message::LogoutReport(report) => self.lost_sessions(report, surface),
+                Message::Restorable(result) => self.restore_tabs(result, surface),
                 Message::Dropped(done) => self.dropped(done, surface),
                 Message::RecipeSessions {
                     part,
                     sessions,
                     error,
                 } => self.recipe_sessions(part, sessions, error, surface),
+                Message::TerminateChecked {
+                    tab,
+                    session_id,
+                    result,
+                } => self.terminate_checked(tab, session_id, result, surface),
+                Message::Terminated { tab, result } => self.terminated(tab, result, surface),
             }
         }
         let next = self.read_sessions(surface);
@@ -621,6 +662,12 @@ impl Connection {
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
             ids::SERVER_UPDATE => self.update_server(surface),
             ids::SESSION_MOVE => self.start_move_of_active_tab(surface),
+            ids::SESSION_TERMINATE => {
+                if let Some(active) = self.active {
+                    self.terminate(active);
+                }
+            }
+            ids::CONFIG_SHOW_PATH => self.show_config_path(surface),
             other => {
                 if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
                     self.request_recipe(recipe);

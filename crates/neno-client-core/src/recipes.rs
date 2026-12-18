@@ -568,6 +568,7 @@ mod tests {
             }),
             alerts: Vec::new(),
             attached_at: attached,
+            at_prompt: true,
         }
     }
 
