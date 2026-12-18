@@ -31,6 +31,8 @@ pub(crate) struct Changes {
     pub clipboard: Vec<ClipboardWrite>,
     /// The Session's Alerts, in order.
     pub alerts: Vec<Alert>,
+    /// Files on the Host a program asked to download (`neno get`).
+    pub downloads: Vec<std::path::PathBuf>,
 }
 
 /// One Tab. Its Session is `None` while it is being started or attached.
@@ -190,6 +192,7 @@ impl Tab {
                 SessionEvent::Closed { reason } => changes.lost = Some(reason),
                 SessionEvent::Clipboard(write) => changes.clipboard.push(write),
                 SessionEvent::Alert(alert) => changes.alerts.push(alert),
+                SessionEvent::DownloadRequested { paths } => changes.downloads.extend(paths),
                 // Control (ticket 29) and refusals have no view yet.
                 _ => {}
             }

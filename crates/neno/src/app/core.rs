@@ -2,6 +2,7 @@
 //! own, where SSH, installing, bridges and Sessions' channels run, and the
 //! inboxes through which their results come back to the event loop.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use neno_client_core::bridge::{
@@ -76,6 +77,18 @@ impl HostLink {
                 sessions.attach(session_id, options).await.map_err(message)
             }
             HostLink::Bridge(bridge) => bridge.attach(session_id, options).await.map_err(message),
+        }
+    }
+
+    /// How to start the Host's transfer channels (for Transfers and
+    /// Drops): those of the Release new Sessions use.
+    pub async fn transfer_launcher(&self) -> Result<Launcher, String> {
+        match self {
+            HostLink::Releases(sessions) => {
+                let bridge = sessions.bridge().await.map_err(message)?;
+                Ok(bridge.launcher().clone())
+            }
+            HostLink::Bridge(bridge) => Ok(bridge.launcher().clone()),
         }
     }
 
@@ -172,6 +185,7 @@ pub struct Core {
     connector: Arc<Connector>,
     wake: Wake,
     notifier: Arc<dyn Notifier>,
+    downloads: Option<PathBuf>,
 }
 
 impl Core {
@@ -188,6 +202,7 @@ impl Core {
             connector: Arc::new(connector),
             wake,
             notifier: Arc::new(NoNotifier),
+            downloads: None,
         })
     }
 
@@ -198,12 +213,20 @@ impl Core {
         self
     }
 
+    /// Downloads (`neno get`, Download…) go into `dir` instead of the
+    /// computer's Downloads folder.
+    pub fn with_downloads_dir(mut self, dir: PathBuf) -> Core {
+        self.downloads = Some(dir);
+        self
+    }
+
     pub(crate) fn handle(&self) -> CoreHandle {
         CoreHandle {
             runtime: self.runtime.handle().clone(),
             connector: self.connector.clone(),
             wake: self.wake.clone(),
             notifier: self.notifier.clone(),
+            downloads: self.downloads.clone(),
         }
     }
 }
@@ -216,6 +239,8 @@ pub(crate) struct CoreHandle {
     pub connector: Arc<Connector>,
     pub wake: Wake,
     pub notifier: Arc<dyn Notifier>,
+    /// Where downloads go, if not the Downloads folder.
+    pub downloads: Option<PathBuf>,
 }
 
 /// What the client core sends a window.
@@ -232,6 +257,9 @@ pub(crate) enum Message {
         menu: u64,
         result: Result<Vec<SessionSummary>, String>,
     },
+    /// A Transfer was queued, or the Host's Transfer queue couldn't be
+    /// made.
+    TransferQueued(Result<super::connection::Queued, String>),
 }
 
 /// One window's messages from the client core. Posting wakes the event

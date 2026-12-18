@@ -31,8 +31,14 @@ use super::{Connection, Next};
 /// Whether the Client asks for this command's value in the palette's box.
 /// Commands with a value step whose ticket isn't built yet run as before.
 pub(super) fn serves_step(id: &CommandId) -> bool {
-    id.as_str() == ids::SESSION_RENAME
+    matches!(
+        id.as_str(),
+        ids::SESSION_RENAME | ids::TRANSFER_UPLOAD | ids::TRANSFER_DOWNLOAD
+    )
 }
+
+/// Upload…'s second step: the file to upload.
+const UPLOAD_FILE: &str = "File to upload (on this computer)";
 
 /// The search field's placeholder.
 const PLACEHOLDER: &str = "Search commands";
@@ -108,6 +114,9 @@ impl Connection {
         else {
             return;
         };
+        if id.as_str() == ids::TRANSFER_UPLOAD {
+            self.transfers.upload_to = None;
+        }
         let Some((prompt, form)) = self.step_form(&id, &value_step) else {
             return;
         };
@@ -134,6 +143,15 @@ impl Connection {
                     initial: step.initial_text(&self.command_context()),
                 },
             )),
+            // A path on the Host, starting at the shell's directory.
+            (ids::TRANSFER_UPLOAD | ids::TRANSFER_DOWNLOAD, ValueStep::Text { prompt, .. }) => {
+                Some((
+                    prompt.clone(),
+                    StepForm::Text {
+                        initial: self.upload_prefill(),
+                    },
+                ))
+            }
             _ => None,
         }
     }
@@ -146,6 +164,27 @@ impl Connection {
                 Some(tab) => self.rename_session(tab, value),
                 None => Err("There is no Tab to rename.".to_owned()),
             },
+            ids::TRANSFER_DOWNLOAD => self.download_from_palette(value),
+            // Where on the Host, then which file: the second step
+            // replaces the first.
+            ids::TRANSFER_UPLOAD if self.transfers.upload_to.is_none() => {
+                self.upload_destination_chosen(value)?;
+                let (next, picker) = Step::new(
+                    step.command.clone(),
+                    UPLOAD_FILE,
+                    StepForm::Text {
+                        initial: "~/".to_owned(),
+                    },
+                    None,
+                    step.tab,
+                );
+                if let Some(palette) = &mut self.palette {
+                    palette.step = Some(next);
+                }
+                self.view.ui_mut().open_picker(picker, PickerPlacement::Top);
+                Ok(())
+            }
+            ids::TRANSFER_UPLOAD => self.upload_file_chosen(value),
             _ => Ok(()),
         }
     }
@@ -160,7 +199,10 @@ impl Connection {
     /// what its moves did.
     fn step_left(&mut self, step: &Step, surface: &mut dyn Surface) {
         // The Theme picker (themes 06) puts the old Theme back here.
-        let _ = (step, surface);
+        let _ = surface;
+        if step.command.as_str() == ids::TRANSFER_UPLOAD {
+            self.transfers.upload_to = None;
+        }
     }
 
     /// What the step's user did.
@@ -181,6 +223,10 @@ impl Connection {
                 self.keep_step(step);
             }
             StepOutcome::Confirmed(value) => match self.step_confirmed(&step, &value) {
+                // Unless the command asks for another value.
+                Ok(()) if self.palette.as_ref().is_some_and(|p| p.step.is_some()) => {
+                    surface.request_redraw();
+                }
                 Ok(()) => self.close_palette(surface),
                 Err(error) => {
                     if let Some(picker) = self.view.ui_mut().picker_mut() {

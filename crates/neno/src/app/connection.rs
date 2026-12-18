@@ -15,6 +15,8 @@
 //!   widgets ask the window to do ([`neno_render::ui::UiAction`]), keys
 //!   while a dialog or menu is open, banners, and the input method.
 //! - `palette.rs`: the command palette.
+//! - `transfers.rs`: Transfers (Shift+drop, `neno get`, Upload… and
+//!   Download…), their progress toasts and the overwrite question.
 
 mod palette;
 mod tabs;
@@ -23,6 +25,9 @@ mod value_step;
 
 mod alerts;
 mod clipboard;
+mod transfers;
+
+pub(crate) use transfers::Queued;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -139,6 +144,8 @@ pub struct Connection {
     /// Whether the window has the keyboard focus: the user is looking at
     /// its active Tab.
     focused: bool,
+    /// Transfers, their progress view and overwrite questions.
+    transfers: transfers::TransferView,
 }
 
 impl Connection {
@@ -152,6 +159,7 @@ impl Connection {
         surface: &mut dyn Surface,
     ) -> Connection {
         let core = core.handle();
+        let downloads = core.downloads.clone();
         let mut view = View::new(
             fonts,
             look,
@@ -190,6 +198,7 @@ impl Connection {
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
             focused: true,
+            transfers: transfers::TransferView::new(downloads),
             host,
         };
         connection.view.fit_notice(grid);
@@ -348,6 +357,7 @@ impl Connection {
             _ => Next::Open,
         };
         self.sync_palette(surface);
+        self.sync_transfers(surface);
         self.sync_ime(surface);
         next
     }
@@ -427,11 +437,13 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::TransferQueued(result) => self.transfer_queued(result, surface),
             }
         }
         let next = self.read_sessions(surface);
         // The commands that apply may have changed.
         self.sync_palette(surface);
+        self.sync_transfers(surface);
         // A Tab that went may have taken its rename dialog with it.
         self.sync_ime(surface);
         next
@@ -638,11 +650,13 @@ impl Connection {
         let mut lost = Vec::new();
         let mut clipboard_writes = Vec::new();
         let mut alerts = Vec::new();
+        let mut downloads = Vec::new();
         for tab in &mut self.tabs {
             let mut changes = tab.read_events(deadline, &self.colors);
             if !changes.alerts.is_empty() {
                 alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
             }
+            downloads.append(&mut changes.downloads);
             if !changes.clipboard.is_empty() {
                 clipboard_writes.push((tab.id, std::mem::take(&mut changes.clipboard)));
             }
@@ -664,6 +678,9 @@ impl Connection {
         }
         for (tab, alerts) in alerts {
             labels |= self.alerted(tab, &alerts);
+        }
+        if !downloads.is_empty() {
+            self.download_requested(downloads, surface);
         }
         if more {
             // Read the rest after the next frame.
