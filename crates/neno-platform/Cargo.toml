@@ -65,3 +65,10 @@ harness = false
 [[test]]
 name = "x11_image_paste"
 harness = false
+
+# Starts a private Xvfb with Weston on it, types and drags there through
+# XTEST, and runs itself as the app and as a drag source on Weston.
+# Skipped unless NENO_DISPLAY_TESTS=1.
+[[test]]
+name = "wayland_smoke"
+harness = false
