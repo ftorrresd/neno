@@ -1,7 +1,8 @@
 //! `neno`: the neno Client.
 //!
 //! `neno --connect <host>` opens a window on a Host, showing a new Session
-//! there, or brings that Host's window forward; `neno --new-window` and
+//! there, or brings that Host's window forward; `neno --recipe <name>`
+//! opens a Recipe's Tabs in each Host's window; `neno --new-window` and
 //! `neno` alone show the host picker (the desktop app is the library's
 //! [`neno::app`]). A `neno` already running on this display does it: this
 //! process only asks it ([`neno::instance`]).
@@ -22,17 +23,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use neno::app::{AppConfig, Client, Connector, Look};
+use neno::app::{AppConfig, Client, Connector, Look, no_such_recipe};
 use neno::instance::{self, Opening, Reached};
 use neno_client_core::bridge::BridgeOptions;
 use neno_client_core::config::{
-    self, CheckContext, Config, ConfigError, Diagnostic, Host, LiveConfig,
+    self, CheckContext, Config, ConfigError, Diagnostic, Host, LiveConfig, UserThemes,
 };
 use neno_client_core::install::{InstallOptions, ServerRelease};
 use neno_client_core::releases::{
     ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER, UpdateAnswers,
 };
 use neno_client_core::ssh::SshConfig;
+use neno_client_core::workspace::Workspace;
 use neno_render::Fonts;
 use sha2::Digest;
 
@@ -55,10 +57,15 @@ struct Cli {
     /// running does it.
     #[arg(long, conflicts_with = "connect")]
     new_window: bool,
+    /// Open the Recipe NAME from the config file: each Host it uses gets
+    /// its window (or brings it forward) with the Recipe's Tabs in it. A
+    /// neno already running does it.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["connect", "new_window"])]
+    recipe: Option<String>,
     /// Check this computer for what keeps neno from working (the display,
     /// display libraries, the config file) and explain each problem. Works
     /// without a display. Exits with status 1 if anything is an error.
-    #[arg(long, conflicts_with_all = ["connect", "new_window"])]
+    #[arg(long, conflicts_with_all = ["connect", "new_window", "recipe"])]
     doctor: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -151,16 +158,31 @@ fn main() -> ExitCode {
         Some(Command::EmbeddedServer { extract }) => embedded_server(extract),
         None if cli.doctor => doctor::run(),
         // `--new-window` and `neno` alone: the host picker.
-        None => run(cli.connect),
+        None => run(cli.connect, cli.recipe),
     }
 }
 
-/// `neno --connect HOST` (`host`), or the host picker (`None`): hands it
-/// to the neno already running on this display, else checks what it can
-/// without a display and runs the desktop app until its last window
-/// closes.
-fn run(host: Option<String>) -> ExitCode {
-    let opening = Opening::from_env(host.clone());
+/// `neno --connect HOST` (`host`), `neno --recipe NAME` (`recipe`), or
+/// the host picker (neither): hands it to the neno already running on
+/// this display, else checks what it can without a display and runs the
+/// desktop app until its last window closes. An unknown Recipe is an
+/// error that lists the config file's Recipes.
+fn run(host: Option<String>, recipe: Option<String>) -> ExitCode {
+    if let Some(name) = &recipe {
+        let path = match default_config_path() {
+            Ok(path) => path,
+            Err(code) => return code,
+        };
+        let live = LiveConfig::load(&path);
+        if live.problem().is_none() && live.config().recipe(name).is_none() {
+            eprintln!("neno: {}", no_such_recipe(name, Some(live.config())));
+            return ExitCode::FAILURE;
+        }
+    }
+    let opening = match &recipe {
+        Some(name) => Opening::recipe_from_env(name.clone()),
+        None => Opening::from_env(host.clone()),
+    };
     let listener = match instance::socket_path() {
         Some(path) => match instance::reach_or_listen(&path, &opening) {
             Ok(Reached::Delivered) => return ExitCode::SUCCESS,
@@ -230,13 +252,24 @@ fn run(host: Option<String>) -> ExitCode {
             answers: UpdateAnswers::default_path(),
         }),
     };
-    let look = Look::from_config(live.config());
+    for problem in live.theme_problems() {
+        for error in &problem.errors {
+            eprintln!("{}", theme_located(&problem.path, "error", error));
+        }
+    }
+    let look = Look::from_config(live.config(), live.themes());
     let mut app = Client::new(connector, hosts)
         .with_look(look)
         .with_config(AppConfig::new(live))
         .with_ssh_config(ssh_config);
     if let Some(listener) = listener {
         app = app.with_instance(listener);
+    }
+    if let Some(name) = recipe {
+        app = app.with_recipe(name);
+    }
+    if let Some(path) = Workspace::default_path() {
+        app = app.with_workspace(path);
     }
     match neno_platform::run(app) {
         Ok(()) => ExitCode::SUCCESS,
@@ -358,45 +391,89 @@ fn skill_install(dir: Option<PathBuf>) -> ExitCode {
     }
 }
 
-/// `neno config check [FILE]`: problems as `FILE:LINE:COLUMN: error: …`.
+/// `neno config check [FILE]`: problems as `FILE:LINE:COLUMN: error: …`,
+/// then those of the Theme files in the themes folder next to it as
+/// `FILE:LINE: error: …`.
 fn config_check(file: Option<PathBuf>) -> ExitCode {
     let given = file.is_some();
     let path = match file.map_or_else(default_config_path, Ok) {
         Ok(path) => path,
         Err(code) => return code,
     };
+    let themes = UserThemes::read(config::themes_folder(&path));
     let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound && !given => {
-            println!("{} doesn't exist: neno uses its defaults", path.display());
-            return ExitCode::SUCCESS;
-        }
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == ErrorKind::NotFound && !given => None,
         Err(error) => {
             eprintln!("neno: cannot read {}: {error}", path.display());
             return ExitCode::FAILURE;
         }
     };
-    // Recipes can name the aliases of ~/.ssh/config, and `[font]` the
-    // installed font families.
-    let context = CheckContext {
-        font_families: Some(Fonts::with_system_fonts().families().into_iter().collect()),
-        ..CheckContext::for_current_user()
-    };
-    let (diagnostics, valid) = match Config::parse(&text, &context) {
-        Ok(parsed) => (parsed.warnings, true),
-        Err(invalid) => (invalid.diagnostics, false),
-    };
-    for diagnostic in &diagnostics {
-        println!("{}", located(&path, diagnostic));
+    let mut valid = true;
+    let mut problems = 0;
+    match &text {
+        None => println!("{} doesn't exist: neno uses its defaults", path.display()),
+        Some(text) => {
+            // Recipes can name the aliases of ~/.ssh/config, `theme` the
+            // Themes of the themes folder, and `[font]` the installed font
+            // families.
+            let context = CheckContext {
+                font_families: Some(Fonts::with_system_fonts().families().into_iter().collect()),
+                user_themes: themes.names(),
+                ..CheckContext::for_current_user()
+            };
+            let diagnostics = match Config::parse(text, &context) {
+                Ok(parsed) => parsed.warnings,
+                Err(invalid) => {
+                    valid = false;
+                    invalid.diagnostics
+                }
+            };
+            for diagnostic in &diagnostics {
+                println!("{}", located(&path, diagnostic));
+            }
+            problems += diagnostics.len();
+        }
     }
+    // The Theme files' own problems, in file order.
+    let mut theme_lines: Vec<(&Path, Option<usize>, String)> = Vec::new();
+    for failure in themes.problems() {
+        valid = false;
+        for error in &failure.errors {
+            theme_lines.push((
+                &failure.path,
+                error.line,
+                theme_located(&failure.path, "error", error),
+            ));
+        }
+    }
+    for (file, warning) in themes.warnings() {
+        theme_lines.push((file, warning.line, theme_located(file, "warning", warning)));
+    }
+    theme_lines
+        .sort_by(|a, b| (a.0, a.1.unwrap_or(usize::MAX)).cmp(&(b.0, b.1.unwrap_or(usize::MAX))));
+    for (_, _, line) in &theme_lines {
+        println!("{line}");
+    }
+    problems += theme_lines.len();
     if !valid {
         ExitCode::FAILURE
     } else {
-        if diagnostics.is_empty() {
+        if problems == 0 && text.is_some() {
             println!("{}: no problems found", path.display());
         }
         ExitCode::SUCCESS
     }
+}
+
+/// `FILE:LINE: error: message` for a Theme file's problem (Theme files
+/// report lines, not columns).
+fn theme_located(path: &Path, severity: &str, diagnostic: &neno_theme::Diagnostic) -> String {
+    let place = match diagnostic.line {
+        Some(line) => format!("{}:{line}", path.display()),
+        None => path.display().to_string(),
+    };
+    format!("{place}: {severity}: {}", diagnostic.message)
 }
 
 /// `FILE:LINE:COLUMN: error: message`, as compilers print it.

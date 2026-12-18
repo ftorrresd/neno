@@ -172,6 +172,12 @@ pub struct SessionSummary {
     /// When something last attached to it, in seconds since the Unix
     /// epoch; `None` if nothing ever did.
     pub attached_at: Option<u64>,
+    /// Whether its shell waits at its prompt now, as its shell integration
+    /// reported and with nothing it started in the terminal's foreground.
+    /// `false` while a program runs, and also when the Host can't tell: a
+    /// shell without an integration, an Interrupted Session, an older
+    /// `neno-server`.
+    pub at_prompt: bool,
 }
 
 /// What Interrupted a Session: how its worker stopped.
@@ -233,6 +239,7 @@ impl From<neno_proto::SessionSummary> for SessionSummary {
             recipe: summary.recipe,
             alerts: summary.alerts,
             attached_at: summary.attached_at,
+            at_prompt: summary.at_prompt,
         }
     }
 }

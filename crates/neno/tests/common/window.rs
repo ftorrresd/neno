@@ -39,7 +39,7 @@ pub struct Headless {
 }
 
 impl Headless {
-    fn new(width: u32, height: u32) -> Headless {
+    pub fn new(width: u32, height: u32) -> Headless {
         Headless {
             size: (width, height),
             redraw: false,
@@ -112,11 +112,33 @@ impl Window {
 
     /// A window on `host` (its settings; the Host itself is local).
     pub fn open_on(host: Host, width: u32, height: u32) -> Window {
-        Window::open_at(LocalHost::new(), host, width, height)
+        Window::open_with(host, width, height, |core| core)
     }
 
     /// A window on `host` (its settings), which is `local`.
     pub fn open_at(local: LocalHost, host: Host, width: u32, height: u32) -> Window {
+        Window::open_at_with(local, host, width, height, |core| core)
+    }
+
+    /// A window on `host`, with the client core `adjust` makes of the
+    /// usual one (a reconnect policy, say).
+    pub fn open_with(
+        host: Host,
+        width: u32,
+        height: u32,
+        adjust: impl FnOnce(Core) -> Core,
+    ) -> Window {
+        Window::open_at_with(LocalHost::new(), host, width, height, adjust)
+    }
+
+    /// [`Window::open_with`] on `local`.
+    pub fn open_at_with(
+        local: LocalHost,
+        host: Host,
+        width: u32,
+        height: u32,
+        adjust: impl FnOnce(Core) -> Core,
+    ) -> Window {
         let launcher = local.launcher();
         let (tx, wakes) = channel();
         let connector = Connector::Local {
@@ -134,6 +156,7 @@ impl Window {
             }),
         )
         .expect("start the client core");
+        let core = adjust(core);
         let notifications = Arc::new(Notifications::default());
         let core = core.with_notifier(notifications.clone());
         let mut surface = Headless::new(width, height);

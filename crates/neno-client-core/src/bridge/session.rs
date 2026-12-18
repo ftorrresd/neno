@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use neno_proto::control::Control;
 use neno_proto::{
-    Body, ClipboardWrite, Detach, Envelope, ErrorCode, GetDigest, PresentationFacts, RenameSession,
-    SyncMethod, TakeControl,
+    Body, ClipboardWrite, Detach, Envelope, ErrorCode, GetDigest, PresentationFacts, RecipeLink,
+    RenameSession, SyncMethod, TakeControl,
 };
 use neno_vt::Terminal;
 use tokio::sync::mpsc;
@@ -189,6 +189,9 @@ pub struct AttachedSession {
     replica: Replica,
     control: Control,
     name: Option<String>,
+    /// The Recipe and Tab that created the Session, as the last attach
+    /// said.
+    recipe: Option<RecipeLink>,
     size: Option<(u16, u16)>,
     /// The Client's own size, which the Session takes while it holds
     /// Control.
@@ -277,6 +280,7 @@ impl AttachedSession {
             client: bridge.client.clone(),
             replica: Replica::new(),
             name: None,
+            recipe: None,
             size: None,
             wanted: (options.cols, options.rows),
             presentation: options.presentation,
@@ -318,6 +322,13 @@ impl AttachedSession {
     /// The Session's name, if it has one.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// The Recipe and Tab that created the Session, if one did: what "Run
+    /// Recipe commands again" runs ([`AttachedSession::run_commands`]).
+    /// Known once attached; `None` from Releases before Recipes.
+    pub fn recipe(&self) -> Option<&RecipeLink> {
+        self.recipe.as_ref()
     }
 
     /// The Session's size in cells, as the replica has it.
@@ -854,6 +865,7 @@ impl AttachedSession {
                 self.control.attached(&attached);
                 self.size = Some((clamp(attached.cols), clamp(attached.rows)));
                 self.name = Some(attached.name).filter(|name| !name.is_empty());
+                self.recipe = attached.recipe;
                 let in_control = self.control.in_control();
                 if in_control {
                     let _ = self.send_presentation();

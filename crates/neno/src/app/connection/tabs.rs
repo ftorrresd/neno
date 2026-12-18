@@ -24,7 +24,7 @@ const RENAME: &str = "rename";
 const CANCEL: &str = "cancel";
 
 /// How a Tab gets its Session.
-enum Start {
+pub(super) enum Start {
     /// A new Session.
     New,
     /// One of the Host's Sessions: a detached one, or an Interrupted one,
@@ -64,14 +64,15 @@ enum Entry {
 impl Connection {
     /// Opens a Tab on a new Session and shows it.
     pub(super) fn open_new_tab(&mut self, surface: &mut dyn Surface) {
-        self.open_tab(Start::New, surface);
+        let _ = self.open_tab(Start::New, surface);
     }
 
     /// Opens a Tab, at the end of the strip, and shows it. Its Session
-    /// starts or attaches on the client core.
-    fn open_tab(&mut self, start: Start, surface: &mut dyn Surface) {
+    /// starts or attaches on the client core. `None` while the Host isn't
+    /// connected.
+    pub(super) fn open_tab(&mut self, start: Start, surface: &mut dyn Surface) -> Option<u64> {
         let Link::Connected(link) = &self.link else {
-            return;
+            return None;
         };
         let link = link.clone();
         let id = self.next_tab;
@@ -116,6 +117,7 @@ impl Connection {
             .map(Box::new);
             inbox.post(Message::Attached { tab: id, result });
         });
+        Some(id)
     }
 
     /// A Tab's Session is attached.
@@ -282,6 +284,7 @@ impl Connection {
             .with_button(DialogButton::new(RENAME, "Rename").as_default());
         self.menu = None;
         self.close_palette(surface);
+        self.dialog = None;
         self.renaming = Some(id);
         self.view.ui_mut().open_dialog(dialog);
         surface.request_redraw();
@@ -289,6 +292,17 @@ impl Connection {
 
     /// A button of the open dialog.
     pub(super) fn dialog_pressed(&mut self, button: &str, surface: &mut dyn Surface) {
+        if self.login_dialog_pressed(Some(button), surface)
+            || self.approval_pressed(Some(button), surface)
+            || self.run_again_pressed(Some(button), surface)
+            || self.drop_question_answered(button, surface)
+        {
+            return;
+        }
+        if self.dialog.is_some() {
+            self.window_dialog_pressed(button, surface);
+            return;
+        }
         match (self.renaming, button) {
             (Some(id), RENAME) => self.rename(id, surface),
             _ => self.close_dialog(surface),
@@ -296,7 +310,15 @@ impl Connection {
     }
 
     pub(super) fn close_dialog(&mut self, surface: &mut dyn Surface) {
+        if self.login_dialog_pressed(None, surface)
+            || self.approval_pressed(None, surface)
+            || self.run_again_pressed(None, surface)
+        {
+            return;
+        }
         self.renaming = None;
+        self.drops.question = None;
+        self.dialog = None;
         self.view.ui_mut().close_overlay();
         surface.request_redraw();
     }
@@ -371,6 +393,7 @@ impl Connection {
         picker.set_selected(entries.len() - 1);
         self.renaming = None;
         self.close_palette(surface);
+        self.dialog = None;
         self.menu = Some(NewTabMenu { number, entries });
         self.view
             .ui_mut()
@@ -494,11 +517,11 @@ impl Connection {
                 self.view.ui_mut().close_overlay();
                 surface.request_redraw();
                 match menu.entries.into_iter().nth(index) {
-                    Some(Entry::New) => self.open_tab(Start::New, surface),
+                    Some(Entry::New) => self.open_new_tab(surface),
                     Some(Entry::Session {
                         session_id, name, ..
                     }) => {
-                        self.open_tab(Start::Attach { session_id, name }, surface);
+                        let _ = self.open_tab(Start::Attach { session_id, name }, surface);
                     }
                     Some(Entry::Note) | None => {}
                 }

@@ -1,17 +1,19 @@
 //! What checking the config file needs to know from outside it.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use crate::ssh::SshConfig;
 
 /// What [`super::Config::parse`] needs besides the file's text: the
 /// aliases of ~/.ssh/config, which are Hosts without an entry in the file,
-/// so that Recipes can name them. `neno config check`, [`super::LiveConfig`]
-/// and [`super::ConfigEdit`] check alike, with
-/// [`CheckContext::for_current_user`]; `neno config check` also lists the
-/// installed font families.
+/// so that Recipes can name them, and the Themes of the themes folder, which
+/// `theme` can name. `neno config check`, [`super::LiveConfig`] and
+/// [`super::ConfigEdit`] check alike, with [`CheckContext::for_config_file`];
+/// `neno config check` also lists the installed font families.
 ///
-/// The default knows nothing outside the file: no ssh_config, no fonts.
+/// The default knows nothing outside the file: no ssh_config, no themes
+/// folder, no fonts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckContext {
     /// The concrete names of `Host` lines in ~/.ssh/config and the files it
@@ -27,6 +29,11 @@ pub struct CheckContext {
     /// `Fonts::families`), and a window says so when it can't use a
     /// family.
     pub font_families: Option<BTreeSet<String>>,
+    /// The names of the Themes in the themes folder
+    /// ([`super::themes_folder`]), as their files name them. A file with
+    /// errors still names its Theme: its errors are the Theme file's, and
+    /// the config file naming it is fine.
+    pub user_themes: BTreeSet<String>,
 }
 
 impl CheckContext {
@@ -35,13 +42,11 @@ impl CheckContext {
         match ssh.aliases() {
             Ok(aliases) => CheckContext {
                 ssh_aliases: aliases.into_iter().collect(),
-                ssh_config_problem: None,
-                font_families: None,
+                ..CheckContext::default()
             },
             Err(error) => CheckContext {
-                ssh_aliases: BTreeSet::new(),
                 ssh_config_problem: Some(error.to_string()),
-                font_families: None,
+                ..CheckContext::default()
             },
         }
     }
@@ -52,6 +57,31 @@ impl CheckContext {
         SshConfig::for_current_user()
             .map(|ssh| CheckContext::from_ssh_config(&ssh))
             .unwrap_or_default()
+    }
+
+    /// What checking the config file at `path` needs: the aliases of the
+    /// current account's ~/.ssh/config and the Themes of the themes folder
+    /// next to the file, read now.
+    pub fn for_config_file(path: &Path) -> CheckContext {
+        CheckContext::for_current_user().with_themes_folder(&super::themes_folder(path))
+    }
+
+    /// This context, knowing the Themes of the themes folder `folder`
+    /// (none if it can't be read).
+    pub fn with_themes_folder(mut self, folder: &Path) -> CheckContext {
+        self.user_themes = super::themes::theme_names(folder);
+        self
+    }
+
+    /// Whether a Theme named `name` exists, bundled or in the themes
+    /// folder; names compare case-insensitively.
+    pub fn has_theme(&self, name: &str) -> bool {
+        let wanted = name.to_lowercase();
+        neno_theme::bundled_theme(name).is_some()
+            || self
+                .user_themes
+                .iter()
+                .any(|theme| theme.to_lowercase() == wanted)
     }
 
     /// Whether `name` is an alias in ssh_config.

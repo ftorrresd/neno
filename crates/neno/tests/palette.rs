@@ -380,6 +380,13 @@ fn commands_that_need_the_host_are_disabled_while_it_is_not_connected() {
     assert_eq!(highlighted(&window), "Show config file location");
     window.key(press(Key::Enter, "", None));
     assert_eq!(palette(&window), None);
+    let shown = window
+        .connection()
+        .ui()
+        .dialog()
+        .map(|d| d.title().to_owned());
+    assert_eq!(shown.as_deref(), Some("Config file"));
+    window.key(escape());
 
     // Once the Host is connected, its commands are enabled in an open
     // palette.

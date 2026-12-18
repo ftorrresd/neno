@@ -66,7 +66,7 @@ fn config_check_reports_every_error_with_its_line_and_column() {
         stdout(&output),
         format!(
             "{path}:2:8: error: hosts.web.port: invalid value: integer `0`, expected a port number from 1 to 65535\n\
-             {path}:3:1: error: hosts.web.hostname: unknown field `hostname`, expected one of `address`, `user`, `port`, `identity-file`, `clipboard-write`\n\
+             {path}:3:1: error: hosts.web.hostname: unknown field `hostname`, expected one of `address`, `user`, `port`, `identity-file`, `clipboard-write`, `theme`\n\
              {path}:5:8: error: hosts.\"my server\": this name isn't a host name or ~/.ssh/config alias, so the Host needs an `address`\n"
         )
     );
@@ -471,5 +471,151 @@ fn config_check_accepts_a_bundled_theme_in_any_case() {
     assert_eq!(
         stdout(&output),
         format!("{}: no problems found\n", path.display())
+    );
+}
+
+#[test]
+fn config_check_accepts_a_theme_of_the_themes_folder() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config("theme = \"prod red\"\n");
+    sandbox.write_in_config_dir(
+        Path::new("themes/Prod Red.toml"),
+        "background = \"#300000\"\nforeground = \"#ffd0d0\"\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!("{}: no problems found\n", path.display())
+    );
+}
+
+#[test]
+fn config_check_reports_errors_in_toml_themes_with_their_lines() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("theme = \"Prod Red\"\n");
+    let theme = sandbox.write_in_config_dir(
+        Path::new("themes/Prod Red.toml"),
+        "# production\nbackground = \"#300000\"\nforeground = \"pink\"\ncursor-color = \"#ffffff\"\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let out = stdout(&output);
+    let theme = theme.display();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(
+        lines[0].starts_with(&format!("{theme}:3: error: ")),
+        "{out}"
+    );
+    assert!(
+        lines[1].starts_with(&format!("{theme}:4: error: ")),
+        "{out}"
+    );
+    assert!(lines[1].contains("cursor"), "{out}");
+}
+
+#[test]
+fn config_check_warns_about_keys_neno_ignores_in_ghostty_theme_files() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config("theme = \"Night Owl\"\n");
+    let theme = sandbox.write_in_config_dir(
+        Path::new("themes/Night Owl"),
+        "background = #011627\nforeground = #d6deeb\nfont-family = Iosevka\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    let out = stdout(&output);
+    assert!(
+        out.starts_with(&format!("{}:3: warning: ", theme.display())),
+        "{out}"
+    );
+    assert!(out.contains("font-family"), "{out}");
+    assert!(!out.contains("no problems found"), "{out}");
+    let _ = path;
+}
+
+#[test]
+fn config_check_warns_about_explicit_chrome_colours_below_readable_contrast() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("");
+    let theme = sandbox.write_in_config_dir(
+        Path::new("themes/Murky.toml"),
+        "background = \"#202020\"\nforeground = \"#e0e0e0\"\n\
+         [chrome]\ntab-strip = \"#606060\"\ntab-text = \"#707070\"\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    let out = stdout(&output);
+    assert!(
+        out.starts_with(&format!("{}:5: warning: ", theme.display())),
+        "{out}"
+    );
+    assert!(out.contains("4.5:1"), "{out}");
+}
+
+#[test]
+fn config_check_lets_a_user_theme_replace_a_bundled_one() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config("theme = \"Dracula\"\n");
+    sandbox.write_in_config_dir(
+        Path::new("themes/dracula.toml"),
+        "background = \"#300000\"\nforeground = \"#ffd0d0\"\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!("{}: no problems found\n", path.display())
+    );
+}
+
+#[test]
+fn config_check_checks_theme_files_without_a_config_file() {
+    let sandbox = Sandbox::new();
+    let theme = sandbox.write_in_config_dir(
+        Path::new("themes/Broken.toml"),
+        "background = \"#300000\"\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let out = stdout(&output);
+    assert!(
+        out.contains("doesn't exist: neno uses its defaults"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{}: error: ", theme.display())),
+        "{out}"
+    );
+}
+
+#[test]
+fn config_schema_describes_toml_theme_files() {
+    let sandbox = Sandbox::new();
+
+    let output = run(&mut sandbox.neno(&["config", "schema"]));
+
+    let schema: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let theme_file = &schema["$defs"]["ThemeFile"];
+    assert!(
+        theme_file["properties"]["chrome"].is_object(),
+        "{theme_file}"
+    );
+    assert!(
+        theme_file["properties"]["appearance"].is_object(),
+        "{theme_file}"
     );
 }

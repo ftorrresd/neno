@@ -284,7 +284,7 @@ pub fn place_new(dir: &OwnedFd, partial: &str, name: &OsStr) -> io::Result<()> {
 
 /// `name-1.ext`, `name-2.ext`, … for [`IfExists::KeepBoth`]. A leading dot
 /// doesn't start an extension (`.profile-1`).
-fn other_names(name: &OsStr) -> impl Iterator<Item = OsString> + '_ {
+pub fn other_names(name: &OsStr) -> impl Iterator<Item = OsString> + '_ {
     let bytes = name.as_bytes();
     let split = bytes
         .iter()

@@ -404,6 +404,7 @@ fn opening_a_host_again_focuses_its_one_window_without_a_second_login() {
         &mut app.desktop,
         Opening {
             host: Some("lab".to_owned()),
+            recipe: None,
             activation_token: Some("token".to_owned()),
         },
     );
@@ -450,6 +451,7 @@ fn each_host_gets_a_window_of_its_own_in_the_one_process() {
             &mut app.desktop,
             Opening {
                 host: Some("db".to_owned()),
+                recipe: None,
                 activation_token: Some("token".to_owned()),
             },
         )
@@ -479,6 +481,7 @@ fn the_host_picker_is_one_window_that_comes_forward_again() {
         &mut app.desktop,
         Opening {
             host: None,
+            recipe: None,
             activation_token: None,
         },
     );
@@ -739,4 +742,87 @@ fn the_add_host_form_golden() {
     app.key(id, Key::Enter);
 
     check_golden(&app, id, "add_host_form");
+}
+
+/// The height of neno's own title bar at scale 1.
+const TITLE_BAR: usize = 38;
+
+/// A bundled Theme.
+fn theme(name: &str) -> &'static neno_theme::Theme {
+    neno_theme::bundled_theme(name).unwrap_or_else(|| panic!("{name} is bundled"))
+}
+
+/// A colour as the frame holds it: `0x00RRGGBB`.
+fn packed(colour: neno_theme::Rgb) -> u32 {
+    u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b)
+}
+
+impl App {
+    /// Whether window `id` is drawn in `theme`: most of its title bar's
+    /// top row in the Theme's title bar colour, and most of the terminal
+    /// below it in the Theme's background.
+    fn drawn_in(&self, id: WindowId, theme: &neno_theme::Theme) -> bool {
+        let surface = self.surface(id);
+        let width = surface.size.0 as usize;
+        if surface.screen.len() < width * (TITLE_BAR + 1) {
+            return false;
+        }
+        let share = |pixels: &[u32], colour: u32| {
+            pixels.iter().filter(|&&pixel| pixel == colour).count() * 2 > pixels.len()
+        };
+        share(&surface.screen[..width], packed(theme.chrome().title_bar))
+            && share(
+                &surface.screen[TITLE_BAR * width..],
+                packed(theme.background()),
+            )
+    }
+
+    /// Saves the config file, and waits until the app has read it.
+    fn save_config(&mut self, text: &str) {
+        self.home.write(".config/neno/config.toml", text);
+        // The watcher wakes the app; give it time to settle.
+        self.pump_for(Duration::from_millis(500));
+    }
+}
+
+#[test]
+fn a_host_with_its_own_theme_draws_its_window_in_it_chrome_included() {
+    let config = "[hosts.lab]\ntheme = \"Catppuccin Latte\"\n";
+    let mut app = App::start(&["lab", "db"], config, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    let db = app.client.host_window("db").unwrap();
+    app.wait_for_prompt(lab);
+    app.wait_for_prompt(db);
+
+    assert!(app.drawn_in(lab, theme("Catppuccin Latte")));
+    // db has no Theme of its own: the default.
+    assert!(app.drawn_in(db, theme("Tokyo Night")));
+    assert!(!app.drawn_in(db, theme("Catppuccin Latte")));
+}
+
+#[test]
+fn a_saved_host_theme_repaints_that_hosts_window_and_no_other() {
+    let mut app = App::start(&["lab", "db"], "[hosts.lab]\n", SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    let db = app.client.host_window("db").unwrap();
+    app.wait_for_prompt(lab);
+    app.wait_for_prompt(db);
+    let (tokyo, dracula, nord) = (theme("Tokyo Night"), theme("Dracula"), theme("Nord"));
+    assert!(app.drawn_in(lab, tokyo) && app.drawn_in(db, tokyo));
+
+    // db is only an alias in ~/.ssh/config: an entry with just its Theme.
+    app.save_config("[hosts.lab]\n\n[hosts.db]\ntheme = \"Dracula\"\n");
+    app.wait_until("db in Dracula", |app| app.drawn_in(db, dracula));
+    assert!(app.drawn_in(lab, tokyo), "lab keeps the default");
+
+    // A new default reaches the Hosts without a Theme of their own.
+    app.save_config("theme = \"Nord\"\n[hosts.lab]\n\n[hosts.db]\ntheme = \"Dracula\"\n");
+    app.wait_until("lab in Nord", |app| app.drawn_in(lab, nord));
+    assert!(app.drawn_in(db, dracula), "db keeps its own");
+
+    // Without its own Theme again, db takes the default.
+    app.save_config("theme = \"Nord\"\n[hosts.lab]\n");
+    app.wait_until("db in Nord", |app| app.drawn_in(db, nord));
+    // Never reconnected: one Session on the Host per window.
+    assert_eq!(app.host.sessions().len(), 2);
 }

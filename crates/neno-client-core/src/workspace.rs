@@ -28,6 +28,22 @@ pub struct Workspace {
     /// The items most recently run from the command palette, most recent
     /// first (at most 50).
     pub recent: RecentItems,
+    /// The Recipes whose commands the user approved on this computer, one
+    /// per Recipe: the content approved last (ADR 0017).
+    pub recipe_approvals: Vec<RecipeApproval>,
+}
+
+/// An approval of a Recipe's commands: its name, and the hash of what it
+/// runs where ([`crate::recipes::approval_hash`]). Any change to a Tab's
+/// Host, starting directory or commands changes the hash, so it asks
+/// again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecipeApproval {
+    /// The Recipe's name.
+    pub recipe: String,
+    /// The hash of the content approved.
+    pub hash: String,
 }
 
 /// One Host's window.
@@ -92,6 +108,25 @@ pub enum WorkspaceError {
 }
 
 impl Workspace {
+    /// Whether the user approved the Recipe `recipe` with this content
+    /// (`hash`) on this computer.
+    pub fn is_approved(&self, recipe: &str, hash: &str) -> bool {
+        self.recipe_approvals
+            .iter()
+            .any(|approval| approval.recipe == recipe && approval.hash == hash)
+    }
+
+    /// Records that the user approved the Recipe `recipe` with this
+    /// content (`hash`), replacing its earlier approval.
+    pub fn approve(&mut self, recipe: &str, hash: &str) {
+        self.recipe_approvals
+            .retain(|approval| approval.recipe != recipe);
+        self.recipe_approvals.push(RecipeApproval {
+            recipe: recipe.to_owned(),
+            hash: hash.to_owned(),
+        });
+    }
+
     /// The state file: `$XDG_STATE_HOME/neno/workspace.json`, or
     /// `~/.local/state/neno/workspace.json`. `None` without either
     /// variable.

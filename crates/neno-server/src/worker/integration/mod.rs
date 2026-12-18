@@ -56,6 +56,11 @@
 //! may add some. One record is one prompt: the worker counts them, which is
 //! how a Recipe runner sees that a command it typed has returned to the
 //! prompt.
+//!
+//! Whether the shell waits at its prompt now (`PromptState::at_prompt`, for
+//! "Terminate session"'s confirmation) is worked out when the Session is
+//! described: it reported a prompt, and none of its jobs or subshells is
+//! the terminal's foreground process group.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
@@ -592,6 +597,8 @@ impl SessionState {
             shell: report.shell,
             prompts,
             exit_status: report.exit_status,
+            // Worked out when asked ([`SessionState::describe`]).
+            at_prompt: false,
         });
         self.prompt_for_runner(report.exit_status);
         if let Some(cwd) = report.cwd.filter(|cwd| cwd.is_absolute())

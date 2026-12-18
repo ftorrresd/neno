@@ -7,18 +7,28 @@
 //! so a second window never logs in to the same Host again. The host
 //! picker is a window of its own ([`PickerWindow`]), at most one; a Host
 //! chosen there takes over its window.
+//!
+//! The Workspace (the Host windows and the Sessions their Tabs show) is
+//! saved in its state file whenever it changes, and restored when the
+//! Client starts. Closing a window takes it out of the Workspace, except
+//! the last one: closing that quits neno, and it comes back next time
+//! (unless its last Tab was closed).
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use neno_client_core::config::{Host, Reload};
+use neno_client_core::config::{Config, Host, Reload};
+use neno_client_core::recipes::RecipePlan;
 use neno_client_core::ssh::SshConfig;
+use neno_client_core::workspace::{SavedConnection, Workspace, WorkspaceError};
 use neno_platform::{App, Event, Platform, WindowId, WindowOptions};
 use neno_render::Fonts;
 
+use super::approvals::RecipeApprovals;
 use super::commands::Commands;
 use super::config::AppConfig;
-use super::connection::{Closing, Connection, Next, PaletteHost, WindowRequest};
+use super::connection::{Closing, Connection, Next, PaletteHost, RecipeAnswer, WindowRequest};
 use super::core::{Connector, Core, Wake};
 use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
@@ -80,8 +90,15 @@ pub struct Client {
     /// The command palette's recent items, shared by every window; `None`
     /// until it starts: the Workspace state file's.
     recent: Option<RecentList>,
+    /// The approvals of Recipes' commands, shared by every window; `None`
+    /// until it starts: the Workspace state file's.
+    approvals: Option<RecipeApprovals>,
+    /// How many Recipes were opened: each opening's number.
+    recipe_openings: u64,
     fonts: fn() -> Fonts,
     at_start: Vec<Host>,
+    /// The Recipe the command line asked for (`neno --recipe`).
+    recipe_at_start: Option<String>,
     core: Option<Core>,
     windows: HashMap<WindowId, AppWindow>,
     /// Each Host's window, by the Host's name.
@@ -93,13 +110,23 @@ pub struct Client {
     instance: Option<Listener>,
     /// What other `neno` processes asked for.
     requests: Arc<Mutex<Vec<Opening>>>,
+    /// The Workspace state file; `None`: the Workspace isn't kept.
+    workspace: Option<PathBuf>,
+    /// The Host windows, in the order they opened.
+    opened: Vec<WindowId>,
+    /// The last Host window closed while no other was open: it stays in
+    /// the Workspace until another Host window opens.
+    kept: Option<SavedConnection>,
+    /// The Workspace's Connections as last saved.
+    saved: Vec<SavedConnection>,
     notifier: Arc<dyn Notifier>,
 }
 
 impl Client {
-    /// A Client that reaches Hosts with `connector` and opens a window on
-    /// each of `hosts` when it starts; with none, it shows the host picker
-    /// (there is nothing to restore).
+    /// A Client that reaches Hosts with `connector` and, when it starts,
+    /// restores the Workspace ([`Client::with_workspace`]) and opens (or
+    /// brings forward) a window on each of `hosts`; with no window open
+    /// then, it shows the host picker.
     pub fn new(connector: Connector, hosts: Vec<Host>) -> Client {
         Client {
             connector: Some(connector),
@@ -107,8 +134,11 @@ impl Client {
             ssh_config: None,
             look: Look::default(),
             recent: None,
+            approvals: None,
+            recipe_openings: 0,
             fonts: Fonts::with_system_fonts,
             at_start: hosts,
+            recipe_at_start: None,
             core: None,
             windows: HashMap::new(),
             hosts: HashMap::new(),
@@ -116,8 +146,29 @@ impl Client {
             closing: Vec::new(),
             instance: None,
             requests: Arc::new(Mutex::new(Vec::new())),
+            workspace: None,
+            opened: Vec::new(),
+            kept: None,
+            saved: Vec::new(),
             notifier: Arc::new(DesktopNotifications::new()),
         }
+    }
+
+    /// Opens the Recipe `name` when it starts (`neno --recipe NAME`),
+    /// instead of the host picker. No Recipe opens unless asked for.
+    pub fn with_recipe(mut self, name: impl Into<String>) -> Client {
+        self.recipe_at_start = Some(name.into());
+        self
+    }
+
+    /// Keeps the Workspace in the state file at `path`
+    /// ([`Workspace::default_path`] in the app): restores it when the
+    /// Client starts, and saves it whenever it changes. The palette's
+    /// recent items are kept there too, unless
+    /// [`Client::with_recent_list`] says otherwise.
+    pub fn with_workspace(mut self, path: PathBuf) -> Client {
+        self.workspace = Some(path);
+        self
     }
 
     /// Sends Alerts' desktop notifications to `notifier` instead of the
@@ -149,7 +200,9 @@ impl Client {
     }
 
     /// Draws windows with this Look (the config file's,
-    /// [`Look::from_config`]) instead of the default one.
+    /// [`Look::from_config`]) instead of the default one. With a config
+    /// file ([`Client::with_config`]), a Host's window takes the file's
+    /// Look for that Host ([`Look::for_host`]).
     pub fn with_look(mut self, look: Look) -> Client {
         self.look = look;
         self
@@ -159,6 +212,13 @@ impl Client {
     /// Workspace state file at its usual place.
     pub fn with_recent_list(mut self, recent: RecentList) -> Client {
         self.recent = Some(recent);
+        self
+    }
+
+    /// Keeps the approvals of Recipes' commands in `approvals` instead of
+    /// the Workspace state file at its usual place.
+    pub fn with_recipe_approvals(mut self, approvals: RecipeApprovals) -> Client {
+        self.approvals = Some(approvals);
         self
     }
 
@@ -204,20 +264,118 @@ impl Client {
                 eprintln!("neno: other neno commands can't reach this one: {error}");
             }
         }
+        if self.recent.is_none()
+            && let Some(path) = &self.workspace
+        {
+            self.recent = Some(RecentList::load(path.clone()));
+        }
+        self.restore_workspace(desktop);
         let hosts = std::mem::take(&mut self.at_start);
-        if hosts.is_empty() {
+        let recipe = self.recipe_at_start.take();
+        if let Some(name) = &recipe
+            && let Err(error) = self.open_recipe(desktop, name, None)
+        {
+            eprintln!("neno: {error}");
+        }
+        if hosts.is_empty() && self.opened.is_empty() {
             self.choose_host(desktop, None);
         }
         for host in hosts {
             self.open_host(desktop, host, None);
         }
+        self.save_workspace();
         self.exit_when_done(desktop);
+    }
+
+    /// Opens the Host windows of the saved Workspace, each with its Tabs.
+    fn restore_workspace(&mut self, desktop: &mut dyn Desktop) {
+        let Some(path) = &self.workspace else {
+            return;
+        };
+        let workspace = match Workspace::load(path) {
+            Ok(workspace) => workspace,
+            Err(error @ (WorkspaceError::Newer { .. } | WorkspaceError::Read { .. })) => {
+                // Left as it is, for the neno that can read it.
+                eprintln!("neno: the Workspace isn't restored or kept: {error}");
+                self.workspace = None;
+                return;
+            }
+            Err(error) => {
+                eprintln!("neno: the Workspace isn't restored: {error}");
+                return;
+            }
+        };
+        self.saved = workspace.connections.clone();
+        for saved in &workspace.connections {
+            if saved.host.is_empty() || self.hosts.contains_key(&saved.host) {
+                continue;
+            }
+            let host = self.host_named(&saved.host);
+            self.open_window(desktop, host, Some(saved), None);
+        }
+    }
+
+    /// What the Workspace is now: every Host window, in the order they
+    /// opened, else the last one closed.
+    fn workspace_now(&self) -> Vec<SavedConnection> {
+        let open: Vec<SavedConnection> = self
+            .opened
+            .iter()
+            .filter_map(|id| match self.windows.get(id) {
+                Some(AppWindow::Host(connection)) => Some(connection.saved()),
+                _ => None,
+            })
+            .collect();
+        if open.is_empty() {
+            self.kept.iter().cloned().collect()
+        } else {
+            open
+        }
+    }
+
+    /// Saves the Workspace if it changed, keeping what else the state
+    /// file holds (the palette's recent items).
+    fn save_workspace(&mut self) {
+        let Some(path) = &self.workspace else {
+            return;
+        };
+        let now = self.workspace_now();
+        if now == self.saved {
+            return;
+        }
+        let saved = match Workspace::load(path) {
+            Ok(mut workspace) => {
+                workspace.connections = now.clone();
+                workspace.save(path)
+            }
+            // A damaged file is replaced.
+            Err(WorkspaceError::Invalid { .. }) => Workspace {
+                connections: now.clone(),
+                ..Workspace::default()
+            }
+            .save(path),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = saved {
+            eprintln!("neno: the Workspace isn't kept: {error}");
+        }
+        // Tried once per change.
+        self.saved = now;
     }
 
     /// Opens or focuses what another `neno` process (or the command line)
     /// asked for: a Host's window, or the host picker. Returns the window.
     pub fn request(&mut self, desktop: &mut dyn Desktop, opening: Opening) -> Option<WindowId> {
         let token = opening.activation_token;
+        if let Some(name) = opening.recipe {
+            return match self.open_recipe(desktop, &name, token) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    eprintln!("neno: {error}");
+                    None
+                }
+            };
+        }
         match opening.host {
             Some(name) => {
                 let host = self.host_named(&name);
@@ -241,6 +399,17 @@ impl Client {
             }
             return Some(id);
         }
+        self.open_window(desktop, host, None, activation_token)
+    }
+
+    /// Opens a new window on `host`, restoring `saved`'s Tabs if given.
+    fn open_window(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        host: Host,
+        saved: Option<&SavedConnection>,
+        activation_token: Option<String>,
+    ) -> Option<WindowId> {
         let options = WindowOptions {
             title: format!("{} — neno", host.name),
             // neno draws its own title bar, with the Tabs in it.
@@ -255,8 +424,48 @@ impl Client {
                 return None;
             }
         };
-        self.show_host(desktop, id, host);
+        self.show_host(desktop, id, host, saved);
         Some(id)
+    }
+
+    /// Opens the Recipe called `name` (ADR 0017): opens or focuses the
+    /// window of each Host it uses, and hands each window its part, which
+    /// opens its Tabs once that Host is connected. The window of the Tab
+    /// to focus comes forward last (with `activation_token`); it is
+    /// returned. An unknown name is an error that lists the Recipes.
+    pub fn open_recipe(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        name: &str,
+        activation_token: Option<String>,
+    ) -> Result<WindowId, String> {
+        let config = self.config.as_ref().map(|config| &**config.config());
+        let Some(recipe) = config.and_then(|config| config.recipe(name)) else {
+            return Err(no_such_recipe(name, config));
+        };
+        let plan = RecipePlan::new(recipe);
+        let recipe = Arc::new(recipe.clone());
+        self.recipe_openings += 1;
+        let opening = self.recipe_openings;
+        // The focused Tab's Host last, so that its window ends up in front.
+        let mut parts: Vec<_> = plan.hosts.iter().collect();
+        parts.sort_by_key(|part| part.host == plan.focus.host);
+        let mut focused = None;
+        for part in parts {
+            let focus = (part.host == plan.focus.host).then_some(plan.focus.tab.as_str());
+            let token = focus.and(activation_token.clone());
+            let host = self.host_named(&part.host);
+            let Some(id) = self.open_host(desktop, host, token) else {
+                continue;
+            };
+            if let Some(AppWindow::Host(connection)) = self.windows.get_mut(&id) {
+                connection.open_recipe(opening, &recipe, part, focus);
+            }
+            if focus.is_some() {
+                focused = Some(id);
+            }
+        }
+        focused.ok_or_else(|| format!("no window could open for Recipe {name}"))
     }
 
     /// Shows the host picker: brings its window forward, or opens one.
@@ -303,12 +512,26 @@ impl Client {
         }
     }
 
+    /// A Host window's Connection, to drive it (tests).
+    pub fn connection_mut(&mut self, window: WindowId) -> Option<&mut Connection> {
+        match self.windows.get_mut(&window) {
+            Some(AppWindow::Host(connection)) => Some(connection),
+            _ => None,
+        }
+    }
+
     /// Every Host's window.
     pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Connection)> {
         self.windows.iter().filter_map(|(id, window)| match window {
             AppWindow::Host(connection) => Some((*id, &**connection)),
             AppWindow::Picker(_) => None,
         })
+    }
+
+    /// The configuration in use: the config file's as last read, if the
+    /// Client has one.
+    pub fn config(&self) -> Option<&Arc<Config>> {
+        self.config.as_ref().map(AppConfig::config)
     }
 
     /// The window of the Host named `name`.
@@ -350,6 +573,7 @@ impl Client {
             }
             None => {}
         }
+        self.save_workspace();
         self.exit_when_done(desktop);
     }
 
@@ -381,19 +605,34 @@ impl Client {
             }
             self.window_requests(desktop, requests);
         }
+        self.save_workspace();
         self.exit_when_done(desktop);
     }
 
     /// Puts `host`'s Connection in window `id` (a new one, or the host
     /// picker's).
-    fn show_host(&mut self, desktop: &mut dyn Desktop, id: WindowId, host: Host) {
+    fn show_host(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        id: WindowId,
+        host: Host,
+        saved: Option<&SavedConnection>,
+    ) {
         // The core exists once the Client has started.
         let core = self.core.as_ref().expect("the Client has started");
         let Some(window) = desktop.window(id) else {
             return;
         };
         let name = host.name.clone();
-        let mut connection = Connection::open(core, host, (self.fonts)(), &self.look, window);
+        // Drawn in the Host's own Theme from its first frame.
+        let look = match &self.config {
+            Some(config) => Look::for_host(config.config(), config.themes(), &name),
+            None => self.look.clone(),
+        };
+        let mut connection = match saved {
+            Some(saved) => Connection::restore(core, host, saved, (self.fonts)(), &look, window),
+            None => Connection::open(core, host, (self.fonts)(), &look, window),
+        };
         if let Some(config) = &self.config {
             connection.configure(config, window);
         }
@@ -402,9 +641,16 @@ impl Client {
                 .get_or_insert_with(RecentList::at_default_path)
                 .clone(),
         );
+        connection.use_recipe_approvals(
+            self.approvals
+                .get_or_insert_with(RecipeApprovals::at_default_path)
+                .clone(),
+        );
         self.windows
             .insert(id, AppWindow::Host(Box::new(connection)));
         self.hosts.insert(name, id);
+        self.opened.push(id);
+        self.kept = None;
         self.picker_choices_changed(desktop);
     }
 
@@ -425,7 +671,7 @@ impl Client {
                         // The form may have just added it: read it now.
                         config.mark_changed();
                     }
-                    self.show_host(desktop, id, host);
+                    self.show_host(desktop, id, host, None);
                     if let Some(window) = desktop.window(id) {
                         window.request_redraw();
                     }
@@ -443,7 +689,33 @@ impl Client {
                 WindowRequest::OpenHost(host) => {
                     self.open_host(desktop, host, None);
                 }
+                WindowRequest::OpenRecipe(name) => {
+                    if let Err(error) = self.open_recipe(desktop, &name, None) {
+                        eprintln!("neno: {error}");
+                    }
+                }
+                WindowRequest::RecipeAnswered { opening, answer } => {
+                    self.recipe_answered(desktop, opening, answer);
+                }
             }
+        }
+    }
+
+    /// Hands the user's answer to the approval of the Recipe opened
+    /// `opening`th to every window: their parts of it go on by it, and a
+    /// window it leaves with nothing to show closes.
+    fn recipe_answered(&mut self, desktop: &mut dyn Desktop, opening: u64, answer: RecipeAnswer) {
+        let mut empty = Vec::new();
+        for (&id, window) in &mut self.windows {
+            let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(id)) else {
+                continue;
+            };
+            if connection.recipe_answered(opening, answer, surface) {
+                empty.push(id);
+            }
+        }
+        for id in empty {
+            self.close(desktop, id);
         }
     }
 
@@ -542,6 +814,13 @@ impl Client {
         match window {
             AppWindow::Host(connection) => {
                 self.hosts.retain(|_, window| *window != id);
+                self.opened.retain(|window| *window != id);
+                if self.opened.is_empty() {
+                    // Closing the last window quits neno: it comes back
+                    // next time, unless its last Tab was closed.
+                    let saved = connection.saved();
+                    self.kept = (!saved.tabs.is_empty()).then_some(saved);
+                }
                 self.closing.push(connection.close());
                 self.picker_choices_changed(desktop);
             }
@@ -562,8 +841,6 @@ impl Client {
         match config.reload_if_changed() {
             None | Some(Reload::Unchanged) => return,
             Some(Reload::Applied) => {
-                // Windows opened from now on start with it.
-                self.look = Look::from_config(config.config());
                 for warning in config.live().warnings() {
                     eprintln!("neno: {}, {warning}", config.live().path().display());
                 }
@@ -573,6 +850,12 @@ impl Client {
                     eprintln!("neno: the config file isn't applied: {problem}");
                 }
             }
+        }
+        // Windows opened from now on start with it; Theme files may have
+        // changed while the config file can't be used.
+        self.look = Look::from_config(config.config(), config.themes());
+        if let Some(problem) = config.theme_problem() {
+            eprintln!("neno: the Theme file isn't applied: {problem}");
         }
         for (id, window) in &mut self.windows {
             if let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(*id)) {
@@ -589,6 +872,22 @@ impl Client {
             self.instance = None;
             desktop.exit();
         }
+    }
+}
+
+/// Why `neno --recipe NAME` can't open `name`: the Recipes `config` has
+/// (none without a config file).
+pub fn no_such_recipe(name: &str, config: Option<&Config>) -> String {
+    let names: Vec<&str> = config
+        .map(|config| config.recipes.iter().map(|r| r.name.as_str()).collect())
+        .unwrap_or_default();
+    if names.is_empty() {
+        format!("there is no Recipe called {name}: the config file has no Recipes")
+    } else {
+        format!(
+            "there is no Recipe called {name}. The Recipes are: {}",
+            names.join(", ")
+        )
     }
 }
 

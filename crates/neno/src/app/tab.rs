@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use neno_client_core::bridge::{AttachedSession, SessionEvent};
-use neno_proto::{Alert, ClipboardWrite, PresentationFacts};
+use neno_proto::{Alert, ClipboardWrite, Error, ErrorCode, PresentationFacts};
 use neno_render::GridSize;
 use neno_vt::DefaultColors;
 
@@ -31,6 +31,9 @@ pub(crate) struct Changes {
     pub clipboard: Vec<ClipboardWrite>,
     /// The Session's Alerts, in order.
     pub alerts: Vec<Alert>,
+    /// The worker's answer to "Run Recipe commands again": `Ok` if the run
+    /// started, else why not.
+    pub ran_again: Option<Result<(), Error>>,
 }
 
 /// One Tab. Its Session is `None` while it is being started or attached.
@@ -48,6 +51,9 @@ pub(crate) struct Tab {
     pub notice: String,
     /// The Session raised an Alert the user hasn't seen: the Tab is marked.
     pub alert: bool,
+    /// "Run Recipe commands again" was asked and the worker hasn't
+    /// answered yet.
+    pub running_again: bool,
 }
 
 impl Tab {
@@ -61,6 +67,7 @@ impl Tab {
             title: None,
             notice,
             alert: false,
+            running_again: false,
         }
     }
 
@@ -120,6 +127,14 @@ impl Tab {
         self.session
             .as_deref_mut()
             .filter(|session| session.is_attached())
+    }
+
+    /// The Session while it can be shown: attached, or attaching again
+    /// by itself after the link dropped (its last screen stays up).
+    pub fn shown(&mut self) -> Option<&mut AttachedSession> {
+        self.session
+            .as_deref_mut()
+            .filter(|session| session.is_attached() || session.is_reconnecting())
     }
 
     /// Whether the Session is attached.
@@ -190,6 +205,14 @@ impl Tab {
                 SessionEvent::Closed { reason } => changes.lost = Some(reason),
                 SessionEvent::Clipboard(write) => changes.clipboard.push(write),
                 SessionEvent::Alert(alert) => changes.alerts.push(alert),
+                SessionEvent::CommandsRunning if self.running_again => {
+                    self.running_again = false;
+                    changes.ran_again = Some(Ok(()));
+                }
+                SessionEvent::Refused(error) if self.running_again && refuses_run(&error) => {
+                    self.running_again = false;
+                    changes.ran_again = Some(Err(error));
+                }
                 // Control (ticket 29) and refusals have no view yet.
                 _ => {}
             }
@@ -201,4 +224,16 @@ impl Tab {
         }
         changes
     }
+}
+
+/// Whether `error` can be the worker's refusal of a run of commands.
+fn refuses_run(error: &Error) -> bool {
+    matches!(
+        error.code(),
+        ErrorCode::RunInProgress
+            | ErrorCode::NoRecipe
+            | ErrorCode::NotInControl
+            | ErrorCode::InvalidArgument
+            | ErrorCode::Unspecified
+    )
 }
