@@ -28,6 +28,9 @@ pub struct Host {
     /// Whether programs on the Host may write to the local clipboard (OSC
     /// 52). `clipboard-write` in the file; true unless turned off.
     pub clipboard_write: bool,
+    /// The Host's own Theme, by name (checked: it exists). `None`: the
+    /// default Theme ([`super::Config::theme_name_for`]).
+    pub theme: Option<String>,
 }
 
 impl Host {
@@ -41,6 +44,7 @@ impl Host {
             port: None,
             identity_file: None,
             clipboard_write: true,
+            theme: None,
         }
     }
 
@@ -153,6 +157,7 @@ pub(super) fn hosts(
         if entry.identity_file.as_deref() == Some("") {
             problems.error(&field("identity-file"), Part::Value, "the path is empty");
         }
+        let theme = super::theme::host_theme(&name, entry.theme, problems);
         if problems.error_count() > errors_before {
             continue;
         }
@@ -165,6 +170,7 @@ pub(super) fn hosts(
                 port: entry.port.map(|port| port.0),
                 identity_file: entry.identity_file.map(PathBuf::from),
                 clipboard_write: entry.clipboard_write.unwrap_or(true),
+                theme,
             },
         ));
     }

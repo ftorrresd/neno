@@ -367,7 +367,7 @@ impl Connection {
 
     fn ask(&mut self, asking: Asking, dialog: Dialog, surface: &mut dyn Surface) {
         self.menu = None;
-        self.palette = None;
+        self.close_palette(surface);
         self.renaming = None;
         self.asking = Some(asking);
         self.view.ui_mut().open_dialog(dialog);

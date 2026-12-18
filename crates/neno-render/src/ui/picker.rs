@@ -150,6 +150,12 @@ impl ListPicker {
         self
     }
 
+    /// Changes the prompt line (a value step saying why its value can't
+    /// be used).
+    pub fn set_prompt(&mut self, prompt: impl Into<String>) {
+        self.prompt = Some(prompt.into());
+    }
+
     /// The prompt line.
     pub fn prompt(&self) -> Option<&str> {
         self.prompt.as_deref()

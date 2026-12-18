@@ -22,6 +22,7 @@ mod palette;
 mod releases;
 mod tabs;
 mod title_bar;
+mod value_step;
 
 mod alerts;
 mod clipboard;
@@ -222,13 +223,13 @@ impl Connection {
     }
 
     /// Takes the configuration in effect: the commands and the keys bound
-    /// to them, the Theme, the font and bold brightening. While the config
-    /// file as saved can't be used, a banner and the window's title say so
-    /// (`neno config check` shows why); the last good configuration stays
-    /// in effect.
+    /// to them, the Theme (the Host's own, else the default), the font and
+    /// bold brightening. While the config file as saved can't be used, a
+    /// banner and the window's title say so (`neno config check` shows
+    /// why); the last good configuration stays in effect.
     pub fn configure(&mut self, config: &AppConfig, surface: &mut dyn Surface) {
         self.commands = config.commands().clone();
-        self.set_look(&Look::from_config(config.config()), surface);
+        self.set_look(&Look::for_host(config.config(), &self.host.name), surface);
         let problem = config.problem();
         if problem != self.config_problem {
             self.config_problem = problem;
@@ -513,10 +514,15 @@ impl Connection {
         if command.availability(&self.command_context()) != Availability::Enabled {
             return Next::Open;
         }
-        // Each command's ticket runs it here: the palette's value steps
-        // (command-palette 04), Control (29), Update and Move (30),
-        // Terminate and the config file's location (31), Transfers (35),
-        // Themes (themes 06) and Recipes (recipes 05 and 07).
+        // A command that needs a value asks for it in the palette's box
+        // (`palette.rs` says how a command's ticket serves its step).
+        if command.value_step().is_some() && palette::serves_step(id) {
+            self.open_step(id.clone(), None, surface);
+            return Next::Open;
+        }
+        // Each command's ticket runs it here: Control (29), Update and Move
+        // (30), Terminate and the config file's location (31), Transfers
+        // (35), Themes (themes 06) and Recipes (recipes 05 and 07).
         match id.as_str() {
             ids::PALETTE_OPEN => self.toggle_palette(surface),
             ids::CLIPBOARD_COPY => self.copy(surface),
@@ -532,11 +538,6 @@ impl Connection {
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
             ids::SERVER_UPDATE => self.update_server(surface),
             ids::SESSION_MOVE => self.start_move_of_active_tab(surface),
-            ids::SESSION_RENAME => {
-                if let Some(active) = self.active {
-                    self.start_rename(active, surface);
-                }
-            }
             _ => {}
         }
         Next::Open
@@ -551,6 +552,7 @@ impl Connection {
             // Control (ticket 29) and Recipes (recipes 07) fill in the
             // rest.
             tab: self.active_tab().map(|tab| TabContext {
+                session_name: tab.name().map(str::to_owned),
                 move_to: self.tab_move_offer(tab).map(|offer| offer.to),
                 ..TabContext::default()
             }),

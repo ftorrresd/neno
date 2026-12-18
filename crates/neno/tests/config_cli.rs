@@ -66,7 +66,7 @@ fn config_check_reports_every_error_with_its_line_and_column() {
         stdout(&output),
         format!(
             "{path}:2:8: error: hosts.web.port: invalid value: integer `0`, expected a port number from 1 to 65535\n\
-             {path}:3:1: error: hosts.web.hostname: unknown field `hostname`, expected one of `address`, `user`, `port`, `identity-file`, `clipboard-write`\n\
+             {path}:3:1: error: hosts.web.hostname: unknown field `hostname`, expected one of `address`, `user`, `port`, `identity-file`, `clipboard-write`, `theme`\n\
              {path}:5:8: error: hosts.\"my server\": this name isn't a host name or ~/.ssh/config alias, so the Host needs an `address`\n"
         )
     );
