@@ -23,7 +23,11 @@
 //!   reach it ([`crate::instance`]). The host picker is a window of its
 //!   own ([`PickerWindow`]); a Host chosen there takes it over. The
 //!   Client drives windows through a [`Desktop`]: the event loop, or a
-//!   stand-in in tests.
+//!   stand-in in tests. It saves the Workspace (its Host windows and the
+//!   Sessions their Tabs show) whenever it changes and restores it at
+//!   start ([`Client::with_workspace`]); a restored Tab attaches at once,
+//!   which Recovers an Interrupted Session, and no other Session is
+//!   Recovered.
 //! - [`Core`] is the client core's tokio runtime. Anything that waits on
 //!   the network (connecting, starting and attaching Sessions, detaching)
 //!   runs there as a task, which posts its result to the window's inbox
@@ -54,6 +58,7 @@
 //!   at the Tab; [`DesktopNotifications`] speaks D-Bus to the desktop's
 //!   notification service on a thread of its own.
 
+mod approvals;
 mod client;
 mod commands;
 mod config;
@@ -69,10 +74,11 @@ mod surface;
 mod tab;
 mod view;
 
-pub use client::{Client, Desktop};
+pub use approvals::RecipeApprovals;
+pub use client::{Client, Desktop, no_such_recipe};
 pub use commands::Commands;
 pub use config::AppConfig;
-pub use connection::{Closing, Connection, Next, WindowRequest};
+pub use connection::{Closing, Connection, Next, PaletteHost, RecipeAnswer, WindowRequest};
 pub use core::{Connector, Core, Wake};
 pub use host_picker::{HostChoices, PickerNext, PickerWindow};
 pub use look::Look;

@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use neno_proto::{
     Attached, Body, Detached, Digest, Envelope, ErrorCode, Hello, PROTOCOL_REVISION, Pong,
-    PresentationFacts, ProtocolError, SessionChanged, SessionInfo, decode_payload, encode_frame,
-    frame_len,
+    PresentationFacts, ProtocolError, RecipeLink, SessionChanged, SessionInfo, decode_payload,
+    encode_frame, frame_len,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -581,6 +581,10 @@ impl SessionState {
             } else {
                 String::new()
             },
+            recipe: self.record.recipe.as_ref().map(|recipe| RecipeLink {
+                recipe: recipe.name.clone(),
+                tab: recipe.tab.clone(),
+            }),
         };
         let Some(reply) = encode(&Envelope::request(request_id, Body::Attached(attached))) else {
             self.clients.control.leave(id);

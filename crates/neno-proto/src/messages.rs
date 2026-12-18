@@ -81,6 +81,7 @@
 //!   string name = 30;
 //!   uint64 control_token = 50;
 //!   string holder = 100;
+//!   RecipeLink recipe = 140;
 //! }
 //! message Detach {}
 //! message Detached {}
@@ -100,7 +101,10 @@
 //!   bytes cwd = 4; uint32 attachers = 5; PromptState prompt = 40;
 //!   repeated Alert alerts = 140;
 //! }
-//! message PromptState { string shell = 1; uint64 prompts = 2; int32 exit_status = 3; }
+//! message PromptState {
+//!   string shell = 1; uint64 prompts = 2; int32 exit_status = 3;
+//!   bool at_prompt = 150;
+//! }
 //! message RenameSession { string name = 1; string session_id = 60; }
 //! message SessionChanged { string name = 1; }
 //! message Terminate { string session_id = 60; }
@@ -141,6 +145,7 @@
 //!   Interruption interruption = 130; optional uint64 stopped_at = 131;
 //!   RecipeLink recipe = 140; repeated Alert alerts = 141;
 //!   optional uint64 attached_at = 142;
+//!   bool at_prompt = 150;
 //! }
 //! enum SessionState { SESSION_STATE_UNSPECIFIED = 0; RUNNING = 1; INTERRUPTED = 2; }
 //! enum Interruption {
@@ -160,6 +165,7 @@
 //! message PutFile {
 //!   string transfer_id = 1; bytes path = 2; string name = 3; uint64 size = 4;
 //!   IfExists if_exists = 5; string drop_session_id = 6; bool restart = 7;
+//!   bytes drop_folder = 8; bool drop_folder_new = 9;
 //! }
 //! enum IfExists { IF_EXISTS_REFUSE = 0; IF_EXISTS_REPLACE = 1; IF_EXISTS_KEEP_BOTH = 2; }
 //! message PutReady { uint64 offset = 1; bytes path = 2; }
@@ -733,6 +739,11 @@ pub struct Attached {
     /// Control.
     #[prost(string, tag = "100")]
     pub holder: String,
+    /// The Recipe and Tab that created the Session, if one did (ADR 0017):
+    /// what "Run Recipe commands again" runs. Absent from Releases before
+    /// Recipes.
+    #[prost(message, optional, tag = "140")]
+    pub recipe: Option<RecipeLink>,
 }
 
 /// Stop showing the Session. It keeps running.
@@ -1046,6 +1057,12 @@ pub struct PromptState {
     /// The exit status of the last command, as the prompt saw it (`$?`).
     #[prost(int32, tag = "3")]
     pub exit_status: i32,
+    /// Whether the shell waits at its prompt now: it reported one and no
+    /// program it started reads the terminal (none is in the terminal's
+    /// foreground). `false` while a command runs, and from Releases that
+    /// don't say.
+    #[prost(bool, tag = "150")]
+    pub at_prompt: bool,
 }
 
 /// Gives the Session a name, or removes it when `name` is empty. The worker
@@ -1173,6 +1190,12 @@ pub struct SessionSummary {
     /// epoch; absent if nothing ever did.
     #[prost(uint64, optional, tag = "142")]
     pub attached_at: Option<u64>,
+    /// Whether its shell waits at its prompt now, as its shell integration
+    /// and the terminal's foreground say ([`PromptState::at_prompt`]).
+    /// `false` while a program runs, for a shell without an integration,
+    /// an Interrupted Session, and from Releases that don't say.
+    #[prost(bool, tag = "150")]
+    pub at_prompt: bool,
 }
 
 /// What Interrupted a Session: how its worker stopped.
@@ -1346,6 +1369,21 @@ pub struct PutFile {
     /// beginning (the source changed).
     #[prost(bool, tag = "7")]
     pub restart: bool,
+    /// For a Drop: the folder inside the Session's Drops folder the file
+    /// goes into, relative (`shots/2024`), created private if missing; empty
+    /// for the Drops folder itself. A folder Dropped whole keeps its layout
+    /// this way. Only a transfer channel that announces
+    /// [`crate::capability::DROP_FOLDERS`] reads it: an older one would put
+    /// the file in the Drops folder itself.
+    #[prost(bytes = "vec", tag = "8")]
+    pub drop_folder: Vec<u8>,
+    /// For a Drop into `drop_folder`: the folder's first part is made
+    /// anew, never shared with an earlier Drop. When that name is taken it
+    /// gets the next free one, as a file kept beside another does
+    /// (`project-1`, `project-2`, …); `PutDone.path` says which. A retry of
+    /// the same Transfer finds the folder its partial file is in.
+    #[prost(bool, tag = "9")]
+    pub drop_folder_new: bool,
 }
 
 /// What to do when a Transfer's destination already exists. Nothing is

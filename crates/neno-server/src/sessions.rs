@@ -258,6 +258,7 @@ fn list_json(sessions: &[SessionSummary]) -> String {
                     "shell": prompt.shell,
                     "prompts": prompt.prompts,
                     "exit_status": prompt.exit_status,
+                    "at_prompt": prompt.at_prompt,
                 })),
                 "recipe": session.recipe.as_ref().map(|recipe| serde_json::json!({
                     "name": recipe.name,
@@ -401,6 +402,8 @@ pub fn terminate(layout: &Layout, session: &SessionId) -> Result<(), RequestErro
             }
             Err(RequestError::Connect(ConnectError::NotRunning(_))) => {
                 if delete_interrupted(&dir)? {
+                    // Its worker, which deletes them at the end, is gone.
+                    crate::drops::delete(layout, session).map_err(RequestError::Io)?;
                     return Ok(());
                 }
             }

@@ -38,7 +38,7 @@ pub struct LocalHost {
     pub home: PathBuf,
     runtime_dir: PathBuf,
     state_home: PathBuf,
-    cache_home: PathBuf,
+    pub cache_home: PathBuf,
     server: PathBuf,
 }
 
@@ -171,7 +171,7 @@ impl Drop for LocalHost {
 }
 
 /// The `neno-server worker --session <id>` process.
-fn worker_pid(session: &str) -> Option<u32> {
+pub fn worker_pid(session: &str) -> Option<u32> {
     let wanted = ["worker", "--session", session];
     std::fs::read_dir("/proc").ok()?.find_map(|entry| {
         let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;

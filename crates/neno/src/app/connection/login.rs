@@ -75,9 +75,8 @@ impl Connection {
                         eprintln!("neno: {}: {warning}", self.host.name);
                     }
                     self.link = Link::Connected(self.remote.clone());
-                    if self.tabs.is_empty() {
-                        self.open_new_tab(surface);
-                    }
+                    // A Recipe's Tabs, the Workspace's, or a new Session.
+                    self.reached(surface);
                 }
             }
             ConnectionState::Connecting
@@ -292,6 +291,7 @@ impl Connection {
         self.renaming = None;
         self.menu = None;
         self.palette = None;
+        self.dialog = None;
         self.view.ui_mut().close_overlay();
         self.view.ui_mut().open_dialog(dialog);
         self.asking = Some(asking);

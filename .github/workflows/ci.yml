@@ -100,3 +100,23 @@ jobs:
             target/package/*/
             target/package/*.smoke/
           if-no-files-found: ignore
+
+  # The spec's performance budgets on release builds (docs/performance.md
+  # names the reference machine: this runner). The report goes to the job
+  # summary; a failed budget fails the job unless docs/performance.md
+  # records it with its measurements.
+  perf:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/toolchains
+      - run: sudo apt-get install -y --no-install-recommends xvfb
+      - run: cargo xtask ci perf
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-report
+          path: |
+            target/perf/report.md
+            target/perf/results.tsv
+          if-no-files-found: ignore

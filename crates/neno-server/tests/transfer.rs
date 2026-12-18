@@ -506,6 +506,207 @@ fn drops_go_to_their_session_s_private_folder_within_the_quota() {
     );
 }
 
+/// Drops `data` as `name` (in `folder` inside the Drops folder) for
+/// `session`; returns where it landed.
+fn drop_file(
+    transfer: &mut RawTransfer,
+    id: &str,
+    session: &str,
+    folder: &str,
+    name: &str,
+    data: &[u8],
+) -> std::path::PathBuf {
+    let mut drop_put = put(id, Path::new(""), name, data.len());
+    drop_put.drop_session_id = session.to_owned();
+    drop_put.drop_folder = folder.as_bytes().to_vec();
+    match transfer.upload(drop_put, data) {
+        Body::PutDone(done) => std::path::PathBuf::from(String::from_utf8(done.path).unwrap()),
+        other => panic!("the Drop failed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_folder_dropped_whole_keeps_its_layout() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut transfer = RawTransfer::start(&sandbox);
+    let top = drop_file(
+        &mut transfer,
+        "drop-0001",
+        &session,
+        "",
+        "notes.txt",
+        b"top",
+    );
+    let drops = top.parent().unwrap().to_owned();
+    let deep = drop_file(
+        &mut transfer,
+        "drop-0002",
+        &session,
+        "project/src",
+        "main.rs",
+        b"fn",
+    );
+    assert_eq!(deep, drops.join("project/src/main.rs"));
+    assert_eq!(fs::read(&deep).unwrap(), b"fn");
+    assert_eq!(mode(&drops.join("project")), 0o700);
+    assert_eq!(mode(&drops.join("project/src")), 0o700);
+
+    // Nothing escapes the Drops folder.
+    for (id, folder) in [
+        ("drop-0003", "../escape"),
+        ("drop-0004", "a/../../b"),
+        ("drop-0005", "./."),
+    ] {
+        let mut drop_put = put(id, Path::new(""), "x", 1);
+        drop_put.drop_session_id = session.clone();
+        drop_put.drop_folder = folder.as_bytes().to_vec();
+        let (_, reply) = transfer.put(drop_put);
+        assert_eq!(
+            error_code(&reply),
+            ErrorCode::InvalidArgument,
+            "{folder}: {reply:?}"
+        );
+    }
+    assert_eq!(listing(&drops), ["notes.txt", "project"]);
+}
+
+#[test]
+fn a_new_drop_folder_never_shares_a_name() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut transfer = RawTransfer::start(&sandbox);
+    let mut new_folder = |id: &str, data: &[u8]| {
+        let mut drop_put = put(id, Path::new(""), "a.txt", data.len());
+        drop_put.drop_session_id = session.clone();
+        drop_put.drop_folder = b"shots/2024".to_vec();
+        drop_put.drop_folder_new = true;
+        match transfer.upload(drop_put, data) {
+            Body::PutDone(done) => std::path::PathBuf::from(String::from_utf8(done.path).unwrap()),
+            other => panic!("the Drop failed: {other:?}"),
+        }
+    };
+    let first = new_folder("drop-0001", b"one");
+    let second = new_folder("drop-0002", b"two");
+    assert!(first.ends_with("shots/2024/a.txt"), "{first:?}");
+    assert!(second.ends_with("shots-1/2024/a.txt"), "{second:?}");
+    assert_eq!(fs::read(&first).unwrap(), b"one");
+    assert_eq!(fs::read(&second).unwrap(), b"two");
+}
+
+#[test]
+fn a_session_s_drops_go_when_it_ends() {
+    let sandbox = Sandbox::new();
+    let mut transfer = RawTransfer::start(&sandbox);
+
+    // Terminated while running.
+    let running = sandbox.create_session();
+    let dropped = drop_file(&mut transfer, "drop-0001", &running, "", "a.txt", b"a");
+    let output = sandbox.run(&["session", "terminate", &running]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !dropped.parent().unwrap().exists(),
+        "the Drops folder is gone"
+    );
+
+    // Its shell exited.
+    let exited = sandbox.create_session();
+    let dropped = drop_file(&mut transfer, "drop-0002", &exited, "", "b.txt", b"b");
+    let mut attacher = sandbox.attach(&exited);
+    attacher.type_bytes(b"exit\r");
+    attacher.wait();
+    common::wait_for("the Drops folder to go", || {
+        (!dropped.parent().unwrap().exists()).then_some(())
+    });
+
+    // Interrupted (its worker was killed), then terminated.
+    let interrupted = sandbox.create_session();
+    let dropped = drop_file(&mut transfer, "drop-0003", &interrupted, "", "c.txt", b"c");
+    let worker = sandbox.worker_pid(&interrupted).unwrap();
+    common::kill(worker, "KILL");
+    common::wait_for("the worker to die", || {
+        (!common::is_running(worker)).then_some(())
+    });
+    let output = sandbox.run(&["session", "terminate", &interrupted]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !dropped.parent().unwrap().exists(),
+        "the Drops folder is gone"
+    );
+}
+
+/// Sets when `path` last changed to `age` ago.
+fn age(path: &Path, age: std::time::Duration) {
+    let file = fs::File::open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - age)
+        .unwrap();
+}
+
+#[test]
+fn old_drops_go_when_a_client_connects() {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut transfer = RawTransfer::start(&sandbox);
+    let old = drop_file(&mut transfer, "drop-0001", &session, "", "old.txt", b"old");
+    let fresh = drop_file(
+        &mut transfer,
+        "drop-0002",
+        &session,
+        "",
+        "fresh.txt",
+        b"new",
+    );
+    let old_folder = drop_file(&mut transfer, "drop-0003", &session, "old-dir", "x", b"x");
+    let mixed_folder = drop_file(&mut transfer, "drop-0004", &session, "mixed", "x", b"x");
+    let mixed_fresh = drop_file(&mut transfer, "drop-0005", &session, "mixed", "y", b"y");
+    let drops = old.parent().unwrap().to_owned();
+    age(&old, 8 * DAY);
+    age(&old_folder, 8 * DAY);
+    age(old_folder.parent().unwrap(), 8 * DAY);
+    age(&mixed_folder, 8 * DAY);
+    age(&fresh, 6 * DAY);
+    // A Session that is gone left its Drops behind.
+    let ended = drops
+        .parent()
+        .unwrap()
+        .join("0123456789abcdef0123456789abcdef");
+    fs::create_dir_all(&ended).unwrap();
+    fs::write(ended.join("left.txt"), b"left").unwrap();
+
+    let mut bridge = sandbox
+        .server()
+        .args(["bridge", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = bridge.stdin.take().unwrap();
+    write_frame(
+        &mut stdin,
+        &Envelope::request(1, Body::Hello(client_hello())),
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+    let reply = read_frame(bridge.stdout.as_mut().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(reply.body, Some(Body::Hello(_))), "{reply:?}");
+
+    common::wait_for("old Drops to go", || {
+        (!old.exists() && !ended.exists()).then_some(())
+    });
+    assert!(!old_folder.parent().unwrap().exists());
+    assert!(fresh.exists(), "Drops younger than seven days stay");
+    assert!(
+        mixed_folder.exists() && mixed_fresh.exists(),
+        "a folder goes whole or not at all"
+    );
+    drop(stdin);
+    let _ = bridge.wait();
+}
+
 /// Reads a download to its end, acknowledging every piece; returns the
 /// bytes, the digest, and the most bytes ever unacknowledged.
 fn receive_download(

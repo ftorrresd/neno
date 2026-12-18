@@ -5,7 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use neno_client_core::bridge::{
-    AttachOptions, AttachedSession, BridgeOptions, Launcher, NewSession, SessionSummary,
+    AttachOptions, AttachedSession, BridgeOptions, Launcher, NewSession, RecipeSession,
+    SessionSummary,
 };
 use neno_client_core::config::Host;
 use neno_client_core::connection::{
@@ -64,6 +65,16 @@ impl HostLink {
         self.connection.create_session(new).await.map_err(message)
     }
 
+    /// Finds the Session a Recipe's Tab opened before (by the Recipe and
+    /// Tab `new` records), or creates it, under the Host's lock for that
+    /// Recipe and Tab.
+    pub async fn open_recipe_session(&self, new: &NewSession) -> Result<RecipeSession, String> {
+        self.connection
+            .open_recipe_session(new)
+            .await
+            .map_err(message)
+    }
+
     /// The Host's Sessions (every Release's).
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, String> {
         self.connection.list_sessions().await.map_err(message)
@@ -78,6 +89,27 @@ impl HostLink {
     ) -> Result<AttachedSession, String> {
         self.connection
             .attach(session_id, options)
+            .await
+            .map_err(message)
+    }
+
+    /// How to start the Host's transfer channels (for Drops and
+    /// Transfers): those of the Release new Sessions use, on this
+    /// Connection's SSH connection. And whether that `neno-server` can Drop
+    /// folders whole.
+    pub async fn transfer_launcher(&self) -> Result<(Launcher, bool), String> {
+        let bridge = self.connection.bridge().await.map_err(message)?;
+        Ok((
+            bridge.launcher().clone(),
+            bridge.server().has(neno_proto::capability::DROP_FOLDERS),
+        ))
+    }
+
+    /// Terminates a Session (through its own Release): its programs and
+    /// shell end, and so does the Session.
+    pub async fn terminate_session(&self, session_id: &str) -> Result<(), String> {
+        self.connection
+            .terminate_session(session_id)
             .await
             .map_err(message)
     }
@@ -261,10 +293,42 @@ pub(crate) enum Message {
         tab: u64,
         result: Result<Box<AttachedSession>, String>,
     },
+    /// A Recipe's part on this Host found out whether opening it would
+    /// create a Session with commands to run.
+    RecipeChecked { part: u64, runs_commands: bool },
+    /// A Recipe's part on this Host found or created its Tabs' Sessions,
+    /// in Recipe order: all of them, or those before `error`.
+    RecipeSessions {
+        part: u64,
+        sessions: Vec<SessionSummary>,
+        error: Option<String>,
+    },
+    /// The Host's Sessions, for the Tabs the Workspace restores.
+    Restorable(Result<Vec<SessionSummary>, String>),
     /// The Host's Sessions, for the new-tab menu opened `menu`th.
     Sessions {
         menu: u64,
         result: Result<Vec<SessionSummary>, String>,
+    },
+    /// The Host's Sessions, for the command palette opened `palette`th.
+    PaletteSessions {
+        palette: u64,
+        result: Result<Vec<SessionSummary>, String>,
+    },
+    /// A Drop finished copying (or failed): its path on the Host goes to
+    /// the Session it was dropped on, if that is still safe.
+    Dropped(super::connection::DropDone),
+    /// Whether Tab `tab`'s Session waits at its shell's prompt, asked
+    /// before terminating it.
+    TerminateChecked {
+        tab: u64,
+        session_id: String,
+        result: Result<bool, String>,
+    },
+    /// Terminating Tab `tab`'s Session finished.
+    Terminated {
+        tab: u64,
+        result: Result<(), String>,
     },
 }
 

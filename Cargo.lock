@@ -1729,6 +1729,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "x11rb 0.14.0",
 ]
 
 [[package]]

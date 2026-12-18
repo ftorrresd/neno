@@ -17,19 +17,34 @@
 //! - `palette.rs`: the command palette.
 //! - `theme_picker.rs`: the Theme picker (`theme.choose`), a value step of
 //!   the palette that previews each Theme in the window.
+//! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
+//!   coming back when neno starts.
 //! - `login.rs`: the Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
+//! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
+//! - `run_again.rs`: "Run Recipe commands again".
+//! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
+//!   paths typed into that Tab's Session (Drops).
+//! - `terminate.rs`: terminating a Tab's Session, and showing where the
+//!   config file is.
 
 mod login;
 mod palette;
+mod recipes;
+mod restore;
+mod run_again;
 mod tabs;
+mod terminate;
 mod theme_picker;
 mod title_bar;
 mod value_step;
 
 mod alerts;
 mod clipboard;
+mod drops;
+
+pub(crate) use drops::DropDone;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,9 +52,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::AttachedSession;
-use neno_client_core::config::Host;
+use neno_client_core::config::{Host, Recipe};
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::ssh::Prompter;
+use neno_client_core::workspace::SavedConnection;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
@@ -48,6 +64,7 @@ use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_theme::{Theme, ThemeCatalogue};
 use neno_vt::DefaultColors;
 
+use super::approvals::RecipeApprovals;
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
@@ -61,8 +78,13 @@ use super::view::{Source, View};
 use clipboard::ClipboardState;
 use login::{Asking, Waiting};
 use palette::Palette;
+pub use palette::PaletteHost;
+use restore::Restore;
 use tabs::NewTabMenu;
+use terminate::WindowDialog;
 use theme_picker::ThemePick;
+
+pub use recipes::RecipeAnswer;
 
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
@@ -91,6 +113,16 @@ pub enum WindowRequest {
     /// The window changed the config file (the Theme picker kept a Theme):
     /// read it now, and give every window the result.
     ConfigSaved,
+    /// Open this Host's window, or bring it forward if it has one (chosen
+    /// in the command palette).
+    OpenHost(Host),
+    /// Open the Recipe with this name (`recipe.open.<name>`, "Open
+    /// recipe…"): it may use other Hosts' windows.
+    OpenRecipe(String),
+    /// The user answered the approval of the Recipe opened `opening`th
+    /// ([`Client`](super::Client) numbers them): the other windows' parts
+    /// of it go on by the same answer ([`Connection::recipe_answered`]).
+    RecipeAnswered { opening: u64, answer: RecipeAnswer },
 }
 
 /// How far the window got in reaching its Host: `Connected` from the
@@ -140,8 +172,6 @@ pub struct Connection {
     previewing: Option<Theme>,
     /// Every Theme by name, for the Theme picker.
     themes: ThemeCatalogue,
-    /// The config file, which the Theme picker writes.
-    config_path: Option<PathBuf>,
     /// The Theme the Host's own entry names, if any.
     host_theme: Option<String>,
     /// The Theme picker's progress, while it is open.
@@ -161,12 +191,22 @@ pub struct Connection {
     theme_problem: Option<String>,
     /// The Tab whose Session the open rename dialog renames.
     renaming: Option<u64>,
+    /// The open dialog that isn't the rename dialog: Terminate's
+    /// confirmation, or the config file's location.
+    dialog: Option<WindowDialog>,
+    /// The config file, once the window is configured (the Theme picker
+    /// writes it).
+    config_path: Option<PathBuf>,
     /// The open new-tab menu.
     menu: Option<NewTabMenu>,
     /// How many new-tab menus were opened (to drop a late Session list).
     menus: u64,
     /// The open command palette.
     palette: Option<Palette>,
+    /// How many palettes were opened (to drop a late Session list).
+    palettes: u64,
+    /// The other Hosts the palette offers.
+    hosts: Vec<PaletteHost>,
     /// The items most recently run from the palette.
     recent: RecentList,
     /// The banners shown for failures, numbered from here.
@@ -182,9 +222,29 @@ pub struct Connection {
     clipboard: ClipboardState,
     /// What the window asks of the app, until it takes it.
     requests: Vec<WindowRequest>,
+    /// The Tabs the Workspace restores, until the Host is reached.
+    restore: Option<Restore>,
     /// Whether the window has the keyboard focus: the user is looking at
     /// its active Tab.
     focused: bool,
+    /// Drops: the Host's Transfer queue, the open Drop question.
+    drops: drops::DropState,
+    /// Recipes' parts on this Host that haven't finished.
+    recipe_parts: Vec<recipes::RecipePart>,
+    next_part: u64,
+    /// The approvals of Recipes' commands (the Workspace state file's).
+    approvals: RecipeApprovals,
+    /// The part whose approval dialog is shown, and the dialog's title.
+    approving: Option<(u64, String)>,
+    /// The window has nothing left to show: a Recipe's opening was
+    /// cancelled in a window that had no Tab.
+    close_requested: bool,
+    /// What "Open recipe…" lists: the config file's Recipes.
+    recipes: Vec<value_step::StepItem>,
+    /// The config file's Recipes, for "Run Recipe commands again".
+    recipe_book: Vec<Recipe>,
+    /// The run-again dialog on screen.
+    run_again: Option<run_again::RunAgain>,
 }
 
 impl Connection {
@@ -231,7 +291,6 @@ impl Connection {
             look: look.clone(),
             previewing: None,
             themes: ThemeCatalogue::bundled(),
-            config_path: None,
             host_theme: None,
             theme_pick: None,
             grid,
@@ -243,9 +302,13 @@ impl Connection {
             config_problem: None,
             theme_problem: None,
             renaming: None,
+            dialog: None,
+            config_path: None,
             menu: None,
             menus: 0,
             palette: None,
+            palettes: 0,
+            hosts: Vec::new(),
             recent: RecentList::in_memory(),
             next_banner: title_bar::FIRST_FAILURE_BANNER,
             cursor: None,
@@ -253,7 +316,17 @@ impl Connection {
             field_paste: None,
             clipboard: ClipboardState::default(),
             requests: Vec::new(),
+            restore: None,
             focused: true,
+            drops: drops::DropState::default(),
+            recipe_parts: Vec::new(),
+            next_part: 1,
+            approvals: RecipeApprovals::in_memory(),
+            approving: None,
+            close_requested: false,
+            recipes: Vec::new(),
+            recipe_book: Vec::new(),
+            run_again: None,
             host,
         };
         connection
@@ -267,6 +340,23 @@ impl Connection {
         surface.enable_ime(connection.view.first_cell());
         surface.request_redraw();
         connection.watch_state();
+        connection
+    }
+
+    /// Opens `host`'s window as the Workspace saved it (`saved`): once
+    /// the Host is reached, its Tabs attach their Sessions again (an
+    /// Interrupted one Recovers), and the Tab that was shown is shown.
+    /// Without Tabs to restore, it opens as [`Connection::open`] does.
+    pub fn restore(
+        core: &Core,
+        host: Host,
+        saved: &SavedConnection,
+        fonts: Fonts,
+        look: &Look,
+        surface: &mut dyn Surface,
+    ) -> Connection {
+        let mut connection = Connection::open(core, host, fonts, look, surface);
+        connection.restore = Restore::of(saved);
         connection
     }
 
@@ -299,11 +389,13 @@ impl Connection {
         if *config.themes() != self.themes {
             self.themes = config.themes().clone();
         }
-        self.config_path = Some(config.live().path().to_owned());
         self.host_theme = config
             .config()
             .host(&self.host.name)
             .and_then(|host| host.theme.clone());
+        self.recipes = recipes::recipe_items(config.config());
+        self.config_path = Some(config.live().path().to_owned());
+        self.recipe_book = config.config().recipes.clone();
         self.set_look(
             &Look::for_host(config.config(), config.themes(), &self.host.name),
             surface,
@@ -323,6 +415,14 @@ impl Connection {
     /// Without it, the window keeps a list of its own in memory.
     pub fn use_recent_list(&mut self, recent: RecentList) {
         self.recent = recent;
+    }
+
+    /// The Hosts the command palette offers besides this window's own:
+    /// choosing one opens or focuses its window
+    /// ([`WindowRequest::OpenHost`]). The app sets them whenever Hosts'
+    /// windows open or close, and when the config file changes.
+    pub fn set_hosts(&mut self, hosts: Vec<PaletteHost>) {
+        self.hosts = hosts;
     }
 
     /// Why the config file as saved isn't in effect, if it isn't.
@@ -439,6 +539,12 @@ impl Connection {
                 }
                 Next::Open
             }
+            Event::FilesDropped { x, y, paths, .. } => {
+                // Shift+drop (a Transfer into the Session's directory) is
+                // ticket 35's; until then it Drops too.
+                self.files_dropped(x, y, paths, surface);
+                Next::Open
+            }
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
@@ -523,9 +629,31 @@ impl Connection {
                     result: Err(error),
                 } => self.attach_failed(tab, &error, surface),
                 Message::Sessions { menu, result } => self.listed(menu, result, surface),
+                Message::PaletteSessions { palette, result } => {
+                    self.palette_listed(palette, result);
+                }
+                Message::Restorable(result) => self.restore_tabs(result, surface),
+                Message::Dropped(done) => self.dropped(done, surface),
+                Message::RecipeSessions {
+                    part,
+                    sessions,
+                    error,
+                } => self.recipe_sessions(part, sessions, error, surface),
+                Message::TerminateChecked {
+                    tab,
+                    session_id,
+                    result,
+                } => self.terminate_checked(tab, session_id, result, surface),
+                Message::Terminated { tab, result } => self.terminated(tab, result, surface),
+                Message::RecipeChecked {
+                    part,
+                    runs_commands,
+                } => self.recipe_checked(part, runs_commands, surface),
             }
         }
         let next = self.read_sessions(surface);
+        // An approval waits for the dialog or menu that was in its way.
+        self.show_approval(surface);
         // The commands that apply may have changed.
         self.sync_palette(surface);
         // A Tab that went may have taken its rename dialog with it.
@@ -536,6 +664,7 @@ impl Connection {
     /// Closes the window: every Session is detached and keeps running on
     /// the Host. The work finishes on the client core.
     pub fn close(mut self) -> Closing {
+        self.cancel_recipe_parts();
         let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
         // Questions still open are declined.
         self.asking = None;
@@ -617,7 +746,18 @@ impl Connection {
             }
             ids::TAB_NEXT => self.cycle_tabs(1, surface),
             ids::TAB_PREVIOUS => self.cycle_tabs(-1, surface),
-            _ => {}
+            ids::SESSION_TERMINATE => {
+                if let Some(active) = self.active {
+                    self.terminate(active);
+                }
+            }
+            ids::CONFIG_SHOW_PATH => self.show_config_path(surface),
+            ids::RECIPE_RUN_AGAIN => self.run_recipe_again(surface),
+            other => {
+                if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
+                    self.request_recipe(recipe);
+                }
+            }
         }
         Next::Open
     }
@@ -628,10 +768,13 @@ impl Connection {
     fn command_context(&self) -> Context {
         Context {
             host_connected: self.state == ConnectionState::Connected,
-            // Control (ticket 29), Moves (30) and Recipes (recipes 07) fill
-            // in the rest.
+            // Moves (30) fill in the rest.
             tab: self.active_tab().map(|tab| TabContext {
                 session_name: tab.name().map(str::to_owned),
+                read_only: tab
+                    .session()
+                    .is_some_and(|session| session.is_attached() && !session.in_control()),
+                recipe_tab: self.recipe_tab().is_some(),
                 ..TabContext::default()
             }),
         }
@@ -729,8 +872,12 @@ impl Connection {
         let mut lost = Vec::new();
         let mut clipboard_writes = Vec::new();
         let mut alerts = Vec::new();
+        let mut ran_again = Vec::new();
         for tab in &mut self.tabs {
             let mut changes = tab.read_events(deadline, &self.colors);
+            if let Some(result) = changes.ran_again.take() {
+                ran_again.push((tab.id, result));
+            }
             if !changes.alerts.is_empty() {
                 alerts.push((tab.id, std::mem::take(&mut changes.alerts)));
             }
@@ -755,6 +902,9 @@ impl Connection {
         }
         for (tab, alerts) in alerts {
             labels |= self.alerted(tab, &alerts);
+        }
+        for (tab, result) in ran_again {
+            self.ran_again(tab, result, surface);
         }
         if more {
             // Read the rest after the next frame.
