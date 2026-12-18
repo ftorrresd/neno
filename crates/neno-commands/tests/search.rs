@@ -40,6 +40,15 @@ fn matching_ignores_case_and_spaces_in_the_query() {
 }
 
 #[test]
+fn matching_ignores_accents_either_way() {
+    let found = fuzzy_match("rose pine", "Rosé Pine Dawn").expect("rose finds Rosé");
+    // The é is two bytes.
+    assert_eq!(found.positions, vec![0, 1, 2, 3, 6, 7, 8, 9]);
+    assert!(fuzzy_match("frappe", "Catppuccin Frappé").is_some());
+    assert!(fuzzy_match("ROSÉ", "Rose").is_some());
+}
+
+#[test]
 fn an_empty_query_matches_everything() {
     let found = fuzzy_match("", "Copy").unwrap();
     assert_eq!(found.positions, Vec::<usize>::new());

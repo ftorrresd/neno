@@ -121,11 +121,26 @@ fn bonus(prev: Option<char>, c: char) -> i32 {
     }
 }
 
+/// `c` lower-cased, and a Latin letter with an accent as the plain letter,
+/// so that "rose" finds "Rosé Pine" and "frappe" "Catppuccin Frappé".
 fn fold(c: char) -> char {
     let mut lower = c.to_lowercase();
-    match (lower.next(), lower.next()) {
+    let lower = match (lower.next(), lower.next()) {
         (Some(l), None) => l,
         _ => c,
+    };
+    match lower {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+        'ì'..='ï' | 'ī' | 'į' => 'i',
+        'ñ' | 'ń' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ő' => 'o',
+        'ś' | 'š' => 's',
+        'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        other => other,
     }
 }
 
