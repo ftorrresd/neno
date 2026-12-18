@@ -224,6 +224,9 @@ enum Step {
     Failed(AuthOutcome, Option<MethodSet>),
     /// Offered nothing new: an earlier method offered the same keys.
     Skipped,
+    /// Didn't log in, and left the connection unfit for another method:
+    /// the user gave no answer, and the Host's refusal never came.
+    Ended(AuthOutcome),
 }
 
 impl Step {
@@ -334,6 +337,17 @@ impl Login<'_> {
                         continue 'methods;
                     }
                     Step::Skipped => {}
+                    Step::Ended(outcome) => {
+                        attempts.push(AuthAttempt {
+                            method: method.clone(),
+                            outcome,
+                        });
+                        return Err(SshError::AuthenticationFailed {
+                            user: target.user.clone(),
+                            host: target.address(),
+                            attempts,
+                        });
+                    }
                     Step::Failed(outcome, remaining) => {
                         attempts.push(AuthAttempt {
                             method: method.clone(),
@@ -658,13 +672,25 @@ impl Login<'_> {
                     }
                 }
             };
-            response = within(
+            let reply = within(
                 target,
                 self.timed_out,
                 self.handle
                     .authenticate_keyboard_interactive_respond(answers),
             )
-            .await??;
+            .await;
+            response = match reply {
+                Ok(Ok(response)) => response,
+                // The user gave no answer: that is the outcome, whether or
+                // not the Host's refusal arrives (a PAM failure delay can
+                // outlast the timeout). Calling it a network error would
+                // reconnect and ask the user again.
+                Err(_) | Ok(Err(_)) if cancelled => {
+                    return Ok(Step::Ended(AuthOutcome::Cancelled));
+                }
+                Ok(Err(error)) => return Err(error.into()),
+                Err(error) => return Err(error),
+            };
         }
         Err(russh::Error::Inconsistent.into())
     }
