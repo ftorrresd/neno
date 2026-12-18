@@ -4,7 +4,8 @@
 //! has them now (after a reboot, say, when Recovery ran nothing).
 //!
 //! - **When it applies.** Only in a Tab whose Session records a Recipe and
-//!   Tab that are still in the config file, with the Host connected and
+//!   Tab that are still in the config file, that Tab still on this
+//!   window's Host, with the Host connected and
 //!   the window in Control ([`Connection::recipe_tab`] fills the command
 //!   context).
 //! - **Approval.** The same rule as opening the Recipe: unless this exact
@@ -42,11 +43,15 @@ pub(super) struct RunAgain {
 
 impl Connection {
     /// The Recipe and Tab of the config file that the active Tab's Session
-    /// records, if both still exist.
+    /// records, if both still exist and that Tab is still on this window's
+    /// Host (moved to another, its commands are meant for that Host).
     pub(super) fn recipe_tab(&self) -> Option<(&Recipe, &str)> {
         let link = self.active_tab()?.session()?.recipe()?;
         let recipe = self.recipe_book.iter().find(|r| r.name == link.recipe)?;
-        let tab = recipe.tabs.iter().find(|tab| tab.name == link.tab)?;
+        let tab = recipe
+            .tabs
+            .iter()
+            .find(|tab| tab.name == link.tab && tab.host == self.host.name)?;
         Some((recipe, tab.name.as_str()))
     }
 

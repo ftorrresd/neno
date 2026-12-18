@@ -1204,6 +1204,12 @@ fn run_again_applies_only_in_a_tab_whose_recipe_and_tab_are_still_configured() {
     // It is back with the Recipe.
     reload(&mut app, &build_config("", 2, "/tmp"));
     assert!(palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
+    // Not once the Recipe's Tab moved to another Host: its commands are
+    // meant for that Host now, not this Session.
+    let moved =
+        build_config("", 2, "/tmp").replacen("name = \"dev\"", "name = \"dev\"\nhost = \"lab\"", 1);
+    reload(&mut app, &moved);
+    assert!(!palette_titles(&mut app, "web").contains(&RUN_AGAIN.to_owned()));
 }
 
 #[test]
