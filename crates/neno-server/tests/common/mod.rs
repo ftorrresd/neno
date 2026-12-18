@@ -483,7 +483,7 @@ pub fn screen_of(bytes: &[u8]) -> String {
 pub fn screen_of_size(bytes: &[u8], cols: u16, rows: u16) -> String {
     let mut terminal = neno_vt::Terminal::new(cols, rows).unwrap();
     terminal.write(bytes);
-    terminal.screen_text().unwrap()
+    terminal.text_with_scrollback().unwrap()
 }
 
 /// Polls `check` until it returns `Some`, or panics after [`TIMEOUT`].

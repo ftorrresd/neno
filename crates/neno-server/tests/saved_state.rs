@@ -284,7 +284,7 @@ fn the_export_recreates_the_saved_terminal_with_its_resizes() {
         copy.semantic_digest().unwrap().as_bytes()[..],
         digest.digest[..],
         "the export differs from the worker's terminal; it shows:\n{}",
-        copy.screen_text().unwrap()
+        copy.text_with_scrollback().unwrap()
     );
 }
 

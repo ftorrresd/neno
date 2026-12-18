@@ -128,7 +128,7 @@ impl Client {
 
     fn screen(&self) -> String {
         match self.replica.terminal() {
-            Some(terminal) => terminal.screen_text().unwrap(),
+            Some(terminal) => terminal.text_with_scrollback().unwrap(),
             None => String::new(),
         }
     }

@@ -59,7 +59,7 @@ fn a_replica_follows_a_snapshot_with_the_events_after_it() {
         }
         replica.apply(&output(11, b"echo")).unwrap();
 
-        let screen = replica.terminal().unwrap().screen_text().unwrap();
+        let screen = replica.terminal().unwrap().text_with_scrollback().unwrap();
         assert_eq!(screen, "$ ls\nfile\n$ echo", "{method:?}");
         assert_eq!(replica.position(), Some((1, 11)));
         let attach = replica.attach("s", 0, 0);
