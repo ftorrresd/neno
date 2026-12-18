@@ -27,6 +27,11 @@ pub(super) struct ConfigFile {
     /// matter. Default: `"Tokyo Night"`. The examples are the Themes
     /// bundled with neno. Saving a new Theme repaints every open Tab,
     /// scrollback included; colours that programs set themselves stay.
+    /// Your own Themes are files in the themes folder next to this file
+    /// (`themes/`): `<name>.toml` in neno's format (`$defs.ThemeFile`), or
+    /// a Ghostty theme file as downloaded, named after the whole file name.
+    /// A Theme there replaces a bundled Theme of the same name, and is
+    /// applied again whenever its file is saved.
     #[schemars(
         schema_with = "super::theme::schema",
         extend("default" = neno_theme::DEFAULT_THEME)
@@ -133,6 +138,17 @@ pub(super) struct HostEntry {
     /// Host you don't trust.
     #[schemars(extend("default" = true))]
     pub clipboard_write: Option<bool>,
+    /// This Host's own Theme, by name, like the top-level `theme`: its
+    /// window, chrome included, is drawn in it, so that a Host such as
+    /// production looks different from every other. Default: the
+    /// top-level `theme`. For a Host that is only an alias in
+    /// ~/.ssh/config, an entry holding just this (`[hosts.prod]`,
+    /// `theme = "..."`) is enough.
+    // `default`: `schema_with` hides the `Option`, which would make the
+    // key required in the schema.
+    #[serde(default)]
+    #[schemars(schema_with = "super::theme::schema")]
+    pub theme: Option<String>,
 }
 
 /// One Recipe: its Tabs, and the Host they open on unless they name

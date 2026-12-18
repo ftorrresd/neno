@@ -15,12 +15,14 @@ use std::time::{Duration, Instant};
 use common::keys::{ctrl_shift, typing};
 use common::local::LocalHost;
 use neno::app::{Client, Connector, Desktop, RecentList, Surface};
-use neno_client_core::bridge::{BridgeOptions, ClientIdentity};
+use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::Host;
 use neno_client_core::workspace::{SavedConnection, SavedTab, Workspace};
 use neno_commands::{ItemKey, RecentItems};
 use neno_platform::{Event, WindowId, WindowOptions};
+use neno_render::ui::{NoticeHit, PointerButton, PointerEvent};
 use neno_render::{Damage, Fonts, Frame};
+use neno_vt::Mods;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -97,8 +99,12 @@ struct App {
 
 impl App {
     fn start(host: &LocalHost, file: &Path, hosts: &[&str]) -> App {
+        App::start_with(host.launcher(), file, hosts)
+    }
+
+    fn start_with(launcher: Launcher, file: &Path, hosts: &[&str]) -> App {
         let connector = Connector::Local {
-            launcher: host.launcher(),
+            launcher,
             options: BridgeOptions {
                 client: ClientIdentity::new("desk"),
                 request_timeout: TIMEOUT,
@@ -215,6 +221,41 @@ impl App {
                 .and_then(|id| app.client.connection(id))
                 .is_some_and(|c| c.attached_tabs() == count)
         });
+    }
+
+    /// Clicks the first button of the banner shown first in `id`.
+    fn press_banner_button(&mut self, id: WindowId) {
+        let layout = self.client.connection_mut(id).unwrap().layout();
+        let banner = &layout.banners[0];
+        let rect = banner.rect();
+        let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+        let x = (rect.x..rect.x + rect.width)
+            .map(f64::from)
+            .find(|&x| matches!(banner.hit(x, y), Some(NoticeHit::Action(_))))
+            .expect("a button");
+        for event in [
+            PointerEvent::Moved { x, y },
+            PointerEvent::Pressed {
+                x,
+                y,
+                button: PointerButton::Left,
+                time: Duration::from_secs(1),
+            },
+            PointerEvent::Released {
+                x,
+                y,
+                button: PointerButton::Left,
+            },
+        ] {
+            self.event(
+                id,
+                Event::Pointer {
+                    event,
+                    mods: Mods::empty(),
+                    scroll: None,
+                },
+            );
+        }
     }
 
     /// Closes every window and waits for the app to end.
@@ -449,4 +490,54 @@ fn with_nothing_to_restore_neno_starts_with_the_host_picker() {
     let app = App::start(&host, &state.file(), &[]);
     assert!(app.client.picker_window().is_some());
     assert_eq!(app.client.window_count(), 1);
+}
+
+#[test]
+fn a_host_that_cannot_be_reached_at_start_keeps_its_tabs_until_it_is() {
+    let host = LocalHost::new();
+    let state = State::new();
+    let session = host.create_session("kept");
+    state.write(vec![saved("lab", &[&session], 0)]);
+    // The Host can't be reached while `down` exists.
+    let down = state.dir.path().join("down");
+    std::fs::write(&down, "").unwrap();
+    let script = state.dir.path().join("bridge.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n[ -e '{}' ] && exit 1\nexec '{}' \"$@\"\n",
+            down.display(),
+            common::local::server_bin().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Launcher::Local { env, .. } = host.launcher() else {
+        unreachable!("a local Host");
+    };
+    let launcher = Launcher::Local {
+        program: script,
+        env,
+    };
+
+    let mut app = App::start_with(launcher, &state.file(), &[]);
+    let lab = app.window("lab");
+    app.wait_until("a button to connect again", |app| {
+        app.client
+            .connection(lab)
+            .is_some_and(|c| !c.ui().banners().is_empty())
+    });
+    assert_eq!(app.saved("lab"), saved("lab", &[&session], 0));
+    assert_eq!(
+        state.workspace().connections,
+        vec![saved("lab", &[&session], 0)]
+    );
+
+    std::fs::remove_file(&down).unwrap();
+    app.press_banner_button(lab);
+    app.wait_for_tabs("lab", 1);
+    assert_eq!(app.tab_labels("lab"), ["kept"]);
+    assert_eq!(app.saved("lab"), saved("lab", &[&session], 0));
+    app.quit();
 }

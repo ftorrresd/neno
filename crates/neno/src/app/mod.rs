@@ -67,6 +67,7 @@ mod host_picker;
 mod input;
 mod look;
 mod notify;
+mod prompts;
 mod recent;
 mod surface;
 mod tab;

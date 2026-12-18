@@ -80,11 +80,16 @@ impl Connection {
         self.tabs.iter().filter(|tab| tab.is_attached()).count()
     }
 
-    /// The Host is reached: a restored window first asks which of its
-    /// Sessions are still there; any other opens a Tab on a new Session.
+    /// The Host is reached for the first time (a reconnect isn't): a
+    /// restored window first asks which of its Sessions are still there;
+    /// any other without a Tab opens one on a new Session. A restored
+    /// Host that can't be reached at start keeps its Tabs to restore
+    /// until its Connection gets through.
     pub(super) fn reached(&mut self, surface: &mut dyn Surface) {
         if self.restore.is_none() {
-            self.open_new_tab(surface);
+            if self.tabs.is_empty() {
+                self.open_new_tab(surface);
+            }
             return;
         }
         let Link::Connected(link) = &self.link else {

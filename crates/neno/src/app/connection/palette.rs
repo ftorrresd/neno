@@ -10,15 +10,29 @@
 //! ([`neno_render::ui::WindowUi::key`]).
 //!
 //! Adding results (Tabs, Sessions, Hosts: command-palette 03) means more
-//! candidates in `palette_results`; a command with a value step
-//! (command-palette 04) continues in the same box instead of running at
-//! once in `palette_outcome`.
+//! candidates in `palette_results`.
+//!
+//! A command with a value step (Rename session; later Upload…, Download…,
+//! Theme…, Open recipe…) continues in the same box: its step replaces the
+//! results ([`super::value_step`]), Enter gives the command the value and
+//! Esc goes back to the results. Run by its key, the command opens the box
+//! at its step, and Esc closes it. A command's ticket serves its step by
+//! adding the command to [`serves_step`] and arms to `step_form` (what it
+//! starts with), `step_confirmed` (what the value does) and, for a list
+//! that previews, `step_moved` and `step_left` (undo the preview).
 
-use neno_commands::{CommandId, Context, ItemKey, ids, search};
+use neno_commands::{CommandId, Context, ItemKey, ValueStep, ids, search};
 use neno_render::ui::{ListPicker, PickerItem, PickerOutcome, PickerPlacement};
 
 use super::super::surface::Surface;
+use super::value_step::{Step, StepForm, StepOutcome};
 use super::{Connection, Next};
+
+/// Whether the Client asks for this command's value in the palette's box.
+/// Commands with a value step whose ticket isn't built yet run as before.
+pub(super) fn serves_step(id: &CommandId) -> bool {
+    id.as_str() == ids::SESSION_RENAME
+}
 
 /// The search field's placeholder.
 const PLACEHOLDER: &str = "Search commands";
@@ -33,6 +47,8 @@ pub(super) struct Palette {
     context: Context,
     /// The command each row runs, in row order.
     rows: Vec<CommandId>,
+    /// The value step shown instead of the results.
+    step: Option<Step>,
 }
 
 impl Connection {
@@ -46,16 +62,149 @@ impl Connection {
         // It replaces any other dialog or menu.
         self.renaming = None;
         self.menu = None;
-        let (items, rows) = self.palette_results("");
+        self.show_results("", None, surface);
+    }
+
+    /// Opens the box on its results for `query`, `highlight`'s row
+    /// highlighted if it is there.
+    fn show_results(
+        &mut self,
+        query: &str,
+        highlight: Option<&CommandId>,
+        surface: &mut dyn Surface,
+    ) {
+        let (items, rows) = self.palette_results(query);
         let mut picker = ListPicker::with_search(PLACEHOLDER);
+        if let Some(field) = picker.search_mut() {
+            field.set_text(query);
+        }
         set_results(&mut picker, items);
+        if let Some(row) = highlight.and_then(|id| rows.iter().position(|r| r == id)) {
+            picker.set_selected(row);
+        }
         self.palette = Some(Palette {
-            query: String::new(),
+            query: query.to_owned(),
             context: self.command_context(),
             rows,
+            step: None,
         });
         self.view.ui_mut().open_picker(picker, PickerPlacement::Top);
         surface.request_redraw();
+    }
+
+    /// Asks for `id`'s value in the box, in place of the results (whose
+    /// query was `back_to`), or opened at the step by the command's key.
+    pub(super) fn open_step(
+        &mut self,
+        id: CommandId,
+        back_to: Option<String>,
+        surface: &mut dyn Surface,
+    ) {
+        let Some(value_step) = self
+            .commands
+            .registry()
+            .get(id.as_str())
+            .and_then(|command| command.value_step().cloned())
+        else {
+            return;
+        };
+        let Some((prompt, form)) = self.step_form(&id, &value_step) else {
+            return;
+        };
+        self.renaming = None;
+        self.menu = None;
+        let (step, picker) = Step::new(id, prompt, form, back_to, self.active);
+        let context = self.command_context();
+        self.palette = Some(Palette {
+            query: String::new(),
+            context,
+            rows: Vec::new(),
+            step: Some(step),
+        });
+        self.view.ui_mut().open_picker(picker, PickerPlacement::Top);
+        surface.request_redraw();
+    }
+
+    /// What `id`'s step asks and starts with, if the Client serves it now.
+    fn step_form(&self, id: &CommandId, step: &ValueStep) -> Option<(String, StepForm)> {
+        match (id.as_str(), step) {
+            (ids::SESSION_RENAME, ValueStep::Text { prompt, .. }) => Some((
+                prompt.clone(),
+                StepForm::Text {
+                    initial: step.initial_text(&self.command_context()),
+                },
+            )),
+            _ => None,
+        }
+    }
+
+    /// Gives the step's command its value. The error, for the user, keeps
+    /// the step open.
+    fn step_confirmed(&mut self, step: &Step, value: &str) -> Result<(), String> {
+        match step.command.as_str() {
+            ids::SESSION_RENAME => match step.tab {
+                Some(tab) => self.rename_session(tab, value),
+                None => Err("There is no Tab to rename.".to_owned()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// The highlight of a previewing list step moved to `value`.
+    fn step_moved(&mut self, step: &Step, value: &str, surface: &mut dyn Surface) {
+        // The Theme picker (themes 06) previews the Theme here.
+        let _ = (step, value, surface);
+    }
+
+    /// The step was left without a value (Esc, or the box closed): undo
+    /// what its moves did.
+    fn step_left(&mut self, step: &Step, surface: &mut dyn Surface) {
+        // The Theme picker (themes 06) puts the old Theme back here.
+        let _ = (step, surface);
+    }
+
+    /// What the step's user did.
+    fn step_outcome(
+        &mut self,
+        mut step: Step,
+        outcome: PickerOutcome,
+        surface: &mut dyn Surface,
+    ) -> Next {
+        let result = match self.view.ui().picker() {
+            Some(picker) => step.outcome(outcome, picker),
+            None => StepOutcome::Back,
+        };
+        match result {
+            StepOutcome::None => self.keep_step(step),
+            StepOutcome::Moved(value) => {
+                self.step_moved(&step, &value, surface);
+                self.keep_step(step);
+            }
+            StepOutcome::Confirmed(value) => match self.step_confirmed(&step, &value) {
+                Ok(()) => self.close_palette(surface),
+                Err(error) => {
+                    if let Some(picker) = self.view.ui_mut().picker_mut() {
+                        step.set_error(Some(error), picker);
+                    }
+                    self.keep_step(step);
+                    surface.request_redraw();
+                }
+            },
+            StepOutcome::Back => {
+                self.step_left(&step, surface);
+                match &step.back_to {
+                    Some(query) => self.show_results(query, Some(&step.command), surface),
+                    None => self.close_palette(surface),
+                }
+            }
+        }
+        Next::Open
+    }
+
+    fn keep_step(&mut self, step: Step) {
+        if let Some(palette) = &mut self.palette {
+            palette.step = Some(step);
+        }
     }
 
     /// What the palette's user did.
@@ -64,17 +213,32 @@ impl Connection {
         outcome: PickerOutcome,
         surface: &mut dyn Surface,
     ) -> Next {
+        if let Some(step) = self.palette.as_mut().and_then(|p| p.step.take()) {
+            return self.step_outcome(step, outcome, surface);
+        }
         match outcome {
             PickerOutcome::Accepted(index) => {
-                let Some(id) = self
-                    .palette
-                    .as_ref()
-                    .and_then(|palette| palette.rows.get(index).cloned())
-                else {
+                let Some((id, query)) = self.palette.as_ref().and_then(|palette| {
+                    Some((palette.rows.get(index)?.clone(), palette.query.clone()))
+                }) else {
                     return Next::Open;
                 };
-                self.close_palette(surface);
                 self.recent.record(ItemKey::command(id.as_str()));
+                let has_step = self
+                    .commands
+                    .registry()
+                    .get(id.as_str())
+                    .is_some_and(|command| command.value_step().is_some());
+                if has_step && serves_step(&id) {
+                    // `run_command` checks it can run: it may not, now.
+                    self.close_palette(surface);
+                    let next = self.run_command(&id, surface);
+                    if let Some(step) = self.palette.as_mut().and_then(|p| p.step.as_mut()) {
+                        step.back_to = Some(query);
+                    }
+                    return next;
+                }
+                self.close_palette(surface);
                 self.run_command(&id, surface)
             }
             PickerOutcome::Cancelled => {
@@ -98,6 +262,10 @@ impl Connection {
             self.palette = None;
             return;
         };
+        if palette.step.is_some() {
+            self.sync_step(surface);
+            return;
+        }
         let context = self.command_context();
         if query == palette.query && context == palette.context {
             return;
@@ -110,12 +278,41 @@ impl Connection {
             query,
             context,
             rows,
+            step: None,
         });
         surface.request_redraw();
     }
 
-    fn close_palette(&mut self, surface: &mut dyn Surface) {
-        if self.palette.take().is_some() {
+    /// A list step searches again after typing; a step whose Tab went
+    /// closes.
+    fn sync_step(&mut self, surface: &mut dyn Surface) {
+        let Some(mut step) = self.palette.as_mut().and_then(|p| p.step.take()) else {
+            return;
+        };
+        if let Some(tab) = step.tab
+            && !self.tabs.iter().any(|t| t.id == tab)
+        {
+            self.keep_step(step);
+            self.close_palette(surface);
+            return;
+        }
+        let outcome = match self.view.ui_mut().picker_mut() {
+            Some(picker) if step.is_list() => step.sync(picker),
+            _ => StepOutcome::None,
+        };
+        if let StepOutcome::Moved(value) = outcome {
+            self.step_moved(&step, &value, surface);
+            surface.request_redraw();
+        }
+        self.keep_step(step);
+    }
+
+    /// Closes the box; a step in it is left without a value.
+    pub(super) fn close_palette(&mut self, surface: &mut dyn Surface) {
+        if let Some(palette) = self.palette.take() {
+            if let Some(step) = &palette.step {
+                self.step_left(step, surface);
+            }
             self.view.ui_mut().close_overlay();
             surface.request_redraw();
         }

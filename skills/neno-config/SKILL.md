@@ -1,6 +1,6 @@
 ---
 name: neno-config
-description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes, key bindings and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for another colour theme or terminal font or font size, asks for a Recipe that opens a set of Tabs and runs commands in them, asks to change which keys run neno's commands (such as "open the palette with Ctrl+P"), or when neno reports a problem in its config file.
+description: Edit the config file of neno, the terminal whose shells live on remote Hosts, to add, change or remove Hosts, Recipes, key bindings and settings. Use when the user asks to change neno's configuration (such as "add host dev"), asks for another colour theme or terminal font or font size, asks for a Host's window to look different (such as "make prod red"), asks to add or write a colour theme of their own (a Ghostty theme file or colours they describe), asks for a Recipe that opens a set of Tabs and runs commands in them, asks to change which keys run neno's commands (such as "open the palette with Ctrl+P"), or when neno reports a problem in its config file.
 ---
 
 # Editing neno's configuration
@@ -70,6 +70,7 @@ theme = "Catppuccin Latte"
 ```
 
 - `neno config schema` lists the Themes bundled with neno as the examples of `theme`. Copy a name from there: case doesn't matter, accents do (`"Rosé Pine"`). For a family the user names without a variant ("Gruvbox", "Catppuccin"), ask which variant, or pick the dark one for a dark request and the light one for a light request.
+- For a Theme that isn't bundled (one the user found online, or colours they describe), or to adjust a bundled one, write a Theme file: read [themes.md](themes.md) first.
 - `theme` and `bold-is-bright` are top-level keys: write them above the file's first `[table]` line, where TOML puts keys that belong to no table.
 - `bold-is-bright = true` draws bold text in the first eight terminal colours in their bright versions, as many older terminals do. Without it, bold text keeps its colour.
 
@@ -81,6 +82,28 @@ bold-is-bright = true
 ```
 
 - The Theme never follows the desktop's light or dark mode; it changes only when the file does. Colours that programs or shell setups (base16-shell, pywal) set themselves stay on top of it.
+
+### A Theme per Host
+
+A Host's entry can have its own `theme`, so that its window, title bar and Tabs included, looks different from every other, as production should. Hosts without one use the top-level `theme`. Choose one that stands out from the user's default (a light Theme against a dark default, or the reverse) and put it in the Host's entry:
+
+```toml config.toml
+theme = "Tokyo Night"
+
+[hosts.prod]
+address = "prod.example.com"
+theme = "Gruvbox Light Hard"
+```
+
+When the Host is only an alias in `~/.ssh/config`, add an entry holding just the Theme; its connection settings stay in `~/.ssh/config`, which neno never writes:
+
+```toml config.toml
+[hosts.prod]
+theme = "Dracula"
+```
+
+- If the file already has `[hosts.prod]`, add `theme` to that table; a second `[hosts.prod]` is an error.
+- To give the Host the default Theme again, delete its `theme` line (and the entry, if nothing else is left in it and the Host is in `~/.ssh/config`).
 
 ## Font
 
