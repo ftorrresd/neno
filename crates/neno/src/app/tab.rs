@@ -117,6 +117,14 @@ impl Tab {
             .filter(|session| session.is_attached())
     }
 
+    /// The Session while it can be shown: attached, or attaching again
+    /// by itself after the link dropped (its last screen stays up).
+    pub fn shown(&mut self) -> Option<&mut AttachedSession> {
+        self.session
+            .as_deref_mut()
+            .filter(|session| session.is_attached() || session.is_reconnecting())
+    }
+
     /// Whether the Session is attached.
     pub fn is_attached(&self) -> bool {
         self.session().is_some_and(AttachedSession::is_attached)

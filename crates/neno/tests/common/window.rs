@@ -36,7 +36,7 @@ pub struct Headless {
 }
 
 impl Headless {
-    fn new(width: u32, height: u32) -> Headless {
+    pub fn new(width: u32, height: u32) -> Headless {
         Headless {
             size: (width, height),
             redraw: false,
@@ -97,6 +97,17 @@ impl Window {
 
     /// A window on `host` (its settings; the Host itself is local).
     pub fn open_on(host: Host, width: u32, height: u32) -> Window {
+        Window::open_with(host, width, height, |core| core)
+    }
+
+    /// A window on `host`, with the client core `adjust` makes of the
+    /// usual one (a reconnect policy, say).
+    pub fn open_with(
+        host: Host,
+        width: u32,
+        height: u32,
+        adjust: impl FnOnce(Core) -> Core,
+    ) -> Window {
         let local = LocalHost::new();
         let launcher = local.launcher();
         let (tx, wakes) = channel();
@@ -115,6 +126,7 @@ impl Window {
             }),
         )
         .expect("start the client core");
+        let core = adjust(core);
         let mut surface = Headless::new(width, height);
         let connection = Connection::open(
             &core,
