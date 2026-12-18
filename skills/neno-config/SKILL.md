@@ -71,6 +71,7 @@ theme = "Catppuccin Latte"
 
 - `neno config schema` lists the Themes bundled with neno as the examples of `theme`. Copy a name from there: case doesn't matter, accents do (`"Rosé Pine"`). For a family the user names without a variant ("Gruvbox", "Catppuccin"), ask which variant, or pick the dark one for a dark request and the light one for a light request.
 - For a Theme that isn't bundled (one the user found online, or colours they describe), or to adjust a bundled one, write a Theme file: read [themes.md](themes.md) first.
+- The user can also pick a Theme in neno itself: the command palette's "Theme…" previews each one and writes this same `theme` setting, at the top level or in the Host's entry.
 - `theme` and `bold-is-bright` are top-level keys: write them above the file's first `[table]` line, where TOML puts keys that belong to no table.
 - `bold-is-bright = true` draws bold text in the first eight terminal colours in their bright versions, as many older terminals do. Without it, bold text keeps its colour.
 

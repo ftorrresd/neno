@@ -61,17 +61,7 @@ impl Look {
     /// The Theme's colours as a terminal's defaults: a replica's, so that
     /// colours programs set still show on top.
     pub fn default_colors(&self) -> DefaultColors {
-        let theme = &self.theme;
-        let mut palette = [Rgb::new(0, 0, 0); 256];
-        for (slot, colour) in palette.iter_mut().zip(theme.palette()) {
-            *slot = rgb(*colour);
-        }
-        DefaultColors {
-            foreground: rgb(theme.foreground()),
-            background: rgb(theme.background()),
-            cursor: Some(rgb(theme.cursor())),
-            palette: Some(palette),
-        }
+        theme_colors(&self.theme)
     }
 
     /// What programs in the Session learn when they ask the terminal: the
@@ -90,6 +80,20 @@ impl Look {
                 Appearance::Dark => neno_proto::Appearance::Dark,
             } as i32,
         }
+    }
+}
+
+/// `theme`'s colours as a terminal's defaults ([`Look::default_colors`]).
+pub(super) fn theme_colors(theme: &Theme) -> DefaultColors {
+    let mut palette = [Rgb::new(0, 0, 0); 256];
+    for (slot, colour) in palette.iter_mut().zip(theme.palette()) {
+        *slot = rgb(*colour);
+    }
+    DefaultColors {
+        foreground: rgb(theme.foreground()),
+        background: rgb(theme.background()),
+        cursor: Some(rgb(theme.cursor())),
+        palette: Some(palette),
     }
 }
 

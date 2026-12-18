@@ -19,7 +19,10 @@
 //! at its step, and Esc closes it. A command's ticket serves its step by
 //! adding the command to [`serves_step`] and arms to `step_form` (what it
 //! starts with), `step_confirmed` (what the value does) and, for a list
-//! that previews, `step_moved` and `step_left` (undo the preview).
+//! that previews, `step_moved` and `step_left` (undo the preview). A
+//! command that asks a second question opens its next step from
+//! `step_confirmed` ([`Connection::show_step`]) and takes Esc there back
+//! to its first step in `step_back` (the Theme picker does both).
 
 use neno_commands::{CommandId, Context, ItemKey, ValueStep, ids, search};
 use neno_render::ui::{ListPicker, PickerItem, PickerOutcome, PickerPlacement};
@@ -31,7 +34,7 @@ use super::{Connection, Next};
 /// Whether the Client asks for this command's value in the palette's box.
 /// Commands with a value step whose ticket isn't built yet run as before.
 pub(super) fn serves_step(id: &CommandId) -> bool {
-    id.as_str() == ids::SESSION_RENAME
+    matches!(id.as_str(), ids::SESSION_RENAME | ids::THEME_CHOOSE)
 }
 
 /// The search field's placeholder.
@@ -114,6 +117,11 @@ impl Connection {
         self.renaming = None;
         self.menu = None;
         let (step, picker) = Step::new(id, prompt, form, back_to, self.active);
+        self.show_step(step, picker, surface);
+    }
+
+    /// Shows `step` in the box, in place of what it showed.
+    pub(super) fn show_step(&mut self, step: Step, picker: ListPicker, surface: &mut dyn Surface) {
         let context = self.command_context();
         self.palette = Some(Palette {
             query: String::new(),
@@ -126,7 +134,7 @@ impl Connection {
     }
 
     /// What `id`'s step asks and starts with, if the Client serves it now.
-    fn step_form(&self, id: &CommandId, step: &ValueStep) -> Option<(String, StepForm)> {
+    fn step_form(&mut self, id: &CommandId, step: &ValueStep) -> Option<(String, StepForm)> {
         match (id.as_str(), step) {
             (ids::SESSION_RENAME, ValueStep::Text { prompt, .. }) => Some((
                 prompt.clone(),
@@ -134,14 +142,21 @@ impl Connection {
                     initial: step.initial_text(&self.command_context()),
                 },
             )),
+            (ids::THEME_CHOOSE, ValueStep::List { .. }) => Some(self.theme_step_form()),
             _ => None,
         }
     }
 
     /// Gives the step's command its value. The error, for the user, keeps
     /// the step open.
-    fn step_confirmed(&mut self, step: &Step, value: &str) -> Result<(), String> {
+    fn step_confirmed(
+        &mut self,
+        step: &Step,
+        value: &str,
+        surface: &mut dyn Surface,
+    ) -> Result<(), String> {
         match step.command.as_str() {
+            ids::THEME_CHOOSE => self.theme_confirmed(step, value, surface),
             ids::SESSION_RENAME => match step.tab {
                 Some(tab) => self.rename_session(tab, value),
                 None => Err("There is no Tab to rename.".to_owned()),
@@ -152,15 +167,23 @@ impl Connection {
 
     /// The highlight of a previewing list step moved to `value`.
     fn step_moved(&mut self, step: &Step, value: &str, surface: &mut dyn Surface) {
-        // The Theme picker (themes 06) previews the Theme here.
-        let _ = (step, value, surface);
+        if step.command.as_str() == ids::THEME_CHOOSE {
+            self.theme_moved(value, surface);
+        }
     }
 
     /// The step was left without a value (Esc, or the box closed): undo
     /// what its moves did.
     fn step_left(&mut self, step: &Step, surface: &mut dyn Surface) {
-        // The Theme picker (themes 06) puts the old Theme back here.
-        let _ = (step, surface);
+        if step.command.as_str() == ids::THEME_CHOOSE {
+            self.theme_left(surface);
+        }
+    }
+
+    /// Esc in a command's second step: whether the command went back to
+    /// its first step itself.
+    fn step_back(&mut self, step: &Step, surface: &mut dyn Surface) -> bool {
+        step.command.as_str() == ids::THEME_CHOOSE && self.theme_back(step, surface)
     }
 
     /// What the step's user did.
@@ -180,7 +203,9 @@ impl Connection {
                 self.step_moved(&step, &value, surface);
                 self.keep_step(step);
             }
-            StepOutcome::Confirmed(value) => match self.step_confirmed(&step, &value) {
+            StepOutcome::Confirmed(value) => match self.step_confirmed(&step, &value, surface) {
+                // The command asks its next question in the box.
+                Ok(()) if self.palette.as_ref().is_some_and(|p| p.step.is_some()) => {}
                 Ok(()) => self.close_palette(surface),
                 Err(error) => {
                     if let Some(picker) = self.view.ui_mut().picker_mut() {
@@ -191,6 +216,9 @@ impl Connection {
                 }
             },
             StepOutcome::Back => {
+                if self.step_back(&step, surface) {
+                    return Next::Open;
+                }
                 self.step_left(&step, surface);
                 match &step.back_to {
                     Some(query) => self.show_results(query, Some(&step.command), surface),

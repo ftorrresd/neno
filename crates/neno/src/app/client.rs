@@ -447,6 +447,14 @@ impl Client {
                 WindowRequest::ChooseHost => {
                     self.choose_host(desktop, None);
                 }
+                WindowRequest::ConfigSaved => {
+                    // Every window takes the change now, not when the
+                    // watcher notices.
+                    if let Some(config) = &self.config {
+                        config.mark_changed();
+                    }
+                    self.reload_config(desktop);
+                }
             }
         }
     }
