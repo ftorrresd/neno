@@ -351,6 +351,9 @@ pub(crate) enum Message {
     MoveFailed { offer: MoveOffer, error: String },
     /// Sessions were lost while the Host kept running.
     LogoutReport(LogoutReport),
+    /// A Recipe's part on this Host found out whether opening it would
+    /// create a Session with commands to run.
+    RecipeChecked { part: u64, runs_commands: bool },
     /// A Recipe's part on this Host found or created its Tabs' Sessions,
     /// in Recipe order: all of them, or those before `error`.
     RecipeSessions {

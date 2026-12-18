@@ -81,6 +81,7 @@
 //!   string name = 30;
 //!   uint64 control_token = 50;
 //!   string holder = 100;
+//!   RecipeLink recipe = 140;
 //! }
 //! message Detach {}
 //! message Detached {}
@@ -738,6 +739,11 @@ pub struct Attached {
     /// Control.
     #[prost(string, tag = "100")]
     pub holder: String,
+    /// The Recipe and Tab that created the Session, if one did (ADR 0017):
+    /// what "Run Recipe commands again" runs. Absent from Releases before
+    /// Recipes.
+    #[prost(message, optional, tag = "140")]
+    pub recipe: Option<RecipeLink>,
 }
 
 /// Stop showing the Session. It keeps running.
