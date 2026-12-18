@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use neno_client_core::bridge::{AttachedSession, SessionEvent};
-use neno_proto::{ClipboardWrite, PresentationFacts};
+use neno_proto::{Alert, ClipboardWrite, PresentationFacts};
 use neno_render::GridSize;
 use neno_vt::DefaultColors;
 
@@ -32,6 +32,8 @@ pub(crate) struct Changes {
     /// Control moved, or the Session's link dropped or came back: the
     /// Tab's bar may change.
     pub control: bool,
+    /// The Session's Alerts, in order.
+    pub alerts: Vec<Alert>,
 }
 
 /// The bar a Tab shows above its terminal, if any.
@@ -64,6 +66,8 @@ pub(crate) struct Tab {
     pub notice: String,
     /// The terminal channel closed while the Session goes on.
     lost: bool,
+    /// The Session raised an Alert the user hasn't seen: the Tab is marked.
+    pub alert: bool,
 }
 
 impl Tab {
@@ -77,6 +81,7 @@ impl Tab {
             title: None,
             notice,
             lost: false,
+            alert: false,
         }
     }
 
@@ -260,6 +265,7 @@ impl Tab {
                     changes.lost = Some(reason);
                 }
                 SessionEvent::Clipboard(write) => changes.clipboard.push(write),
+                SessionEvent::Alert(alert) => changes.alerts.push(alert),
                 SessionEvent::Control { .. } | SessionEvent::Reconnecting { .. } => {
                     changes.control = true;
                 }

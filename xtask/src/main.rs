@@ -358,6 +358,7 @@ const CONTAINER_TESTS: &[(&str, &str)] = &[
     ("neno-server", "hosts_zsh"),
     ("neno-client-core", "recipe_commands"),
     ("neno-client-core", "recipe_opening"),
+    ("neno-client-core", "alerts"),
 ];
 
 /// Runs the container Host tests ([`CONTAINER_TESTS`]) against a static
