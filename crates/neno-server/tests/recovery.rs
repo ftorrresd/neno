@@ -843,7 +843,11 @@ async fn the_journal_is_replayed_without_side_effects() {
     // now runs as typed.
     let shell: u32 = ask(&mut recovered, "shell", "$$").await.parse().unwrap();
     assert!(shell > 0);
-    assert!(!screen(&recovered).contains("62;"), "no reply was echoed");
+    let text = screen(&recovered);
+    assert!(
+        !text.contains("62;"),
+        "no reply was echoed; the screen:\n{text}"
+    );
 }
 
 #[tokio::test]
