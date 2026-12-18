@@ -17,7 +17,13 @@
 //!
 //! - [`Client`] is the [`neno_platform::App`]: it owns the [`Core`] and a
 //!   [`Connection`] per window, routes the platform's events to them, and
-//!   ends the loop when the last window has closed and detached.
+//!   ends the loop when the last window has closed and detached. Each
+//!   Host has at most one window (opening it again brings that window
+//!   forward), and one process holds them all: other `neno` commands
+//!   reach it ([`crate::instance`]). The host picker is a window of its
+//!   own ([`PickerWindow`]); a Host chosen there takes it over. The
+//!   Client drives windows through a [`Desktop`]: the event loop, or a
+//!   stand-in in tests.
 //! - [`Core`] is the client core's tokio runtime. Anything that waits on
 //!   the network (connecting, starting and attaching Sessions, detaching)
 //!   runs there as a task, which posts its result to the window's inbox
@@ -43,24 +49,32 @@
 //!   command is the window's, and every other key goes to the terminal
 //!   (ADR 0016). [`Connection`] runs commands in `run_command`, where each
 //!   command's ticket adds its own.
+//! - Alerts (a Session's bell or notification sequence) mark the Tab and
+//!   go to the desktop through a [`Notifier`] unless the user is looking
+//!   at the Tab; [`DesktopNotifications`] speaks D-Bus to the desktop's
+//!   notification service on a thread of its own.
 
 mod client;
 mod commands;
 mod config;
 mod connection;
 mod core;
+mod host_picker;
 mod input;
 mod look;
+mod notify;
 mod recent;
 mod surface;
 mod tab;
 mod view;
 
-pub use client::Client;
+pub use client::{Client, Desktop};
 pub use commands::Commands;
 pub use config::AppConfig;
-pub use connection::{Closing, Connection, Next};
+pub use connection::{Closing, Connection, Next, WindowRequest};
 pub use core::{Connector, Core, Wake};
+pub use host_picker::{HostChoices, PickerNext, PickerWindow};
 pub use look::Look;
+pub use notify::{DesktopNotification, DesktopNotifications, Notifier};
 pub use recent::RecentList;
 pub use surface::Surface;

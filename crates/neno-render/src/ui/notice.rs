@@ -5,11 +5,9 @@
 
 use std::time::Duration;
 
-use neno_vt::Rgb;
-
 use crate::frame::{Frame, Rect, mix};
 
-use super::colours::WidgetColours;
+use super::colours::{NoticeColours, WidgetColours};
 use super::metrics::{line, px};
 use super::paint::{self, Corners, TextStyle, UiPainter};
 use super::parts::{centre, cross};
@@ -309,11 +307,12 @@ impl Banner {
         let clip = layout
             .rect
             .intersect(Rect::new(0, 0, frame.width(), frame.height()));
-        let (bg, fg) = match self.kind {
-            BannerKind::Info => (c.dialog, c.dialog_text),
-            BannerKind::Warning => (c.alert, c.alert_text),
-            BannerKind::Control => (c.control_bar, c.control_bar_text),
+        let colours = match self.kind {
+            BannerKind::Info => &c.info,
+            BannerKind::Warning => &c.warning,
+            BannerKind::Control => &c.control,
         };
+        let (bg, fg) = (colours.background, colours.text);
         paint::fill(frame, layout.rect, bg, clip);
         let t = line(painter.scale());
         let edge = Rect::new(
@@ -330,8 +329,7 @@ impl Banner {
             &layout.actions,
             &self.actions,
             hovered,
-            bg,
-            fg,
+            colours,
             clip,
         );
         if let Some(rect) = layout.dismiss {
@@ -358,24 +356,16 @@ fn draw_actions(
     rects: &[(&'static str, Rect)],
     actions: &[NoticeAction],
     hovered: Option<NoticeHit>,
-    bg: Rgb,
-    fg: Rgb,
+    c: &NoticeColours,
     clip: Rect,
 ) {
     for ((id, rect), action) in rects.iter().zip(actions) {
-        let amount = if hovered == Some(NoticeHit::Action(id)) {
-            70
+        let (bg, fg) = if hovered == Some(NoticeHit::Action(id)) {
+            (c.action_hover, c.action_hover_text)
         } else {
-            40
+            (c.action, c.action_text)
         };
-        paint::round_rect(
-            frame,
-            *rect,
-            painter.px(5.0),
-            Corners::All,
-            mix(bg, fg, amount),
-            clip,
-        );
+        paint::round_rect(frame, *rect, painter.px(5.0), Corners::All, bg, clip);
         let w = painter.text_width(&action.label, false).min(rect.width);
         let r = Rect::new(rect.x + (rect.width - w) / 2, rect.y, w, rect.height);
         painter.text_in(frame, r, &action.label, TextStyle::plain(fg), clip);
@@ -482,8 +472,7 @@ impl Toasts {
                 &layout.actions,
                 &actions,
                 hover,
-                c.dialog,
-                c.dialog_text,
+                &c.info,
                 clip,
             );
             if let Some(rect) = layout.dismiss {

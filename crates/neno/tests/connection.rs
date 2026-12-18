@@ -930,3 +930,26 @@ fn bold_is_bright_draws_bold_text_in_bright_colours_golden() {
     let window = chart_window("bold-is-bright = true\n");
     check_golden(&window, "bold_is_bright_on");
 }
+
+/// A deliberately low-contrast Theme (grey on grey) applied to a window:
+/// the title bar and its Tab come out readable, their text adjusted to
+/// 4.5:1 (themes ticket 02).
+#[test]
+fn a_low_contrast_theme_gets_readable_chrome_golden() {
+    let mut window = chart_window("");
+    let murky = neno_theme::read_toml_theme(
+        "Murky",
+        "background = \"#6b6b6b\"\nforeground = \"#7a7a7a\"\n\
+         selection-background = \"#707070\"\n[palette]\n3 = \"#757060\"\n4 = \"#666a75\"\n",
+    )
+    .unwrap()
+    .theme;
+    let look = Look {
+        theme: murky,
+        ..Look::default()
+    };
+    let connection = window.connection.as_mut().expect("open");
+    connection.set_look(&look, &mut window.surface);
+    window.draw();
+    check_golden(&window, "theme_low_contrast");
+}

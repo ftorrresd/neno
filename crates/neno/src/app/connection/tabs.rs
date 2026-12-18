@@ -57,6 +57,8 @@ enum Entry {
         interrupted: bool,
         /// Why this neno can't attach it (its Release), if it can't.
         unavailable: Option<String>,
+        /// It raised an Alert while detached.
+        alert: bool,
     },
     /// Move the Session above onto the Release new Sessions use.
     Move(MoveOffer),
@@ -246,12 +248,14 @@ impl Connection {
         Next::Open
     }
 
-    /// Puts the Tabs in the title bar: their labels, and the active one.
+    /// Puts the Tabs in the title bar: their labels, Alert markers, and
+    /// the active one. The Tab the user is looking at loses its marker.
     pub(super) fn show_tabs(&mut self) {
+        self.clear_seen_alert();
         let items: Vec<TabItem> = self
             .tabs
             .iter()
-            .map(|tab| TabItem::new(tab.id, tab.label()))
+            .map(|tab| TabItem::new(tab.id, tab.label()).with_alert(tab.alert))
             .collect();
         let bar = self.view.ui().title_bar();
         let (same_tabs, same_active) = (bar.tabs() == items, bar.active() == self.active);
@@ -464,6 +468,7 @@ impl Connection {
                         .unwrap_or_else(|| format!("Session {}", session.session_id)),
                     interrupted,
                     unavailable,
+                    alert: !session.alerts.is_empty(),
                 };
                 let offer = link.and_then(|link| link.move_offer(session));
                 std::iter::once(entry).chain(offer.map(Entry::Move))
@@ -480,16 +485,20 @@ impl Connection {
                     title,
                     interrupted,
                     unavailable,
+                    alert,
                     ..
                 } => match unavailable {
                     Some(why) => PickerItem::new(title.as_str())
                         .with_detail(why.as_str())
-                        .disabled(true),
-                    None => PickerItem::new(title.as_str()).with_detail(if *interrupted {
-                        "interrupted"
-                    } else {
-                        "detached"
-                    }),
+                        .disabled(true)
+                        .with_alert(*alert),
+                    None => PickerItem::new(title.as_str())
+                        .with_detail(if *interrupted {
+                            "interrupted"
+                        } else {
+                            "detached"
+                        })
+                        .with_alert(*alert),
                 },
                 Entry::Move(offer) => PickerItem::new(format!("  {}", offer.action()))
                     .with_detail(format!("from {}", offer.from)),
