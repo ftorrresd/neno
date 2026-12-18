@@ -282,7 +282,8 @@
 //! Client sends, across connections. The worker considers each input ID of
 //! a Client once: a repeat is dropped without a reply, whatever happened to
 //! the first, so input whose delivery was uncertain is never applied twice
-//! even if it is sent again. Input from another generation is refused with
+//! even if it is sent again. Only input from the holder counts: input
+//! refused for Control uses up no input ID. Input from another generation is refused with
 //! [`ErrorCode::GenerationMismatch`]. Whoever gains Control should send its
 //! size (unless its `TakeControl` carried it) and its presentation facts.
 //! [`crate::control::Control`] keeps track of all this on the attacher's

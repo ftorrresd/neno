@@ -171,8 +171,8 @@ impl Control {
 
     /// Decides what becomes of input from connection `id`: `Ok(true)` to
     /// apply it, `Ok(false)` to drop it as a repeat. Every fence is checked,
-    /// in this order: well-formed, this generation, an input ID the Client
-    /// hasn't used yet (used from here on, even if refused), then Control.
+    /// in this order: well-formed, this generation, Control, then an input
+    /// ID the Client hasn't used yet (used from here on).
     pub(super) fn admit(
         &mut self,
         id: ClientId,
@@ -197,11 +197,11 @@ impl Control {
                 ),
             ));
         }
-        if !self.inputs.first_use(input.client_id, input.input_id) {
-            return Ok(false);
-        }
+        // Control first: input refused for it doesn't use up an ID, so an
+        // attacher that isn't in Control can't make the holder's input
+        // look like repeats.
         self.check(id, input.control_token, request_id)?;
-        Ok(true)
+        Ok(self.inputs.first_use(input.client_id, input.input_id))
     }
 }
 

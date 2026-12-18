@@ -425,6 +425,34 @@ fn a_take_back_request_moves_control_and_the_session_size_to_the_read_only_attac
     assert_eq!(desktop.wait_for_refusals(1), [ErrorCode::NotInControl]);
 }
 
+/// A read-only attacher can't use up the holder's input IDs: input it
+/// sends under the holder's client ID is refused before its ID counts, so
+/// the holder's next input isn't dropped as a repeat.
+#[test]
+fn a_read_only_attacher_cannot_use_up_the_holders_input_ids() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut watcher = Client::attach(&sandbox, &session, 1, "watcher", 80, 24);
+    let mut holder = Client::attach(&sandbox, &session, 2, "holder", 80, 24);
+    watcher.wait_for_control_change(1);
+
+    let next = holder.control.input(Vec::new());
+    let spoofed = Input {
+        input_id: next.input_id + 1000,
+        ..watcher.control.input(b"echo spoofed\n".to_vec())
+    };
+    let spoofed = Input {
+        client_id: next.client_id,
+        ..spoofed
+    };
+    watcher.send_input(spoofed);
+    assert_eq!(watcher.wait_for_refusals(1), [ErrorCode::NotInControl]);
+
+    holder.type_text("echo still-typed\n");
+    holder.wait_for_line("still-typed");
+    assert!(!holder.output_text().contains("spoofed"));
+}
+
 #[test]
 fn the_worker_applies_each_input_once_even_when_it_is_sent_again() {
     let sandbox = Sandbox::new();
