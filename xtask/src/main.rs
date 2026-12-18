@@ -193,6 +193,8 @@ fn golden(update: bool) -> Result<(), String> {
         "recipes",
         "--test",
         "windows",
+        "--test",
+        "control",
         "--",
         "golden",
     ]);

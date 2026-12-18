@@ -516,6 +516,7 @@ impl Connection {
             Event::CloseRequested => Next::Close,
             _ => Next::Open,
         };
+        self.sync_tab_bar(surface);
         self.sync_palette(surface);
         self.sync_ime(surface);
         next
@@ -612,6 +613,8 @@ impl Connection {
         let next = self.read_sessions(surface);
         // An approval waits for the dialog or menu that was in its way.
         self.show_approval(surface);
+        // Control may have moved, or a link dropped.
+        self.sync_tab_bar(surface);
         // The commands that apply may have changed.
         self.sync_palette(surface);
         // A Tab that went may have taken its rename dialog with it.
@@ -711,6 +714,7 @@ impl Connection {
             }
             ids::CONFIG_SHOW_PATH => self.show_config_path(surface),
             ids::RECIPE_RUN_AGAIN => self.run_recipe_again(surface),
+            ids::SESSION_TAKE_CONTROL => self.take_control(surface),
             other => {
                 if let Some(recipe) = other.strip_prefix(ids::RECIPE_OPEN_PREFIX) {
                     self.request_recipe(recipe);
@@ -728,10 +732,8 @@ impl Connection {
             host_connected: self.state == ConnectionState::Connected,
             // Moves (30) fill in the rest.
             tab: self.active_tab().map(|tab| TabContext {
+                read_only: tab.read_only(),
                 session_name: tab.name().map(str::to_owned),
-                read_only: tab
-                    .session()
-                    .is_some_and(|session| session.is_attached() && !session.in_control()),
                 recipe_tab: self.recipe_tab().is_some(),
                 ..TabContext::default()
             }),
@@ -848,7 +850,8 @@ impl Connection {
             }
             redraw |= active && (changes.screen || changes.caught_up);
             more |= changes.more;
-            labels |= changes.label;
+            // A read-only Tab is marked in the strip.
+            labels |= changes.label || changes.control;
             if changes.ended {
                 ended.push(tab.id);
             } else if let Some(reason) = changes.lost {

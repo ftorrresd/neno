@@ -29,6 +29,9 @@ pub(crate) struct Changes {
     pub more: bool,
     /// Programs' clipboard writes (OSC 52), in order.
     pub clipboard: Vec<ClipboardWrite>,
+    /// Control moved, or the Session's link dropped or came back: the
+    /// Tab may have become read-only, or stopped being so.
+    pub control: bool,
     /// The Session's Alerts, in order.
     pub alerts: Vec<Alert>,
     /// The worker's answer to "Run Recipe commands again": `Ok` if the run
@@ -137,6 +140,28 @@ impl Tab {
             .filter(|session| session.is_attached() || session.is_reconnecting())
     }
 
+    /// While another Client holds Control of the Tab's attached Session
+    /// (the Tab is read-only): the name of that Client's computer.
+    pub fn controlled_from(&self) -> Option<&str> {
+        self.session()
+            .filter(|session| session.is_attached() && !session.in_control())
+            .map(AttachedSession::holder)
+    }
+
+    /// Whether another Client holds Control of the Tab's Session.
+    pub fn read_only(&self) -> bool {
+        self.controlled_from().is_some()
+    }
+
+    /// Takes Control back from the Client that holds it.
+    pub fn take_control(&mut self) {
+        if let Some(session) = self.attached()
+            && let Err(error) = session.take_control()
+        {
+            eprintln!("neno: cannot take back Control: {error}");
+        }
+    }
+
     /// Whether the Session is attached.
     pub fn is_attached(&self) -> bool {
         self.session().is_some_and(AttachedSession::is_attached)
@@ -196,13 +221,19 @@ impl Tab {
                         let _ = terminal.set_default_colors(colors);
                     }
                     changes.caught_up = true;
+                    // After a relink, too: a resumed attach may have left
+                    // Control with another Client.
+                    changes.control = true;
                 }
                 SessionEvent::Renamed { name } => {
                     changes.label |= name != self.name;
                     self.name = name;
                 }
                 SessionEvent::Ended { .. } => changes.ended = true,
-                SessionEvent::Closed { reason } => changes.lost = Some(reason),
+                SessionEvent::Closed { reason } => {
+                    changes.control = true;
+                    changes.lost = Some(reason);
+                }
                 SessionEvent::Clipboard(write) => changes.clipboard.push(write),
                 SessionEvent::Alert(alert) => changes.alerts.push(alert),
                 SessionEvent::CommandsRunning if self.running_again => {
@@ -213,7 +244,11 @@ impl Tab {
                     self.running_again = false;
                     changes.ran_again = Some(Err(error));
                 }
-                // Control (ticket 29) and refusals have no view yet.
+                SessionEvent::Control { .. } | SessionEvent::Reconnecting { .. } => {
+                    changes.control = true;
+                }
+                // Other refusals (typing while read-only) have no view:
+                // the Control bar says why.
                 _ => {}
             }
         }

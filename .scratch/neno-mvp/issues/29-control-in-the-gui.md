@@ -8,8 +8,15 @@
 
 **Status:** ready-for-agent
 
-- [ ] A read-only Tab shows a 'Controlled from <computer> — Take back' bar.
-- [ ] Take back moves Control to this Client, and the bar disappears.
-- [ ] 'Take back Control' appears in the command palette only in a read-only Tab.
-- [ ] While the Host is disconnected, typing is disabled and the Tab shows why.
-- [ ] Golden images cover the read-only bar.
+- [x] A read-only Tab shows a 'Controlled from <computer> — Take back' bar.
+- [x] Take back moves Control to this Client, and the bar disappears.
+- [x] 'Take back Control' appears in the command palette only in a read-only Tab.
+- [x] While the Host is disconnected, typing is disabled and the Tab shows why.
+- [x] Golden images cover the read-only bar.
+
+## Comments
+
+- The Control bar reads "Controlled from <computer>" with a "Take back" button at its right end (the widget kit's banner layout), not one line of text with a dash.
+- "While the Host is disconnected" is shown by M27's Connection banner and title-bar status (no second bar from this ticket); tests check typing stays off and no Control bar shows while reconnecting, and that a resumed attach after another computer took Control comes back read-only under the Control bar.
+- Typing in a read-only Tab is dropped without a message (the bar already says why).
+- Golden image `control_bar` covers the Control bar in Tokyo Night only (the disconnected banner's look is M27's); not checked on a real display.

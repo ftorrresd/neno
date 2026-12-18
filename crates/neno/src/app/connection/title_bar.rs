@@ -11,10 +11,16 @@ use neno_render::ui::{
 use neno_vt::Mods;
 
 use super::super::surface::Surface;
+use super::super::tab::Tab;
 use super::{Connection, Next, login};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
+/// The Control bar: another Client holds Control of the active Tab's
+/// Session.
+const TAB_BANNER: u64 = 2;
+/// The Control bar's button.
+const TAKE_BACK: &str = "take-back";
 /// Banners for failures (a Tab whose Session couldn't attach) are
 /// numbered from here.
 pub(super) const FIRST_FAILURE_BANNER: u64 = 100;
@@ -94,6 +100,10 @@ impl Connection {
             UiAction::ToastDismissed(id) => {
                 self.view.ui_mut().toasts_mut().dismiss(id);
             }
+            UiAction::BannerAction {
+                id: TAB_BANNER,
+                action: TAKE_BACK,
+            } => self.take_control(surface),
             UiAction::BannerAction {
                 id: login::CONNECTION_BANNER,
                 action,
@@ -175,6 +185,45 @@ impl Connection {
         {
             self.view.ui_mut().remove_banner(id);
             self.resized(surface.size(), surface);
+        }
+    }
+
+    /// Takes Control of the active Tab's Session back from the Client that
+    /// holds it; its bar goes once the worker says so.
+    pub(super) fn take_control(&mut self, surface: &mut dyn Surface) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.take_control();
+        }
+        surface.request_redraw();
+    }
+
+    /// Shows the Control bar while another computer holds Control of the
+    /// active Tab's Session, or takes it down. (While the link is down,
+    /// the Connection's banner says so instead.)
+    pub(super) fn sync_tab_bar(&mut self, surface: &mut dyn Surface) {
+        let wanted = self
+            .active_tab()
+            .and_then(Tab::controlled_from)
+            .map(|holder| {
+                Banner::new(
+                    TAB_BANNER,
+                    BannerKind::Control,
+                    format!("Controlled from {holder}"),
+                )
+                .with_action(TAKE_BACK, "Take back")
+            });
+        let shown = self
+            .view
+            .ui()
+            .banners()
+            .iter()
+            .find(|banner| banner.id == TAB_BANNER);
+        if shown == wanted.as_ref() {
+            return;
+        }
+        match wanted {
+            Some(banner) => self.show_banner(banner, surface),
+            None => self.remove_banner(TAB_BANNER, surface),
         }
     }
 

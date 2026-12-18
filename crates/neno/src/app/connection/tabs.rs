@@ -246,7 +246,11 @@ impl Connection {
         let items: Vec<TabItem> = self
             .tabs
             .iter()
-            .map(|tab| TabItem::new(tab.id, tab.label()).with_alert(tab.alert))
+            .map(|tab| {
+                TabItem::new(tab.id, tab.label())
+                    .with_alert(tab.alert)
+                    .with_read_only(tab.read_only())
+            })
             .collect();
         let bar = self.view.ui().title_bar();
         let (same_tabs, same_active) = (bar.tabs() == items, bar.active() == self.active);
