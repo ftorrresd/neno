@@ -346,6 +346,53 @@ fn another_shell_writing_the_history_file_meanwhile_stays_out_of_the_session_s_h
 }
 
 #[test]
+fn another_shell_holding_the_history_file_s_lock_keeps_no_command_from_the_session_s_history() {
+    let Some(zsh) = zsh() else { return };
+    for option in [
+        "share_history",
+        "inc_append_history",
+        "inc_append_history_time",
+    ] {
+        let sandbox = zsh_sandbox(&zsh);
+        write(
+            &sandbox.home.join(".zshrc"),
+            &format!("{HISTORY_OPTIONS}setopt {option}\n"),
+        );
+        let session = sandbox.create_session();
+        let mut attacher = sandbox.attach(&session);
+        sandbox.run_commands(&session, &mut attacher, &["echo one"]);
+        // Another terminal's zsh holds the lock while this one's commands
+        // finish (zsh's own lock: a symbolic link naming its holder), so
+        // zsh puts off writing them; then it lets go.
+        let lock = sandbox.home.join(".zsh_history.LOCK");
+        std::os::unix::fs::symlink("/pid-1/host-elsewhere", &lock).unwrap();
+        sandbox.run_commands(&session, &mut attacher, &["echo two", "echo three"]);
+        // The Session's history has them as soon as their prompt is
+        // reported: a Recovery now gets them back.
+        assert_eq!(
+            commands_in(&read(&session_history(&sandbox, &session))),
+            "echo one\necho two\necho three\n",
+            "{option}"
+        );
+        fs::remove_file(&lock).unwrap();
+        sandbox.run_commands(&session, &mut attacher, &["echo four"]);
+
+        let expected = "echo one\necho two\necho three\necho four\n";
+        assert_eq!(
+            commands_in(&read(&session_history(&sandbox, &session))),
+            expected,
+            "{option}"
+        );
+        // The user's file has each of them once.
+        assert_eq!(
+            commands_in(&read(&sandbox.home.join(".zsh_history"))),
+            expected,
+            "{option}"
+        );
+    }
+}
+
+#[test]
 fn without_a_history_file_the_session_still_keeps_its_history() {
     let Some(zsh) = zsh() else { return };
     // zsh's own defaults (no HISTFILE, SAVEHIST 0), and a SAVEHIST of 0

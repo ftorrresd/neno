@@ -24,13 +24,17 @@
 //!   generated header, then [`ZSH_SCRIPT`], which gives `ZDOTDIR` back to
 //!   the user's files. `entries`, a second FIFO, through which zsh's own
 //!   history writer (`fc -AI`) hands over the commands entered since the
-//!   last prompt, in zsh's format, when the user's zsh writes its history
-//!   file only on exit or not at all. And `zsh_history`, the Session's own
-//!   history: the worker appends those commands to it (and, if zsh would
-//!   have saved them on exit, to the user's history file), or, when zsh
-//!   writes the user's history file itself at each command, the bytes zsh
-//!   wrote for this shell's command (`histsource` and its neighbours
-//!   below). A fresh shell in the Session (Recovery) reads it back.
+//!   last prompt that zsh hasn't written to the user's history file, in
+//!   zsh's format, each prompt's ended by a NUL: all of them when the
+//!   user's zsh writes its history file only on exit or not at all, and
+//!   otherwise those it put off writing because another shell held the
+//!   file's lock (zsh never waits for it at a command). And `zsh_history`,
+//!   the Session's own history: the worker appends those commands to it
+//!   (and, if zsh would have saved them, to the user's history file), or,
+//!   when zsh wrote the user's history file itself at this command, the
+//!   bytes zsh wrote for this shell's command (`histsource` and its
+//!   neighbours below). A fresh shell in the Session (Recovery) reads it
+//!   back. Either way the commands are in it before the prompt counts.
 //!
 //! The Session's history files are deleted with the rest of its state when
 //! the Session Ends.
@@ -50,8 +54,8 @@
 //!   symbolic links the user went through.
 //! - `histfile`: the user's history file, to which the worker appends the
 //!   commands the shell handed over for the Session's history; empty if
-//!   none. bash: `$HISTFILE`. zsh: `$HISTFILE` only while zsh writes it
-//!   just on exit (and would write these commands then).
+//!   none. bash: `$HISTFILE`. zsh: `$HISTFILE` unless zsh writes none
+//!   (it would write the commands handed over on exit, or put them off).
 //! - `ack`: a number (above 0) if the shell waits on `copied` (bash) for
 //!   the worker to have copied the history; the answer repeats it.
 //! - zsh only, when zsh wrote the command to the user's history file
@@ -59,6 +63,10 @@
 //!   `histfrom` and `histto` (the bytes it covered, while zsh wrote only
 //!   this shell's command), and `histlast` (`1`: take only the last
 //!   command in those bytes, which may hold other shells' commands too).
+//!   The worker takes them only if no entries came through `entries` for
+//!   this prompt.
+//! - `handover`: `1` (zsh) if the shell handed this prompt's entries over
+//!   through `entries` and ended them with a NUL.
 //!
 //! Readers ignore keys they don't know, so later Releases and other shells
 //! may add some. One record is one prompt: the worker counts them, which is
@@ -331,6 +339,10 @@ pub struct PromptReport {
     /// What to answer on `copied` once the history is copied, if the shell
     /// waits for that.
     pub ack: Option<u64>,
+    /// Whether the entries zsh handed over for this prompt end with a NUL
+    /// (`handover=1`). Hooks of earlier Releases, which a shell keeps
+    /// after its Session Moves, end them with nothing.
+    pub handover: bool,
 }
 
 /// Bytes zsh wrote to the user's history file for this shell's command.
@@ -355,7 +367,7 @@ impl PromptReport {
             (None, None, None, None, None);
         let (mut source, mut inode, mut from, mut to, mut last_only) =
             (None, None, None, None, false);
-        let mut ack = None;
+        let (mut ack, mut handover) = (None, false);
         for field in record.split(|&b| b == 0) {
             let Some(eq) = field.iter().position(|&b| b == b'=') else {
                 continue;
@@ -378,6 +390,7 @@ impl PromptReport {
                 b"histto" => to = number(),
                 b"histlast" => last_only = value == b"1",
                 b"ack" => ack = number().and_then(|n: i64| u64::try_from(n).ok()),
+                b"handover" => handover = value == b"1",
                 _ => {}
             }
         }
@@ -402,6 +415,7 @@ impl PromptReport {
             histfile,
             written,
             ack,
+            handover,
         })
     }
 }
@@ -530,7 +544,7 @@ impl ZshHistory {
     /// user's history file for this shell, to the Session's history; the
     /// entries also go to the user's history file if the report names it.
     fn record(&mut self, report: &PromptReport) -> io::Result<()> {
-        let mut new = std::mem::take(&mut self.new);
+        let mut new = take_entries(&mut self.new, report.handover);
         if let Some(histfile) = &report.histfile
             && !new.is_empty()
         {
@@ -540,13 +554,32 @@ impl ZshHistory {
             };
             append(&histfile, &new)?;
         }
-        if let Some(written) = &report.written {
-            new.extend(written.read()?);
+        // zsh writes every command it hasn't written yet at once: if it
+        // left any to the hook, it wrote none at this prompt, and whatever
+        // went into the user's file meanwhile is another shell's.
+        if new.is_empty()
+            && let Some(written) = &report.written
+        {
+            new = written.read()?;
         }
         if new.is_empty() {
             return Ok(());
         }
         append(&self.path, &new)
+    }
+}
+
+/// The entries zsh handed over for one prompt, out of those read: up to
+/// the NUL that ends them, or all there are if the hook ends them with
+/// nothing.
+fn take_entries(read: &mut Vec<u8>, handover: bool) -> Vec<u8> {
+    match read.iter().position(|&b| b == 0) {
+        Some(end) if handover => {
+            let mut entries: Vec<u8> = read.drain(..=end).collect();
+            entries.pop();
+            entries
+        }
+        _ => std::mem::take(read),
     }
 }
 
@@ -680,6 +713,7 @@ mod tests {
                 histfile: None,
                 written: None,
                 ack: Some(12),
+                handover: false,
             })
         );
         assert_eq!(PromptReport::parse(b"shell=bash\0pid=42\0cwd=/"), None);
@@ -708,6 +742,20 @@ mod tests {
         ] {
             assert_eq!(PromptReport::parse(record).unwrap().written, None);
         }
+    }
+
+    #[test]
+    fn each_prompt_takes_only_the_entries_handed_over_for_it() {
+        // Two prompts' entries, read at once.
+        let mut read = b"echo one\n\0\0echo two\necho three\n\0".to_vec();
+        assert_eq!(take_entries(&mut read, true), b"echo one\n");
+        assert_eq!(take_entries(&mut read, true), b"");
+        assert_eq!(take_entries(&mut read, true), b"echo two\necho three\n");
+        assert_eq!(take_entries(&mut read, true), b"");
+        // An earlier Release's hook: everything read so far.
+        let mut read = b"echo one\necho two\n".to_vec();
+        assert_eq!(take_entries(&mut read, false), b"echo one\necho two\n");
+        assert!(read.is_empty());
     }
 
     #[test]
