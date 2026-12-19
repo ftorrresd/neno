@@ -15,6 +15,13 @@
 //!   toolchains;
 //! - `SHA256SUMS` of every other file, as `sha256sum -c` reads it.
 //!
+//! Every file is built and checked, but a GitHub release carries only the
+//! executables in [`PUBLISHED`], named `<program>-<os>-<arch>`:
+//! `cargo xtask ci release` copies them into `<DIR>.published/`. With
+//! `--tag v<version>` it builds that tag's Release ID, refusing a tag that
+//! doesn't name the workspace's version. The rest of the release directory
+//! stays a CI artifact.
+//!
 //! Both binaries are built in the builder image
 //! (`tools/images/builder-almalinux-9`): AlmaLinux 9's glibc 2.34, GCC and
 //! binutils, with the pinned Rust (`rust-toolchain.toml`) and Zig
@@ -51,6 +58,80 @@ pub const ARTIFACTS: &[&str] = &[
     "LICENSES",
     "sbom.cdx.json",
 ];
+
+/// What a GitHub release carries: each published artifact under its
+/// published name, `<program>-<os>-<arch>` (`.exe` on Windows), with no
+/// version, so that `releases/latest/download/<name>` never changes.
+pub const PUBLISHED: &[(&str, &str)] = &[("neno", "neno-linux-x86_64")];
+
+/// Copies the release `dir`'s published artifacts into `<dir>.published/`
+/// (emptied first) under their published names, executable by all.
+/// Returns that directory.
+fn publish(dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let out = PathBuf::from(format!("{}.published", dir.display()));
+    if out.exists() {
+        std::fs::remove_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for (artifact, name) in PUBLISHED {
+        let to = out.join(name);
+        write(&to, &read(&dir.join(artifact))?)?;
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(out)
+}
+
+/// `cargo xtask ci release [--release-id ID | --tag TAG]`: packages,
+/// checks and smoke-runs a release, then copies what a GitHub release
+/// carries into `<DIR>.published/` and prints that directory.
+pub fn ci_release(args: &[&str]) -> Result<(), String> {
+    let args = package_args(args, env!("CARGO_PKG_VERSION"))?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let dir = package(&args)?;
+    crate::smoke::smoke(&dir)?;
+    println!("{}", publish(&dir)?.display());
+    Ok(())
+}
+
+/// `ci release`'s arguments as `package` takes them: a release tag
+/// becomes its Release ID (see [`tagged_release_id`]), checked against
+/// the workspace's `version`.
+fn package_args(args: &[&str], version: &str) -> Result<Vec<String>, String> {
+    let mut rewritten: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let Some(at) = args.iter().position(|arg| *arg == "--tag") else {
+        return Ok(rewritten);
+    };
+    let tag = args
+        .get(at + 1)
+        .ok_or("--tag needs a release tag (v<version>)")?;
+    if !option_value(args, "--release-id").is_empty() {
+        return Err("give --tag or --release-id, not both".to_owned());
+    }
+    let id = tagged_release_id(tag, version)?;
+    rewritten.splice(at..at + 2, ["--release-id".to_owned(), id]);
+    Ok(rewritten)
+}
+
+/// The Release ID of the release tag `tag` (`v<version>`), which must name
+/// the workspace's `version`, build metadata aside: a tag pushed before
+/// Cargo.toml's version was bumped would publish binaries that report
+/// another version than their tag's.
+fn tagged_release_id(tag: &str, version: &str) -> Result<String, String> {
+    let id = crate::compat::release_id_of_tag(tag).ok_or_else(|| {
+        format!("{tag:?} is not a release tag (v<MAJOR>.<MINOR>.<PATCH>[-pre][+build])")
+    })?;
+    let tagged = id.split('+').next().unwrap_or(&id);
+    if tagged != version {
+        return Err(format!(
+            "the tag {tag} names version {tagged}, but the workspace's version (Cargo.toml) is \
+             {version}: bump it, or tag v{version}"
+        ));
+    }
+    Ok(id)
+}
 
 /// `cargo xtask package [--release-id ID] [--out DIR]`: builds a release
 /// and checks it (`check-release`). Prints the release directory.
@@ -1215,5 +1296,137 @@ mod tests {
                 read_only.display()
             );
         }
+    }
+
+    #[test]
+    fn a_release_tag_gives_its_release_id_when_it_names_the_workspace_version() {
+        assert_eq!(tagged_release_id("v0.0.2", "0.0.2").as_deref(), Ok("0.0.2"));
+        assert_eq!(
+            tagged_release_id("v0.0.2-rc.1", "0.0.2-rc.1").as_deref(),
+            Ok("0.0.2-rc.1")
+        );
+        assert_eq!(
+            tagged_release_id("v0.0.2+build.7", "0.0.2").as_deref(),
+            Ok("0.0.2+build.7")
+        );
+    }
+
+    #[test]
+    fn a_tag_naming_another_version_is_refused_naming_both() {
+        let error = tagged_release_id("v0.0.3", "0.0.2").unwrap_err();
+        assert!(
+            error.contains("0.0.3") && error.contains("0.0.2"),
+            "{error}"
+        );
+        assert!(tagged_release_id("v0.0.2-rc.1", "0.0.2").is_err());
+    }
+
+    #[test]
+    fn a_tag_that_isnt_a_release_tag_is_refused() {
+        for tag in ["0.0.2", "vnext", "v0.2", "v0.0.2/x", "v"] {
+            assert!(tagged_release_id(tag, "0.0.2").is_err(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn ci_release_builds_a_tag_under_its_release_id() {
+        assert_eq!(
+            package_args(&["--tag", "v1.2.3"], "1.2.3"),
+            Ok(vec!["--release-id".to_owned(), "1.2.3".to_owned()])
+        );
+        assert_eq!(
+            package_args(&["--release-id", "x"], "1.2.3"),
+            Ok(vec!["--release-id".to_owned(), "x".to_owned()])
+        );
+        assert_eq!(package_args(&[], "1.2.3"), Ok(vec![]));
+    }
+
+    #[test]
+    fn ci_release_takes_a_tag_or_a_release_id_not_both() {
+        let error =
+            package_args(&["--tag", "v1.2.3", "--release-id", "1.2.3"], "1.2.3").unwrap_err();
+        assert!(
+            error.contains("--tag") && error.contains("--release-id"),
+            "{error}"
+        );
+        assert!(package_args(&["--tag", "v1.2.4"], "1.2.3").is_err());
+    }
+
+    #[test]
+    fn ci_release_refuses_a_tag_without_a_value() {
+        for args in [&["--tag"][..], &["--tag", ""], &["--tag", "--out", "x"]] {
+            assert!(package_args(args, "1.2.3").is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_install_script_and_readme_name_the_published_client() {
+        let command =
+            "curl -fsSL https://raw.githubusercontent.com/ftorrresd/neno/master/install.sh | sh";
+        let (_, client) = PUBLISHED
+            .iter()
+            .find(|(artifact, _)| *artifact == "neno")
+            .expect("the Client is published");
+        for file in ["install.sh", "README.md"] {
+            let text = std::fs::read_to_string(workspace_root().join(file)).unwrap();
+            assert!(text.contains(command), "{file} shows the install command");
+            assert!(text.contains(client), "{file} names {client}");
+        }
+        let script = std::fs::read_to_string(workspace_root().join("install.sh")).unwrap();
+        assert!(
+            script.contains(&format!("ASSET={client}\n")),
+            "install.sh downloads {client}"
+        );
+    }
+
+    /// The names of the files in `dir`.
+    fn names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// A release directory with every artifact, each holding its own name.
+    fn release_dir(root: &Path) -> PathBuf {
+        let dir = root.join("1.2.3");
+        std::fs::create_dir(&dir).unwrap();
+        for name in ARTIFACTS.iter().chain(&["manifest.json", "SHA256SUMS"]) {
+            std::fs::write(dir.join(name), format!("{name} bytes")).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_release_publishes_only_the_client_named_for_its_platform() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let published = publish(&release_dir(root.path())).unwrap();
+
+        assert_eq!(published, root.path().join("1.2.3.published"));
+        assert_eq!(names(&published), ["neno-linux-x86_64"]);
+        let client = published.join("neno-linux-x86_64");
+        assert_eq!(std::fs::read_to_string(&client).unwrap(), "neno bytes");
+        let mode = std::fs::metadata(&client).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    fn publishing_again_replaces_an_earlier_runs_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = release_dir(root.path());
+        let earlier = root.path().join("1.2.3.published");
+        std::fs::create_dir(&earlier).unwrap();
+        std::fs::write(earlier.join("neno-server-linux-x86_64"), "stale").unwrap();
+        std::fs::write(earlier.join("neno-linux-x86_64"), "stale").unwrap();
+
+        let published = publish(&dir).unwrap();
+
+        assert_eq!(names(&published), ["neno-linux-x86_64"]);
+        assert_eq!(
+            std::fs::read_to_string(published.join("neno-linux-x86_64")).unwrap(),
+            "neno bytes"
+        );
     }
 }

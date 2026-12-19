@@ -1,13 +1,18 @@
-# Attaches a release tag's package to its GitHub Release. Pushing a `v*`
-# tag builds the package from the tag, as `ci release` does (the AlmaLinux 9
-# builder image, the release checks and the smoke run), with the tag's
-# version as its release ID. The files then go onto the tag's GitHub
-# Release. A file already attached is left as it is. With no Release yet,
-# the job creates a draft from the tag's message, which someone reviews
-# and publishes: this workflow never publishes anything itself.
+# Publishes a release tag `v<version>`: builds, checks and smoke-runs the
+# Release as `cargo xtask ci release --tag` does, then puts the published
+# executables (PUBLISHED in xtask/src/package.rs: `neno-linux-x86_64`) on
+# the tag's GitHub release. Everything else the packaging builds (debug
+# symbols, the manifest, checksums, licence notices, the SBOM, the
+# standalone `neno-server`) is kept as a workflow artifact for 90 days.
 #
-# A pushed tag runs this file as it is in the tagged commit. For a tag whose
-# commit has no such file (v0.0.1), run it by hand with that tag.
+# With no GitHub release for the tag yet, it creates one from the tag's
+# message, as a pre-release when the version has a `-`. A release already
+# there (made by hand, or by a run that failed halfway) only gets the
+# published files it lacks, and is published if it is still a draft: a
+# file already published is never replaced.
+#
+# A pushed tag runs this file as it is in the tagged commit. Run it by
+# hand with a tag to finish a publish that failed.
 name: release
 
 on:
@@ -16,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: An existing release tag, such as v0.0.1
+        description: The release tag to publish, such as v0.0.2
         required: true
 
 permissions:
@@ -31,63 +36,62 @@ env:
   CARGO_BUILD_JOBS: "6"
 
 jobs:
-  package:
+  publish:
     runs-on: ubuntu-24.04
     permissions:
-      # Creating a draft Release and attaching files to it.
+      # Creating the GitHub release and uploading files to it.
       contents: write
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Check the tag's name
+      # `ci release --tag` checks the tag in full; this only keeps the
+      # characters safe for the paths and the environment below.
+      - name: Read the tag
         run: |
-          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+          if ! [[ $TAG =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
             echo "::error::$TAG isn't a release tag (v<version>)"
             exit 1
           fi
+          echo "RELEASE_ID=${TAG#v}" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
-      - name: Check the tag against the version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          if [[ v$version != "$TAG" ]]; then
-            echo "::error::the tag $TAG doesn't match the version in Cargo.toml ($version)"
-            exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: ./.github/actions/toolchains
-      - run: cargo xtask ci release --release-id "$VERSION"
-      - name: Attach the package to the GitHub Release
+      - run: cargo xtask ci release --tag "$TAG"
+      - name: Publish to the GitHub release
         run: |
-          dir=target/package/$VERSION
-          (cd "$dir" && sha256sum --check --strict SHA256SUMS)
+          published=target/package/$RELEASE_ID.published
+          version=${RELEASE_ID%%+*}
+          # The checkout left the tag lightweight; the notes come from the
+          # annotated tag's message.
+          git fetch --force --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
           if gh release view "$TAG" > /dev/null 2>&1; then
             attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-          else
-            git fetch --force --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
-            git for-each-ref --format='%(contents)' "refs/tags/$TAG" > "$RUNNER_TEMP/notes.md"
-            prerelease=()
-            # Before 1.0 every Release is a pre-release.
-            if [[ $VERSION == 0.* ]]; then prerelease=(--prerelease); fi
-            gh release create "$TAG" --draft --verify-tag "${prerelease[@]}" \
-              --title "neno $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
-            attached=
-          fi
-          for file in $(awk '{ print $2 }' "$dir/SHA256SUMS") SHA256SUMS; do
-            if grep -qxF "$file" <<< "$attached"; then
-              echo "::notice::$file is already attached to $TAG; left as it is"
-            else
-              gh release upload "$TAG" "$dir/$file"
+            for file in "$published"/*; do
+              name=${file##*/}
+              if grep -qxF "$name" <<< "$attached"; then
+                echo "::notice::$name is already on $TAG's release; left as it is"
+              else
+                gh release upload "$TAG" "$file"
+              fi
+            done
+            if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]; then
+              gh release edit "$TAG" --draft=false
             fi
-          done
+          else
+            prerelease=()
+            if [[ $version == *-* ]]; then prerelease=(--prerelease); fi
+            gh release create "$TAG" --verify-tag --notes-from-tag \
+              --title "neno $version" "${prerelease[@]}" "$published"/*
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: release-package
+          name: release-${{ env.RELEASE_ID }}
           path: |
-            target/package/*/
-            target/package/*.smoke/
+            target/package/${{ env.RELEASE_ID }}/
+            target/package/${{ env.RELEASE_ID }}.smoke/
+          retention-days: 90
           if-no-files-found: ignore

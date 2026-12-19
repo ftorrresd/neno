@@ -108,9 +108,11 @@ jobs:
         if: always()
         with:
           name: release
+          # The published copies (`*.published/`) repeat files already here.
           path: |
             target/package/*/
             target/package/*.smoke/
+            !target/package/*.published/
           if-no-files-found: ignore
 
   # The spec's performance budgets on release builds (docs/performance.md

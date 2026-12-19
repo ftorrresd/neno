@@ -13,6 +13,18 @@ You add a Host, and neno connects over SSH with its own built-in client. On firs
 - **Updates are safe.** A newer neno works with the older `neno-server` already on a Host and asks before Updating it. Running Sessions are never disturbed.
 - **Configuration is one TOML file**, and neno ships a skill so a coding agent can edit it for you (`neno skill install`).
 
+## Install
+
+neno runs on x86_64 Linux with glibc 2.34 or newer (AlmaLinux 9, Ubuntu 22.04, Debian 12 or later), on Wayland or X11. From release 0.0.2 on:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ftorrresd/neno/master/install.sh | sh
+```
+
+It puts `neno` in `~/.local/bin`, with no root. `NENO_VERSION=0.0.2` picks a release and `NENO_INSTALL_DIR` another directory. Run it again to install a newer neno. To install by hand, download `neno-linux-x86_64` from the [releases](https://github.com/ftorrresd/neno/releases) and make it executable.
+
+To uninstall, `rm ~/.local/bin/neno`. Your Hosts keep their `neno-server` and Sessions.
+
 ## Licence
 
 MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). Third-party notices are in `licenses/`, and `neno licenses` prints them.

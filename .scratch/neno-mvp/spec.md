@@ -358,7 +358,7 @@ The earlier "session manager RSS" budget is gone along with the daemon. A failed
   3. **GUI:** one window per Host, Tabs, terminal rendering, keys and the text clipboard.
   4. **Agent workflows:** Drops, image paste, Transfers and Alerts.
   5. **Hardening:** the compatibility matrix, performance budgets, ELF audits and release packaging.
-- **Release artifacts:** the Client binary (with the embedded server), the standalone `neno-server`, SHA256SUMS, the release manifest (one immutable release ID shared by both binaries, with separate artifact hashes), LICENSES, an SBOM and separate debug symbols. Builds use pinned Rust and Zig toolchains, the client in an AlmaLinux 9-compatible sysroot.
+- **Release artifacts:** the Client binary (with the embedded server), the standalone `neno-server`, SHA256SUMS, the release manifest (one immutable release ID shared by both binaries, with separate artifact hashes), LICENSES, an SBOM and separate debug symbols. All of them are built and checked, but a GitHub release publishes only the Client, as `neno-linux-x86_64`; the rest is kept as a workflow artifact (`.scratch/release-publishing/spec.md`). Builds use pinned Rust and Zig toolchains, the client in an AlmaLinux 9-compatible sysroot.
 - **License:** MIT OR Apache-2.0 (ADR 0007). Every statically linked native library and every embedded font needs a license review.
 - **Watch items:**
   - winit 0.31 is pinned to a beta, so watch for its release.
