@@ -241,11 +241,7 @@ impl HostSessions {
         let client = &options.client;
         let probe = probe(&*channels, client.release_id(), &options.install).await?;
         let root = probe.root.clone();
-        let Plan {
-            decision,
-            install_own,
-            release_for_new_sessions,
-        } = if question == UpdateQuestion::Ask {
+        let plan = if question == UpdateQuestion::Ask {
             let answers = options
                 .answers
                 .as_deref()
@@ -256,12 +252,59 @@ impl HostSessions {
             client.plan_without_asking()
         };
         let mut installed = probe.installed.clone();
-        if install_own {
+        if plan.install_own {
             installed =
                 ensure_installed_after(&*channels, client.server(), &options.install, probe)
                     .await?
                     .releases;
         }
+        HostSessions::set_up(channels, host, options, question, root, installed, plan).await
+    }
+
+    /// Sets up the Host named `host` behind `channels`, whose Releases
+    /// (`installed`, in the install directory `root`) are already known,
+    /// and on which the Client's own Release is installed: what a mux says
+    /// when it starts ([`crate::mux::MuxChannels::hello`]). Nothing is
+    /// probed or installed. Fails when the bridge new Sessions use can't
+    /// start.
+    pub async fn open_installed(
+        channels: Arc<dyn HostChannels>,
+        host: &str,
+        options: HostSessionsOptions,
+        root: &str,
+        installed: &[String],
+    ) -> Result<HostSessions, ReleaseError> {
+        let answers = options
+            .answers
+            .as_deref()
+            .and_then(|path| UpdateAnswers::load(path).ok())
+            .unwrap_or_default();
+        let mut installed = installed.to_vec();
+        let own = options.client.release_id().to_owned();
+        if !installed.contains(&own) {
+            installed.push(own);
+        }
+        installed.sort();
+        let plan = options.client.plan(&installed, answers.get(host));
+        let root = root.to_owned();
+        let question = UpdateQuestion::Ask;
+        HostSessions::set_up(channels, host, options, question, root, installed, plan).await
+    }
+
+    async fn set_up(
+        channels: Arc<dyn HostChannels>,
+        host: &str,
+        options: HostSessionsOptions,
+        question: UpdateQuestion,
+        root: String,
+        installed: Vec<String>,
+        plan: Plan,
+    ) -> Result<HostSessions, ReleaseError> {
+        let Plan {
+            decision,
+            release_for_new_sessions,
+            ..
+        } = plan;
         let sessions = HostSessions {
             channels,
             host: host.to_owned(),

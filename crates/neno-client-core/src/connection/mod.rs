@@ -28,6 +28,14 @@
 //!   Update decision, installing the Client's Release when that needs no
 //!   question, the bridge new Sessions use). [`Connection::sessions`] gives
 //!   the [`HostSessions`] while connected, for the Update prompt.
+//! - **The user's own `ssh`.** With [`ConnectionOptions::system_ssh`]
+//!   (`NENO_SYSTEM_SSH=1`), a connect runs `ssh` once
+//!   ([`crate::system_ssh`]) instead of the built-in client: Connecting
+//!   while it starts, Installing once neno-server's mux said hello
+//!   ([`HostSessions::open_installed`] with the Releases it names, and the
+//!   bridge new Sessions use), then Connected; every channel travels in
+//!   that one run. When `ssh` fails first, the error is its own last
+//!   stderr lines. Its failures count as ones retrying may fix.
 //! - **Heartbeats.** While connected, the Connection pings the bridge new
 //!   Sessions use every [`ReconnectPolicy::heartbeat_interval`]; a `Pong`
 //!   that doesn't come within [`ReconnectPolicy::heartbeat_timeout`] means
@@ -83,6 +91,7 @@ use crate::releases::{
     ClientRelease, HostSessions, HostSessionsOptions, ReleaseError, UpdateAnswers,
 };
 use crate::ssh::{ConfigWarning, Passwords, Prompter, SshConfig, SshError};
+use crate::system_ssh::SystemSsh;
 
 /// How a Connection reconnects and checks its link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +131,10 @@ pub struct ConnectionOptions {
     /// Where passwords that worked are remembered for reconnecting.
     /// Default: the Client's one store, [`Passwords::client`].
     pub passwords: Passwords,
+    /// Reach the Host through the user's own `ssh` and neno-server's mux
+    /// ([`crate::system_ssh`]) instead of the built-in client. Default:
+    /// [`SystemSsh::from_env`] (`NENO_SYSTEM_SSH=1`).
+    pub system_ssh: Option<SystemSsh>,
 }
 
 impl ConnectionOptions {
@@ -133,6 +146,7 @@ impl ConnectionOptions {
             releases,
             reconnect: ReconnectPolicy::default(),
             passwords: Passwords::client(),
+            system_ssh: SystemSsh::from_env(),
         }
     }
 
@@ -407,7 +421,15 @@ enum Dial {
         env: Vec<(OsString, OsString)>,
         releases: Box<HostSessionsOptions>,
     },
+    SystemSsh(Box<SystemSshDial>),
     Launcher(Launcher),
+}
+
+/// What connecting through the user's own `ssh` needs.
+struct SystemSshDial {
+    host: Host,
+    ssh: SystemSsh,
+    releases: HostSessionsOptions,
 }
 
 /// What connecting over SSH needs.
@@ -425,6 +447,14 @@ impl Connection {
     /// Needs a tokio runtime.
     pub fn open(host: Host, prompter: Arc<dyn Prompter>, options: ConnectionOptions) -> Connection {
         let bridge_options = options.releases.bridge.clone();
+        if let Some(ssh) = options.system_ssh {
+            let dial = Dial::SystemSsh(Box::new(SystemSshDial {
+                host,
+                ssh,
+                releases: options.releases,
+            }));
+            return Connection::start(dial, bridge_options, options.reconnect);
+        }
         Connection::start(
             Dial::Ssh(Box::new(SshDial {
                 host,
@@ -903,6 +933,44 @@ async fn dial_once(shared: &Arc<Shared>, dial: &Dial) -> Result<Up, ConnectError
             let sessions = HostSessions::open_local(channels.clone(), releases).await?;
             releases_up(sessions, channels, Vec::new()).await
         }
+        Dial::SystemSsh(dial) => {
+            let SystemSshDial {
+                host,
+                ssh,
+                releases,
+            } = &**dial;
+            let channels = ssh.connect(host, releases.client.release_id()).await?;
+            shared.set_state(ConnectionState::Installing);
+            let hello = channels.hello().clone();
+            if hello.release_id != releases.client.release_id() {
+                return Err(ReleaseError::WrongRelease {
+                    expected: releases.client.release_id().to_owned(),
+                    reported: hello.release_id,
+                }
+                .into());
+            }
+            let channels: Arc<dyn HostChannels> = Arc::new(channels);
+            let sessions = HostSessions::open_installed(
+                channels.clone(),
+                &host.name,
+                releases.clone(),
+                &hello.install_root,
+                &hello.installed,
+            )
+            .await?;
+            let server = match sessions.release_for_new_sessions() {
+                Some(_) => Some(sessions.bridge().await?.server().clone()),
+                None => None,
+            };
+            Ok(Up {
+                served: Served::Releases {
+                    sessions: Arc::new(sessions),
+                    channels,
+                },
+                server,
+                warnings: Vec::new(),
+            })
+        }
         Dial::Launcher(launcher) => {
             let bridge = Bridge::start(launcher.clone(), shared.bridge_options.clone()).await?;
             Ok(Up {
@@ -1007,6 +1075,9 @@ fn classify(error: &ConnectError) -> Kind {
     match error {
         ConnectError::Config(_) => Kind::Permanent,
         ConnectError::Ssh(error) => classify_ssh(error),
+        // The network, the Host or a gateway may come back; telling a
+        // refused login apart comes with prompts through askpass.
+        ConnectError::SystemSsh(_) => Kind::Transient,
         ConnectError::Install(error) => classify_install(error),
         ConnectError::Bridge(error) => classify_bridge(error),
         ConnectError::Release(error) => match error {
