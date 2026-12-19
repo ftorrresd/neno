@@ -225,6 +225,7 @@ impl Connector {
                     releases: (**options).clone(),
                     reconnect: settings.reconnect.clone(),
                     passwords: settings.passwords.clone(),
+                    system_ssh: neno_client_core::system_ssh::SystemSsh::from_env(),
                 },
             ),
             Connector::Local { launcher, options } => CoreConnection::over(

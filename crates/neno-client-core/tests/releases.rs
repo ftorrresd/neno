@@ -165,6 +165,7 @@ impl Fixture {
             releases: self.sessions_options(client),
             reconnect: ReconnectPolicy::default(),
             passwords: Passwords::new(),
+            system_ssh: None,
         };
         let connection = Connection::open(ConfigHost::alias("lab"), Arc::new(Trusting), options);
         tokio::time::timeout(TIMEOUT, connection.connected())

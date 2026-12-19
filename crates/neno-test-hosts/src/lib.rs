@@ -284,6 +284,22 @@ with open("/run/neno-syslog", "ab", 0) as f:
         self.ssh_addr
     }
 
+    /// Its IP address on the Hosts' network ([`NETWORK`]), where other
+    /// Hosts reach its sshd on port 22. This computer can't: the network
+    /// is internal, so a Host there is reachable only through another
+    /// Host, as a gateway.
+    pub fn network_ip(&self) -> io::Result<String> {
+        let format = format!("{{{{(index .NetworkSettings.Networks \"{NETWORK}\").IPAddress}}}}");
+        let ip = checked_stdout(
+            podman(&["inspect", "--format", &format, &self.id])?,
+            "podman inspect",
+        )?;
+        match ip.trim() {
+            "" => Err(io::Error::other("the Host has no address on its network")),
+            ip => Ok(ip.to_owned()),
+        }
+    }
+
     /// Connects to sshd and returns the identification line it sends first,
     /// such as `SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13`.
     pub fn ssh_banner(&self) -> io::Result<String> {

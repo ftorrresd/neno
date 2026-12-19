@@ -33,6 +33,8 @@ mod config;
 mod frames;
 mod input;
 mod journal;
+mod mux_frames;
+mod mux_greeting;
 mod repair;
 mod saved_dir;
 mod scratch;
@@ -61,6 +63,18 @@ pub const TARGETS: &[Target] = &[
         about: "a byte stream of protocol frames, read like a Client reads the bridge, fed to a replica",
         run: frames::run,
         seeds: frames::seeds,
+    },
+    Target {
+        name: "mux_frames",
+        about: "a byte stream of a Client's mux frames, read and checked like neno-server mux reads them",
+        run: mux_frames::run,
+        seeds: mux_frames::seeds,
+    },
+    Target {
+        name: "mux_greeting",
+        about: "what a user's ssh prints first, login scripts' noise then the mux's preamble and hello, read like the Client reads it",
+        run: mux_greeting::run,
+        seeds: mux_greeting::seeds,
     },
     Target {
         name: "journal",

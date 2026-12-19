@@ -30,6 +30,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mux_frames"
+path = "fuzz_targets/mux_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mux_greeting"
+path = "fuzz_targets/mux_greeting.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "journal"
 path = "fuzz_targets/journal.rs"
 test = false

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use neno_proto::MuxHello;
 use neno_proto::release::compare;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -15,7 +16,8 @@ use crate::bridge::{
 use crate::channel::HostChannels;
 use crate::diagnostics::LogoutReport;
 use crate::install::{
-    InstallError, InstallOptions, InstalledRelease, ensure_installed, ensure_installed_after, probe,
+    InstallError, InstallOptions, InstalledRelease, ensure_installed, ensure_installed_after,
+    probe, with_release,
 };
 use crate::local::LOCAL_HOST;
 
@@ -241,11 +243,7 @@ impl HostSessions {
         let client = &options.client;
         let probe = probe(&*channels, client.release_id(), &options.install).await?;
         let root = probe.root.clone();
-        let Plan {
-            decision,
-            install_own,
-            release_for_new_sessions,
-        } = if question == UpdateQuestion::Ask {
+        let plan = if question == UpdateQuestion::Ask {
             let answers = options
                 .answers
                 .as_deref()
@@ -256,12 +254,54 @@ impl HostSessions {
             client.plan_without_asking()
         };
         let mut installed = probe.installed.clone();
-        if install_own {
+        if plan.install_own {
             installed =
                 ensure_installed_after(&*channels, client.server(), &options.install, probe)
                     .await?
                     .releases;
         }
+        HostSessions::set_up(channels, host, options, question, root, installed, plan).await
+    }
+
+    /// Sets up the Host named `host` behind a mux (`channels`) that said
+    /// `hello`: the Client's own Release runs the mux, so it is installed,
+    /// and the hello names the install directory and the other Releases.
+    /// Nothing is probed or installed. Fails when the bridge new Sessions
+    /// use can't start.
+    pub async fn open_installed(
+        channels: Arc<dyn HostChannels>,
+        host: &str,
+        options: HostSessionsOptions,
+        hello: &MuxHello,
+    ) -> Result<HostSessions, ReleaseError> {
+        let answers = options
+            .answers
+            .as_deref()
+            .and_then(|path| UpdateAnswers::load(path).ok())
+            .unwrap_or_default();
+        let mut installed = hello.installed.clone();
+        installed.sort_by(|a, b| compare(a, b));
+        with_release(&mut installed, options.client.release_id());
+        let plan = options.client.plan(&installed, answers.get(host));
+        let root = hello.install_root.clone();
+        let question = UpdateQuestion::Ask;
+        HostSessions::set_up(channels, host, options, question, root, installed, plan).await
+    }
+
+    async fn set_up(
+        channels: Arc<dyn HostChannels>,
+        host: &str,
+        options: HostSessionsOptions,
+        question: UpdateQuestion,
+        root: String,
+        installed: Vec<String>,
+        plan: Plan,
+    ) -> Result<HostSessions, ReleaseError> {
+        let Plan {
+            decision,
+            release_for_new_sessions,
+            ..
+        } = plan;
         let sessions = HostSessions {
             channels,
             host: host.to_owned(),

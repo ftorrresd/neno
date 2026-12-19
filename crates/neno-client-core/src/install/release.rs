@@ -159,16 +159,7 @@ impl fmt::Debug for ServerRelease {
     }
 }
 
-/// Whether `id` can be a Release ID: 1-64 characters from
-/// `[A-Za-z0-9._+-]`, not starting with `.` (the rule `neno-server`'s
-/// build applies too).
-pub fn is_release_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && !id.starts_with('.')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-}
+pub use neno_proto::release::is_release_id;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()

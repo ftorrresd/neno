@@ -180,6 +180,7 @@ impl Fixture {
             },
             reconnect: quick(),
             passwords: Passwords::new(),
+            system_ssh: None,
         }
     }
 

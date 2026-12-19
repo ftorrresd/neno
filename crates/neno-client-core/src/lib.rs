@@ -10,6 +10,10 @@
 //! - [`connection`]: a Connection to a Host that reconnects by itself after
 //!   the network drops and brings attached Sessions back. What the GUI
 //!   holds for each Host's window.
+//! - [`system_ssh`]: reaching a Host through the user's own `ssh`, one
+//!   run per Host whose remote command is `neno-server mux --stdio`
+//!   (ADR 0018); [`mux`] is the Client's half of that mux. Used when
+//!   `NENO_SYSTEM_SSH=1` until it replaces the built-in client.
 //! - [`ssh`]: neno's built-in SSH client, with neno's own host-key checking
 //!   (ADR 0008) and the user's ssh_config.
 //! - [`config`]: the config file with the Client's Hosts and settings
@@ -40,11 +44,13 @@ pub mod connection;
 pub mod diagnostics;
 pub mod install;
 pub mod local;
+pub mod mux;
 pub mod recipes;
 pub mod releases;
 pub mod replica;
 mod secret;
 pub mod ssh;
+pub mod system_ssh;
 pub mod transfer;
 pub mod workspace;
 

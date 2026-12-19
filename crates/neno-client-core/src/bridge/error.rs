@@ -90,6 +90,10 @@ pub enum ConnectError {
     /// The SSH connection or login failed.
     #[error(transparent)]
     Ssh(#[from] SshError),
+    /// The user's own `ssh` failed, or ended before neno-server's mux
+    /// started ([`crate::system_ssh`]).
+    #[error(transparent)]
+    SystemSsh(#[from] crate::system_ssh::SystemSshError),
     /// `neno-server` couldn't be installed.
     #[error(transparent)]
     Install(#[from] InstallError),

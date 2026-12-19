@@ -536,6 +536,18 @@ impl SessionState {
                 request_id,
                 "files go through `neno-server transfer`, not a Session's worker",
             )),
+            (
+                _,
+                Body::MuxHello(_)
+                | Body::MuxOpen(_)
+                | Body::MuxData(_)
+                | Body::MuxEof(_)
+                | Body::MuxClose(_)
+                | Body::MuxExit(_),
+            ) => Err(unexpected(
+                request_id,
+                "mux messages go to `neno-server mux`, not a Session's worker",
+            )),
         };
         if let Err(error) = result {
             self.clients.send(id, error.to_envelope());
