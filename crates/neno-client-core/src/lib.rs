@@ -4,6 +4,9 @@
 //! - [`bridge`]: Sessions on a Host through `neno-server bridge`: connect
 //!   to a Host, list, create, attach and detach Sessions, type into them.
 //!   The API the GUI drives.
+//! - [`channel`]: reaching a Host: a command run there on a channel of
+//!   its own, with its stdin and stdout. How everything below reaches a
+//!   Host, whatever carries the channels.
 //! - [`connection`]: a Connection to a Host that reconnects by itself after
 //!   the network drops and brings attached Sessions back. What the GUI
 //!   holds for each Host's window.
@@ -30,6 +33,7 @@
 mod atomic_file;
 mod base_dirs;
 pub mod bridge;
+pub mod channel;
 pub mod config;
 pub mod connection;
 pub mod diagnostics;

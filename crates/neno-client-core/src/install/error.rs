@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::ssh::SshError;
+use crate::channel::ChannelError;
 
 /// The step of an install that a script runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,9 +304,10 @@ pub enum InstallError {
         /// How long neno waited.
         after: Duration,
     },
-    /// The SSH connection failed.
+    /// The link to the Host failed: a channel couldn't be opened or
+    /// written to.
     #[error(transparent)]
-    Ssh(#[from] SshError),
+    Channel(#[from] ChannelError),
 }
 
 fn mib(bytes: u64) -> String {

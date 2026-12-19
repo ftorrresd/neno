@@ -1,15 +1,12 @@
 //! Questions the SSH layer asks the user, answered by the caller (the GUI,
 //! or a test).
 
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 
 use super::known_hosts::NewHostKey;
 use crate::Secret;
 
-/// A boxed future, so that [`Prompter`] can be used as `dyn Prompter`.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use crate::channel::BoxFuture;
 
 /// Answers the SSH layer's questions. Every method has a default that
 /// declines, so an implementation overrides only what it can answer.
