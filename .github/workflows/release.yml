@@ -1,0 +1,93 @@
+# Attaches a release tag's package to its GitHub Release. Pushing a `v*`
+# tag builds the package from the tag, as `ci release` does (the AlmaLinux 9
+# builder image, the release checks and the smoke run), with the tag's
+# version as its release ID. The files then go onto the tag's GitHub
+# Release. A file already attached is left as it is. With no Release yet,
+# the job creates a draft from the tag's message, which someone reviews
+# and publishes: this workflow never publishes anything itself.
+#
+# A pushed tag runs this file as it is in the tagged commit. For a tag whose
+# commit has no such file (v0.0.1), run it by hand with that tag.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing release tag, such as v0.0.1
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "6"
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    permissions:
+      # Creating a draft Release and attaching files to it.
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the tag's name
+        run: |
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "::error::$TAG isn't a release tag (v<version>)"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Check the tag against the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [[ v$version != "$TAG" ]]; then
+            echo "::error::the tag $TAG doesn't match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/toolchains
+      - run: cargo xtask ci release --release-id "$VERSION"
+      - name: Attach the package to the GitHub Release
+        run: |
+          dir=target/package/$VERSION
+          (cd "$dir" && sha256sum --check --strict SHA256SUMS)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          else
+            git fetch --force --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
+            git for-each-ref --format='%(contents)' "refs/tags/$TAG" > "$RUNNER_TEMP/notes.md"
+            prerelease=()
+            # Before 1.0 every Release is a pre-release.
+            if [[ $VERSION == 0.* ]]; then prerelease=(--prerelease); fi
+            gh release create "$TAG" --draft --verify-tag "${prerelease[@]}" \
+              --title "neno $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            attached=
+          fi
+          for file in $(awk '{ print $2 }' "$dir/SHA256SUMS") SHA256SUMS; do
+            if grep -qxF "$file" <<< "$attached"; then
+              echo "::notice::$file is already attached to $TAG; left as it is"
+            else
+              gh release upload "$TAG" "$dir/$file"
+            fi
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-package
+          path: |
+            target/package/*/
+            target/package/*.smoke/
+          if-no-files-found: ignore
