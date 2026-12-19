@@ -92,11 +92,13 @@ fn programs_the_shell_leaves_alone_are_hung_up_once_it_is_gone() {
     let mut attacher = sandbox.attach(&session);
     let shell = attacher.shell_pid();
     let file = sandbox.root.join("hung-up");
+    // A shell that has exited but isn't reaped yet is a zombie: gone.
     let worker = start(
         &mut attacher,
         "worker",
         &format!(
-            "(trap 'if kill -0 {shell} 2>/dev/null; then echo while-the-shell-ran; \
+            "(trap 'state=; read -r _ _ state _ </proc/{shell}/stat; \
+             if [ \"${{state:-Z}}\" != Z ]; then echo while-the-shell-ran; \
              else echo after-the-shell; fi >{}; exit' HUP; \
              while :; do sleep 0.05; done) & disown; echo worker=$!",
             file.display()
@@ -111,6 +113,78 @@ fn programs_the_shell_leaves_alone_are_hung_up_once_it_is_gone() {
         fs::read_to_string(&file).unwrap(),
         "after-the-shell\n",
         "hung up while the shell still ran"
+    );
+}
+
+/// Starts a background job the shell leaves alone (disowned) that, hung
+/// up, waits `linger` seconds and then writes `hung-up` to `file`.
+fn start_lingering_job(attacher: &mut Attacher, file: &std::path::Path, linger: &str) -> u32 {
+    start(
+        attacher,
+        "job",
+        &format!(
+            "(trap 'sleep {linger}; echo hung-up >{}; exit' HUP; \
+             while :; do sleep 0.05; done) & disown; echo job=$!",
+            file.display()
+        ),
+    )
+}
+
+/// A shell that ignores the hang-up never exits by itself: its other
+/// programs still get one, and time to act on it, before they are killed.
+#[test]
+fn programs_are_hung_up_even_when_the_shell_ignores_the_hang_up() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let shell = attacher.shell_pid();
+    let file = sandbox.root.join("hung-up");
+    let job = start_lingering_job(&mut attacher, &file, "0.2");
+    start(&mut attacher, "deaf", "trap '' HUP; echo deaf=$$");
+
+    let output = terminate(&sandbox, &session);
+
+    assert!(output.status.success(), "{output:?}");
+    for pid in [shell, job] {
+        assert!(!common::is_running(pid), "process {pid} survived");
+    }
+    assert_eq!(
+        fs::read_to_string(&file).ok().as_deref(),
+        Some("hung-up\n"),
+        "the job was killed without a hang-up, or no time to act on it"
+    );
+}
+
+/// A shell that takes most of the grace period to exit doesn't leave its
+/// other programs without one of their own.
+#[test]
+fn a_slow_shell_leaves_its_programs_time_after_their_hang_up() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let shell = attacher.shell_pid();
+    let file = sandbox.root.join("hung-up");
+    let job = start_lingering_job(&mut attacher, &file, "0.3");
+    // 1.9 s of a 2 s grace period, in a busy loop rather than `sleep`,
+    // whose process a hang-up of the rest would cut short.
+    start(
+        &mut attacher,
+        "slow",
+        "trap 'from=${EPOCHREALTIME/./}; \
+         while ((${EPOCHREALTIME/./} - from < 1900000)); do :; done; exit' HUP; \
+         echo slow=$$",
+    );
+
+    let output = terminate(&sandbox, &session);
+
+    assert!(output.status.success(), "{output:?}");
+    for pid in [shell, job] {
+        assert!(!common::is_running(pid), "process {pid} survived");
+    }
+    assert_eq!(
+        fs::read_to_string(&file).ok().as_deref(),
+        Some("hung-up\n"),
+        "the job had no time after its hang-up"
     );
 }
 

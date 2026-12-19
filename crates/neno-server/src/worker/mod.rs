@@ -64,7 +64,6 @@ use neno_proto::{
     MAX_FRAME_LEN, Output, PromptState, Resized, SessionEnded, SessionInfo,
 };
 use neno_vt::Terminal;
-use rustix::process::Signal;
 use tokio::net::unix::pipe;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
@@ -92,10 +91,6 @@ use socket::Listener;
 
 /// The most PTY output read and forwarded in one go.
 const READ_CHUNK: usize = 64 * 1024;
-
-/// How often a terminated Session's programs are killed again while its
-/// shell has not been reaped.
-const KILL_RETRY: Duration = Duration::from_millis(200);
 
 /// How long a worker whose shell was killed by a signal waits for its own
 /// SIGTERM before it ends the Session: in a shutdown, the shell may go
@@ -573,15 +568,16 @@ impl Worker {
             }
         };
         let mut buf = vec![0u8; READ_CHUNK];
-        // Set once the Session is being terminated: when programs that
-        // ignored the hang-up get killed.
-        let mut kill_at: Option<Instant> = None;
+        // Set once the Session is being terminated, with when to take its
+        // next step.
+        let mut ending: Option<programs::Ending> = None;
+        let mut ending_at: Option<Instant> = None;
         loop {
             let state = &mut self.state;
             let writing = state.pty_open && !state.pty_input.is_empty();
             tokio::select! {
                 status = self.shell.wait() => {
-                    return self.end(status, kill_at, &mut stopping).await;
+                    return self.end(status, ending, &mut stopping).await;
                 }
                 _ = stopping.recv() => return self.stop().await,
                 accepted = self.listener.socket.accept() => match accepted {
@@ -590,16 +586,15 @@ impl Worker {
                 },
                 Some(event) = events.recv() => {
                     state.handle(event);
-                    if kill_at.is_none() && !state.terminate_requests.is_empty() {
+                    if ending.is_none() && !state.terminate_requests.is_empty() {
                         log(format_args!("terminating Session {}", state.session));
-                        programs::hang_up(state.record.shell.pid);
-                        kill_at = Some(Instant::now() + programs::GRACE);
+                        let started = ending.insert(programs::Ending::start(state.record.shell.pid));
+                        ending_at = started.step().map(Instant::from_std);
                     }
                 }
-                () = sleep_until_or_never(kill_at) => {
-                    // The shell itself ignored the hang-up.
-                    programs::signal_programs(state.record.shell.pid, Signal::KILL);
-                    kill_at = Some(Instant::now() + KILL_RETRY);
+                () = sleep_until_or_never(ending_at) => {
+                    // The shell hasn't exited yet.
+                    ending_at = ending.as_mut().and_then(programs::Ending::step).map(Instant::from_std);
                 }
                 ready = state.pty_reader.readable(), if state.pty_open => {
                     let n = ready.and_then(|()| read_pty(&state.pty_reader, &mut buf));
@@ -696,13 +691,13 @@ impl Worker {
     async fn end(
         mut self,
         status: io::Result<ExitStatus>,
-        kill_at: Option<Instant>,
+        ending: Option<programs::Ending>,
         stopping: &mut tokio::signal::unix::Signal,
     ) -> ExitCode {
         let state = &mut self.state;
-        let terminated = kill_at.is_some();
-        if let Some(kill_at) = kill_at {
-            programs::finish(state.record.shell.pid, kill_at).await;
+        let terminated = ending.is_some();
+        if let Some(ending) = ending {
+            ending.finish().await;
         }
         let mut buf = vec![0u8; READ_CHUNK];
         while state.pty_open {
