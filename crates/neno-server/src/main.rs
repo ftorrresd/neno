@@ -107,7 +107,7 @@ enum Command {
         #[arg(long, requires = "recipe")]
         tab: Option<String>,
         /// Read the commands to type into the new shell and the Local
-        /// Host's environment from stdin (`create::Handover`, JSON).
+        /// Host's environment from stdin (`create::Handover`, Protobuf).
         #[arg(long)]
         handover_on_stdin: bool,
         /// The Recovery Moves the Session onto this Release.

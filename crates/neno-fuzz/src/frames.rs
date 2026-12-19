@@ -2,7 +2,8 @@
 //! or a worker's socket ([`read_frame`]), from reads that may return a few
 //! bytes at a time.
 //!
-//! Every envelope read must re-encode to an equal envelope. Each goes to a
+//! Every envelope read must re-encode to an equal envelope, and a request
+//! carrying an environment goes through a Local Host bridge's check. Each goes to a
 //! replica, as an attached Client's do, and to the Client's view of
 //! Control; when the replica can't follow any more, a fresh one takes
 //! over, as after a re-attach.
@@ -14,7 +15,7 @@ use std::io::{self, Read};
 
 use neno_client_core::replica::Replica;
 use neno_proto::control::Control;
-use neno_proto::environment::EnvVar;
+use neno_proto::environment::{EnvVar, check_environment};
 use neno_proto::{
     Attach, Attached, Body, ClipboardContent, ClipboardWrite, ControlChanged, CreateSession,
     Digest, Envelope, ErrorCode, FrameError, Hello, LENGTH_PREFIX_LEN, MAX_FRAME_LEN, MoveSession,
@@ -68,6 +69,15 @@ pub fn run(data: &[u8]) {
             assert_eq!(again, envelope, "an envelope that changes when re-encoded");
         }
         let body = envelope.body.as_ref().expect("an envelope read has a body");
+        // A Local Host bridge's check of a request's environment.
+        match body {
+            Body::CreateSession(CreateSession { environment, .. })
+            | Body::Attach(Attach { environment, .. })
+            | Body::MoveSession(MoveSession { environment, .. }) => {
+                let _ = check_environment(environment);
+            }
+            _ => {}
+        }
         match body {
             Body::Attached(attached) => control.attached(attached),
             Body::ControlChanged(changed) => control.changed(changed),
@@ -232,7 +242,8 @@ pub fn seeds() -> Vec<Vec<u8>> {
         }),
         Body::Attach(Attach {
             session_id: "0123456789abcdef0123456789abcdef".to_owned(),
-            environment: environment.clone(),
+            // One a shell can't be given.
+            environment: vec![EnvVar::new("A=B", "x")],
             ..Attach::default()
         }),
         Body::MoveSession(MoveSession {

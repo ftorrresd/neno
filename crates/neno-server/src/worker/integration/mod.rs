@@ -9,7 +9,9 @@
 //!   The worker holds it open for reading and writing, so it never sees an
 //!   end of file and a writer never blocks on opening it.
 //! - bash: `neno.bash`, the script bash reads through `ENV`: a generated
-//!   header that names the files here, then [`BASH_SCRIPT`]. And
+//!   header that names the files here, then [`BASH_SCRIPT`], which gives a
+//!   Local Host Session's `ENV` back from `NENO_ENV`, and its `PATH` from
+//!   `NENO_PATH` once `/etc/profile` ran. And
 //!   `bash_history`, the Session's own history, in bash's format. The shell
 //!   appends each prompt's new commands (`history -a`) before it reports;
 //!   on the report the worker appends the same bytes to the user's history
@@ -22,21 +24,22 @@
 //!   skips answers to earlier reports.
 //! - zsh: `zsh/.zshenv`, the first file zsh reads from `ZDOTDIR`: a
 //!   generated header, then [`ZSH_SCRIPT`], which gives `ZDOTDIR` back to
-//!   the user's files: unset, or the one a Local Host Session's
-//!   environment had, which the worker passes as `NENO_ZDOTDIR`
-//!   ([`super::shell::LoginShell::inject`]). `entries`, a second FIFO, through which zsh's own
-//!   history writer (`fc -AI`) hands over the commands entered since the
-//!   last prompt that zsh hasn't written to the user's history file, in
-//!   zsh's format, each prompt's ended by a NUL: all of them when the
-//!   user's zsh writes its history file only on exit or not at all, and
-//!   otherwise those it put off writing because another shell held the
-//!   file's lock (zsh never waits for it at a command). And `zsh_history`,
-//!   the Session's own history: the worker appends those commands to it
-//!   (and, if zsh would have saved them, to the user's history file), or,
-//!   when zsh wrote the user's history file itself at this command, the
-//!   bytes zsh wrote for this shell's command (`histsource` and its
-//!   neighbours below). A fresh shell in the Session (Recovery) reads it
-//!   back. Either way the commands are in it before the prompt counts.
+//!   the user's files: unset, or the one a Local Host Session's environment
+//!   had, which the worker passes as `NENO_ZDOTDIR`
+//!   ([`super::shell::LoginShell::inject`]). `entries`, a second FIFO,
+//!   through which zsh's own history writer (`fc -AI`) hands over the
+//!   commands entered since the last prompt that zsh hasn't written to the
+//!   user's history file, in zsh's format, each prompt's ended by a NUL:
+//!   all of them when the user's zsh writes its history file only on exit
+//!   or not at all, and otherwise those it put off writing because another
+//!   shell held the file's lock (zsh never waits for it at a command). And
+//!   `zsh_history`, the Session's own history: the worker appends those
+//!   commands to it (and, if zsh would have saved them, to the user's
+//!   history file), or, when zsh wrote the user's history file itself at
+//!   this command, the bytes zsh wrote for this shell's command
+//!   (`histsource` and its neighbours below). A fresh shell in the Session
+//!   (Recovery) reads it back. Either way the commands are in it before the
+//!   prompt counts.
 //!
 //! The Session's history files are deleted with the rest of its state when
 //! the Session Ends.
@@ -142,6 +145,10 @@ pub struct Injection {
     pub args: Vec<OsString>,
     /// Variables added to the shell's environment.
     pub env: Vec<(String, OsString)>,
+    /// Variables of a Local Host Client's that the integration gives back
+    /// to the shell from `NENO_<name>` (see
+    /// [`super::shell::LoginShell::inject`]).
+    pub hands_back: &'static [&'static str],
 }
 
 /// The worker's end of a shell's integration.
@@ -257,6 +264,7 @@ fn prepare_bash(session_dir: &Path, dir: &Path) -> io::Result<(Injection, Integr
         Injection {
             args: vec!["--posix".into()],
             env: vec![("ENV".to_owned(), script.into_os_string())],
+            hands_back: &["ENV", "PATH"],
         },
         Integration {
             reports: receiver,
@@ -294,6 +302,7 @@ fn prepare_zsh(session_dir: &Path, dir: &Path) -> io::Result<(Injection, Integra
         Injection {
             args: Vec::new(),
             env: vec![("ZDOTDIR".to_owned(), zdotdir.into_os_string())],
+            hands_back: &["ZDOTDIR"],
         },
         Integration {
             reports: receiver,

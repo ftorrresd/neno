@@ -377,6 +377,7 @@ fn a_local_session_gets_the_clients_environment_without_nenos_own_variables() {
                 ("TERM", "xterm-ghostty"),
                 ("COLORTERM", "ghostty"),
                 ("NENO_LEAK", "1"),
+                ("NENO_SERVER_BIN", "/elsewhere/neno-server"),
             ],
         ));
         tokio::time::timeout(TIMEOUT, connection.connected())
@@ -396,13 +397,15 @@ fn a_local_session_gets_the_clients_environment_without_nenos_own_variables() {
         assert_eq!(value(&env, "WAYLAND_DISPLAY"), Some("wayland-9"));
         assert_eq!(value(&env, "TERM"), Some("xterm-256color"));
         assert_eq!(value(&env, "COLORTERM"), Some("truecolor"));
-        let leaked: Vec<_> = env
-            .iter()
-            .filter(|(name, _)| {
-                name.starts_with("NENO_") && name != "NENO_SESSION_ID" && name != "NENO_RELEASE_ID"
-            })
-            .collect();
-        assert!(leaked.is_empty(), "neno's own variables leaked: {leaked:?}");
+        // The Client's own NENO_* stay behind; the worker sets its own
+        // (the Session's ID and Release, and NENO_PATH for bash's
+        // integration to give the Client's PATH back).
+        assert_eq!(value(&env, "NENO_LEAK"), None, "{env:#?}");
+        assert_eq!(value(&env, "NENO_SERVER_BIN"), None, "{env:#?}");
+        assert_eq!(
+            value(&env, "NENO_SESSION_ID"),
+            Some(created.session_id.as_str())
+        );
         connection.disconnect().await;
     });
 }

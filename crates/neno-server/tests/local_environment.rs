@@ -267,3 +267,58 @@ async fn zsh_reads_the_users_files_from_the_clients_zdotdir() {
     assert_eq!(out.trim_end(), format!("{}|unset|yes", zdotdir.display()));
     bridge.close().await;
 }
+
+#[tokio::test]
+async fn bash_keeps_the_clients_path_and_env_through_the_system_profile() {
+    let sandbox = Sandbox::booted();
+    // What the shell has once the system profile ran and the user's own
+    // file added to PATH.
+    std::fs::write(
+        sandbox.home.join(".bash_profile"),
+        "PATH=$PATH:/user/added\n\
+         printf '%s|%s|%s|%s\\n' \"$PATH\" \"${ENV-unset}\" \"${NENO_PATH-unset}\" \
+         \"${NENO_ENV-unset}\" > ~/login.out\nPS1='$ '\n",
+    )
+    .unwrap();
+    let bridge = connect(
+        &sandbox,
+        true,
+        vec![
+            var("PATH", "/client/bin:/usr/bin:/bin"),
+            var("ENV", "/client/env.sh"),
+        ],
+    )
+    .await;
+    let _id = create(&bridge, &sandbox).await;
+
+    let out = wait_for("the user's .bash_profile to run", || {
+        std::fs::read_to_string(sandbox.home.join("login.out"))
+            .ok()
+            .filter(|out| out.ends_with('\n'))
+    });
+    assert_eq!(
+        out.trim_end(),
+        "/client/bin:/usr/bin:/bin:/user/added|/client/env.sh|unset|unset"
+    );
+    bridge.close().await;
+}
+
+#[tokio::test]
+async fn a_remote_sessions_bash_gets_its_path_from_the_login_files_as_before() {
+    let sandbox = Sandbox::booted();
+    std::fs::write(
+        sandbox.home.join(".bash_profile"),
+        "printf '%s|%s\\n' \"${NENO_PATH-unset}\" \"${ENV-unset}\" > ~/login.out\nPS1='$ '\n",
+    )
+    .unwrap();
+    let bridge = connect(&sandbox, false, vec![var("PATH", "/client/bin")]).await;
+    let _id = create(&bridge, &sandbox).await;
+
+    let out = wait_for("the user's .bash_profile to run", || {
+        std::fs::read_to_string(sandbox.home.join("login.out"))
+            .ok()
+            .filter(|out| out.ends_with('\n'))
+    });
+    assert_eq!(out.trim_end(), "unset|unset");
+    bridge.close().await;
+}

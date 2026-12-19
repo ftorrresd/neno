@@ -105,3 +105,16 @@ fn create_attach_and_move_requests_carry_the_environment_in_field_180() {
         assert_eq!(decode_payload(&frame[4..]).unwrap(), sent);
     }
 }
+
+#[test]
+fn debug_output_names_variables_but_never_shows_their_values() {
+    let request = CreateSession {
+        environment: vec![env_var("GITHUB_TOKEN", "ghp_secret")],
+        ..CreateSession::default()
+    };
+
+    let shown = format!("{request:?}");
+
+    assert!(shown.contains("GITHUB_TOKEN"), "{shown}");
+    assert!(!shown.contains("ghp_secret"), "{shown}");
+}

@@ -47,26 +47,23 @@
 //! and is never stored. An `Attach` frame passed on to a running worker
 //! still holds it; the worker ignores it.
 
-use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
+use neno_proto::environment::{EnvVar, LOCAL_HOST_MARKER, check_environment};
 use neno_proto::{
     Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
     PROTOCOL_REVISION, Pong, ProtocolError, RecipeLink, RecipeSessionOpened, ReleasesRemoved,
     SessionCreated, SessionEnded, SessionList, SessionMoved, SessionState, Storage, decode_payload,
     frame_len,
 };
-
-use neno_proto::environment::{EnvVar, LOCAL_HOST_MARKER, check_environment};
 
 use crate::connect::{ConnectError, connect};
 use crate::create::{self, CreateOptions};
@@ -524,21 +521,13 @@ fn environment(
     shared: &Shared,
     request_id: u64,
     environment: &[EnvVar],
-) -> Result<Vec<(OsString, OsString)>, ProtocolError> {
+) -> Result<Vec<EnvVar>, ProtocolError> {
     if !shared.local_host {
         return Ok(Vec::new());
     }
     check_environment(environment)
         .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, request_id, error))?;
-    Ok(environment
-        .iter()
-        .map(|var| {
-            (
-                OsString::from_vec(var.name.clone()),
-                OsString::from_vec(var.value.clone()),
-            )
-        })
-        .collect())
+    Ok(environment.to_vec())
 }
 
 /// The Session of a Recipe's Tab: the one that records it, else a new one.

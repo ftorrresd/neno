@@ -52,17 +52,17 @@ mod socket;
 mod sync;
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use neno_proto::environment::check_environment;
 use neno_proto::{
     Alert, Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_FRAME_LEN,
     Output, PromptState, Resized, SessionEnded, SessionInfo,
@@ -130,9 +130,9 @@ pub struct WorkerArgs {
     pub directory: Option<PathBuf>,
     /// The Recipe and Tab that create the Session.
     pub recipe: Option<(String, String)>,
-    /// Read a [`crate::create::Handover`] from stdin: the commands to type
-    /// into a new shell and the Local Host's environment, as JSON,
-    /// array of strings, which the creator writes and closes.
+    /// Read a [`crate::create::Handover`] from stdin, which the creator
+    /// writes and closes: the commands to type into a new shell and the
+    /// Local Host's environment.
     pub handover_on_stdin: bool,
     /// The Recovery Moves the Session onto this Release (see
     /// [`crate::moving`]).
@@ -182,12 +182,15 @@ pub fn run(args: WorkerArgs) -> ExitCode {
 /// Reads what the creator wrote on stdin, then points stdin at
 /// `/dev/null`.
 fn read_handover() -> io::Result<Handover> {
-    let mut json = Vec::new();
-    io::stdin().take(Handover::MAX_LEN).read_to_end(&mut json)?;
+    let mut bytes = Vec::new();
+    io::stdin()
+        .take(Handover::MAX_LEN)
+        .read_to_end(&mut bytes)?;
     rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
-    let handover: Handover = serde_json::from_slice(&json)
+    let handover = <Handover as prost::Message>::decode(&bytes[..])
         .map_err(|error| io::Error::other(format!("unreadable handover: {error}")))?;
     recipe::check_commands(&handover.commands).map_err(io::Error::other)?;
+    check_environment(&handover.environment).map_err(io::Error::other)?;
     Ok(handover)
 }
 
@@ -353,12 +356,7 @@ impl Worker {
             (cols, rows) => Size { cols, rows },
         };
         let mut login = LoginShell::for_session(&session)?;
-        login.adopt(
-            handover
-                .environment
-                .into_iter()
-                .map(|(name, value)| (OsString::from_vec(name), OsString::from_vec(value))),
-        );
+        login.adopt(&handover.environment);
         // Lines for a new Session's screen, before the shell's first output.
         let mut banner = Vec::new();
         if recovery.is_none()
@@ -413,8 +411,7 @@ impl Worker {
             .map_or(sync::FIRST_GENERATION, |recovery| recovery.generation);
         let integration =
             integration::prepare(&dir, &login.path).map(|(injection, integration)| {
-                login.args = injection.args;
-                login.inject(injection.env);
+                login.inject(injection);
                 integration
             });
         if integration.is_none() && !commands.is_empty() {

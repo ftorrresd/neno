@@ -5,13 +5,15 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::AtomicBool;
 
-use neno_proto::environment::is_nenos_own;
+use neno_proto::environment::{EnvVar, is_nenos_own};
 
+use super::integration::Injection;
 use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
 
@@ -31,6 +33,9 @@ pub struct LoginShell {
     pub cwd: PathBuf,
     /// The user's home directory (`HOME`).
     pub home: PathBuf,
+    /// The names of the variables a Local Host Client gave
+    /// ([`LoginShell::adopt`]).
+    from_client: Vec<String>,
 }
 
 impl LoginShell {
@@ -80,6 +85,7 @@ impl LoginShell {
             env,
             cwd,
             home,
+            from_client: Vec::new(),
         })
     }
 
@@ -97,27 +103,28 @@ impl LoginShell {
     ///
     /// What the worker adds later wins over all of these: the shell
     /// integration's variables ([`LoginShell::inject`]) and a Recovered
-    /// shell's `PWD`. An empty `client` changes nothing.
-    pub fn adopt(&mut self, client: impl IntoIterator<Item = (OsString, OsString)>) {
+    /// shell's `PWD`. `client` was checked
+    /// ([`neno_proto::environment::check_environment`]); a variable whose
+    /// name isn't UTF-8 is left out. An empty `client` changes nothing.
+    pub fn adopt(&mut self, client: &[EnvVar]) {
         let mut env: Vec<(String, OsString)> = Vec::new();
-        for (name, value) in client {
-            // A name a shell can be given is text in practice; one that
-            // isn't is left out.
-            let Ok(name) = name.into_string() else {
+        for var in client {
+            let Ok(name) = std::str::from_utf8(&var.name) else {
                 continue;
             };
             let dropped = is_nenos_own(name.as_bytes())
                 || matches!(
-                    name.as_str(),
+                    name,
                     "HOME" | "USER" | "LOGNAME" | "SHELL" | "PWD" | "OLDPWD" | "SHLVL" | "_"
                 );
-            if !dropped && !env.iter().any(|(existing, _)| *existing == name) {
-                env.push((name, value));
+            if !dropped && !env.iter().any(|(existing, _)| existing == name) {
+                env.push((name.to_owned(), OsString::from_vec(var.value.clone())));
             }
         }
         if env.is_empty() {
             return;
         }
+        self.from_client = env.iter().map(|(name, _)| name.clone()).collect();
         for (name, value) in std::mem::take(&mut self.env) {
             let default = matches!(name.as_str(), "PATH" | "LANG");
             if let Some(at) = env.iter().position(|(existing, _)| *existing == name) {
@@ -131,25 +138,30 @@ impl LoginShell {
         self.env = env;
     }
 
-    /// Adds the shell integration's variables, which win over any the
-    /// shell had. A Client's `ZDOTDIR` that zsh's integration takes the
-    /// place of goes to the shell as `NENO_ZDOTDIR`, and the integration
-    /// gives it back.
-    pub fn inject(&mut self, variables: Vec<(String, OsString)>) {
-        for (name, value) in variables {
-            if let Some(at) = self.env.iter().position(|(existing, _)| *existing == name) {
-                let (_, theirs) = self.env.remove(at);
-                if name == "ZDOTDIR" {
-                    self.env.push((USER_ZDOTDIR.to_owned(), theirs));
-                }
+    /// Starts the shell as its integration says: with its arguments, and
+    /// its variables, which win over any the shell had. Each variable of `hands_back` that came from a Local
+    /// Host Client ([`LoginShell::adopt`]) also goes to the shell as
+    /// `NENO_<name>`, for the integration to give back: one the
+    /// integration takes the place of (bash's `ENV`, zsh's `ZDOTDIR`), or
+    /// one a system profile would replace (bash's `PATH`: Debian's
+    /// `/etc/profile` assigns it outright).
+    pub fn inject(&mut self, injection: Injection) {
+        self.args = injection.args;
+        for name in injection.hands_back {
+            if !self.from_client.iter().any(|from| from == name) {
+                continue;
             }
+            if let Some((_, value)) = self.env.iter().find(|(existing, _)| existing == name) {
+                let value = value.clone();
+                self.env.push((format!("NENO_{name}"), value));
+            }
+        }
+        for (name, value) in injection.env {
+            self.env.retain(|(existing, _)| *existing != name);
             self.env.push((name, value));
         }
     }
 }
-
-/// Where zsh's integration finds the `ZDOTDIR` the shell would have had.
-pub const USER_ZDOTDIR: &str = "NENO_ZDOTDIR";
 
 struct Passwd {
     name: String,

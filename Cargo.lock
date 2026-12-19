@@ -1835,6 +1835,7 @@ dependencies = [
  "neno-theme",
  "neno-vt",
  "nix 0.32.0",
+ "prost",
  "rustix",
  "serde",
  "serde_json",

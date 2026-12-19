@@ -89,7 +89,9 @@ pub struct BridgeOptions {
     /// from: the Local Host's
     /// ([`neno_proto::environment::session_environment`]); empty for any
     /// other Host, whose Sessions keep the environment sshd gives them.
-    /// Default: empty.
+    /// Every attach carries it, since the Client can't tell whether the
+    /// Session's worker still runs (a running worker ignores it; ADR
+    /// 0019). Default: empty.
     pub environment: Vec<EnvVar>,
 }
 
@@ -509,7 +511,7 @@ impl Bridge {
 
     /// What this bridge is asked to create for `new`, with the environment
     /// of [`BridgeOptions::environment`].
-    fn create_message(&self, new: &NewSession) -> CreateSession {
+    fn create_request(&self, new: &NewSession) -> CreateSession {
         CreateSession {
             environment: self.options.environment.clone(),
             ..create_message(new)
@@ -535,7 +537,7 @@ impl Bridge {
     /// `InvalidArgument` for a blank command or one with a control
     /// character, or invalid Recipe or Tab names.
     pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, BridgeError> {
-        let body = Body::CreateSession(self.create_message(new));
+        let body = Body::CreateSession(self.create_request(new));
         match self.request("a new Session", body).await? {
             Body::SessionCreated(created) => created
                 .session
@@ -556,7 +558,7 @@ impl Bridge {
         new: &NewSession,
     ) -> Result<RecipeSession, BridgeError> {
         let body = Body::OpenRecipeSession(OpenRecipeSession {
-            create: Some(self.create_message(new)),
+            create: Some(self.create_request(new)),
         });
         match self.request("a Recipe's Session", body).await? {
             Body::RecipeSessionOpened(opened) => Ok(RecipeSession {

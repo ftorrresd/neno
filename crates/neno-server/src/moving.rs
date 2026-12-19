@@ -22,14 +22,14 @@
 //! An Interrupted Session has no worker or programs left: it is just
 //! Recovered here.
 
-use std::ffi::OsString;
 use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use neno_proto::environment::EnvVar;
 use rustix::process::{Pid, Signal, kill_process};
 
-use crate::create;
+use crate::create::{self, RecoverOptions};
 use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord};
 use crate::recover;
@@ -93,7 +93,7 @@ impl std::error::Error for MoveError {}
 pub fn move_session(
     layout: &Layout,
     session: &SessionId,
-    environment: Vec<(OsString, OsString)>,
+    environment: Vec<EnvVar>,
 ) -> Result<(), MoveError> {
     let dir = layout.session_dir(session);
     let failed = |error: io::Error| match error.kind() {
@@ -117,7 +117,17 @@ pub fn move_session(
         stop_worker(&record).map_err(failed)?;
         end_programs(record.shell.pid);
     }
-    create::recover_worker(layout, session, &record, None, true, environment).map_err(failed)
+    create::recover_worker(
+        layout,
+        session,
+        &record,
+        RecoverOptions {
+            size: None,
+            moved: true,
+            environment,
+        },
+    )
+    .map_err(failed)
 }
 
 /// Stops the Session's worker the way a shutdown does, and waits until it

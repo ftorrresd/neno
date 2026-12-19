@@ -19,17 +19,15 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use neno_proto::MAX_COMMANDS_LEN;
-use neno_proto::environment::MAX_ENVIRONMENT_LEN;
+use neno_proto::MAX_FRAME_LEN;
+use neno_proto::environment::EnvVar;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use serde::{Deserialize, Serialize};
 
 use crate::layout::{Layout, ensure_private_dir};
 use crate::record::{LOG_FILE, RecipeRecord, SessionId, SessionRecord};
@@ -80,30 +78,45 @@ pub struct CreateOptions {
     pub commands: Vec<String>,
     /// The Recipe and Tab that create the Session.
     pub recipe: Option<RecipeRecord>,
-    /// The Local Host's environment for the shell (ADR 0019; see
+    /// The Local Host's environment for the shell, checked (ADR 0019; see
     /// [`crate::worker::shell::LoginShell::adopt`]); empty for none. Like
-    /// the commands, it reaches the worker on its standard input.
-    pub environment: Vec<(OsString, OsString)>,
+    /// the commands, it reaches the worker on its standard input. Its
+    /// `Debug` leaves the values out ([`EnvVar`]).
+    pub environment: Vec<EnvVar>,
 }
 
 /// What a worker reads on its standard input before anything else, when
-/// its creator has something for it: JSON, written and closed by the
-/// creator, kept only in the worker's memory. Creator and worker are
-/// always the same binary.
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// its creator has something for it: one Protobuf message, written and
+/// closed by the creator, kept only in the worker's memory. Creator and
+/// worker are always the same binary. Its `Debug` leaves the
+/// environment's values out ([`EnvVar`]).
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Handover {
     /// Commands to type into a new Session's shell.
+    #[prost(string, repeated, tag = "1")]
     pub commands: Vec<String>,
-    /// The Local Host's environment for the shell, names and values as
-    /// bytes.
-    pub environment: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The Local Host's environment for the shell.
+    #[prost(message, repeated, tag = "2")]
+    pub environment: Vec<EnvVar>,
 }
 
 impl Handover {
-    /// The most bytes of JSON a handover takes: room for JSON's quoting of
-    /// every byte of the commands, and four bytes (`255,`) for each byte
-    /// of the environment.
-    pub const MAX_LEN: u64 = 8 * MAX_COMMANDS_LEN as u64 + 4 * MAX_ENVIRONMENT_LEN as u64 + 1024;
+    /// The most bytes a handover takes: a frame's worth, more than the
+    /// commands' and the environment's limits together.
+    pub const MAX_LEN: u64 = MAX_FRAME_LEN as u64;
+}
+
+/// How a worker Recovers a Session ([`recover_worker`]).
+#[derive(Debug, Default)]
+pub struct RecoverOptions {
+    /// The attacher's size; without one the Session keeps the size its
+    /// screen was saved at.
+    pub size: Option<(u16, u16)>,
+    /// The Session is being Moved onto this Release ([`crate::moving`]).
+    pub moved: bool,
+    /// The Recovering Local Host's environment, checked (see
+    /// [`CreateOptions::environment`]); nothing of the old one comes back.
+    pub environment: Vec<EnvVar>,
 }
 
 /// Starts a worker for a new Session and returns the Session's ID once the
@@ -133,22 +146,16 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
 /// Starts a fresh worker for an Interrupted Session in its existing
 /// directory, which keeps its state whatever happens. Only
 /// [`crate::recover`] and [`crate::moving`] call this, under the Session's
-/// lock, with the Session's record. `environment`: the Recovering Local
-/// Host's (see [`CreateOptions::environment`]); nothing of the old one
-/// comes back. `size` is the attacher's; without one the Session keeps
-/// the size its screen was saved at. The Session keeps the limits it was
-/// created with (the defaults if its record predates them). `moved`: the
-/// Session is being Moved onto this Release ([`crate::moving`]).
+/// lock, with the Session's record. The Session keeps the limits it was
+/// created with (the defaults if its record predates them).
 pub fn recover_worker(
     layout: &Layout,
     session: &SessionId,
     record: &SessionRecord,
-    size: Option<(u16, u16)>,
-    moved: bool,
-    environment: Vec<(OsString, OsString)>,
+    recover: RecoverOptions,
 ) -> io::Result<()> {
     // 0 × 0: the saved size.
-    let (cols, rows) = size.unwrap_or((0, 0));
+    let (cols, rows) = recover.size.unwrap_or((0, 0));
     let options = CreateOptions {
         cols,
         rows,
@@ -168,10 +175,17 @@ pub fn recover_worker(
         directory: None,
         commands: Vec::new(),
         recipe: None,
-        environment,
+        environment: recover.environment,
     };
     let log = layout.session_dir(session).join(LOG_FILE);
-    start_worker(session, &log, &options, Some(Recovering { moved }))
+    start_worker(
+        session,
+        &log,
+        &options,
+        Some(Recovering {
+            moved: recover.moved,
+        }),
+    )
 }
 
 /// How a worker Recovers a Session.
@@ -231,13 +245,9 @@ fn start_worker(
         command.arg("--handover-on-stdin");
         let handover = Handover {
             commands: options.commands.clone(),
-            environment: options
-                .environment
-                .iter()
-                .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
-                .collect(),
+            environment: options.environment.clone(),
         };
-        Some(serde_json::to_vec(&handover).map_err(io::Error::other)?)
+        Some(prost::Message::encode_to_vec(&handover))
     };
     command
         .env_clear()

@@ -18,7 +18,6 @@
 //! it (ADR 0009). A screen another Release saved is exported by that
 //! Release's binary.
 
-use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -28,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{FlockOperation, flock};
 
-use crate::create;
+use neno_proto::environment::EnvVar;
+
+use crate::create::{self, RecoverOptions};
 use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord};
 
@@ -46,7 +47,7 @@ pub fn recover_session(
     layout: &Layout,
     session: &SessionId,
     size: Option<(u16, u16)>,
-    environment: Vec<(OsString, OsString)>,
+    environment: Vec<EnvVar>,
 ) -> io::Result<()> {
     let dir = layout.session_dir(session);
     let _lock = match lock(&dir) {
@@ -63,7 +64,16 @@ pub fn recover_session(
     if record.worker.is_running() {
         return Ok(());
     }
-    create::recover_worker(layout, session, &record, size, false, environment)
+    create::recover_worker(
+        layout,
+        session,
+        &record,
+        RecoverOptions {
+            size,
+            moved: false,
+            environment,
+        },
+    )
 }
 
 /// Takes the Session's recovery lock, waiting up to [`LOCK_WAIT`]. Dropping
