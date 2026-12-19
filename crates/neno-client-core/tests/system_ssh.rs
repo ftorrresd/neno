@@ -136,6 +136,7 @@ impl Client {
             passwords: Passwords::new(),
             system_ssh: Some(SystemSsh {
                 program: self.ssh().into(),
+                ..SystemSsh::default()
             }),
         }
     }

@@ -51,6 +51,11 @@ const LINE_LIMIT: usize = 1024;
 /// How long a failed `ssh` gets to exit and finish its stderr.
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
+/// How long `ssh` gets to start the mux by default: generous, for a slow
+/// ProxyCommand, a jump host or a login that asks something. Ticket 06
+/// (system-ssh) may tie it to ssh's own `ConnectTimeout`.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The environment variable that turns this path on: `NENO_SYSTEM_SSH=1`.
 pub const SYSTEM_SSH_VAR: &str = "NENO_SYSTEM_SSH";
 
@@ -60,12 +65,16 @@ pub struct SystemSsh {
     /// The `ssh` to run: a name looked up on `PATH`, or a path. Default:
     /// `ssh`.
     pub program: OsString,
+    /// How long `ssh` gets to start the mux before the attempt fails.
+    /// Default: [`HELLO_TIMEOUT`].
+    pub hello_timeout: Duration,
 }
 
 impl Default for SystemSsh {
     fn default() -> SystemSsh {
         SystemSsh {
             program: "ssh".into(),
+            hello_timeout: HELLO_TIMEOUT,
         }
     }
 }
@@ -82,6 +91,17 @@ pub enum SystemSshError {
         /// Why not.
         error: String,
     },
+    /// util-linux's `setsid` isn't installed.
+    #[error("neno runs ssh through util-linux's setsid, which isn't on PATH")]
+    NoSetsid,
+    /// `ssh` hadn't started the mux after `after`: it was ended.
+    #[error("{}", timed_out_message(.after, .stderr))]
+    TimedOut {
+        /// How long it had.
+        after: Duration,
+        /// Its last stderr lines.
+        stderr: String,
+    },
     /// `ssh` ended (or its stream did) before neno-server's mux started:
     /// its last stderr lines, verbatim, say why.
     #[error("{}", exited_message(.status, .stderr, .mux))]
@@ -93,6 +113,17 @@ pub enum SystemSshError {
         /// What was wrong with the stream, when `ssh` had nothing to say.
         mux: MuxError,
     },
+}
+
+fn timed_out_message(after: &Duration, stderr: &str) -> String {
+    let message = format!(
+        "ssh hadn't started neno-server mux after {} s",
+        after.as_secs()
+    );
+    match stderr {
+        "" => message,
+        stderr => format!("{message}; ssh said:\n{stderr}"),
+    }
 }
 
 fn exited_message(status: &Option<i32>, stderr: &str, mux: &MuxError) -> String {
@@ -142,7 +173,7 @@ impl SystemSsh {
         release_id: &str,
     ) -> Result<MuxChannels, SystemSshError> {
         let args = SystemSsh::arguments(host, release_id);
-        let mut child = spawn(&self.program, &args)?;
+        let mut child = spawn(SETSID.as_ref(), &self.program, &args)?;
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let tail = Tail::default();
@@ -163,9 +194,23 @@ impl SystemSsh {
         });
         let shut_down = kill.clone();
         let on_shut_down = Box::new(move || shut_down.notify_one());
-        match MuxChannels::start(stdout, stdin, on_shut_down).await {
-            Ok(channels) => Ok(channels),
-            Err(mux) => {
+        let started = tokio::time::timeout(
+            self.hello_timeout,
+            MuxChannels::start(stdout, stdin, on_shut_down),
+        )
+        .await;
+        match started {
+            Ok(Ok(channels)) => Ok(channels),
+            Err(_) => {
+                kill.notify_one();
+                let _ = exited.await;
+                let _ = tokio::time::timeout(EXIT_WAIT, stderr_done).await;
+                Err(SystemSshError::TimedOut {
+                    after: self.hello_timeout,
+                    stderr: tail.text(),
+                })
+            }
+            Ok(Err(mux)) => {
                 // Usually `ssh` has failed and is exiting: what it says
                 // last is why. One that printed too much is ended.
                 if mux == MuxError::Noise {
@@ -215,9 +260,16 @@ fn remote_command(release_id: &str) -> OsString {
         .into()
 }
 
-/// Starts `program` with `args` in a session of its own.
-fn spawn(program: &OsString, args: &[OsString]) -> Result<tokio::process::Child, SystemSshError> {
-    let started = tokio::process::Command::new("setsid")
+/// util-linux's `setsid`, which runs `ssh` in a session of its own.
+const SETSID: &str = "setsid";
+
+/// Starts `program` with `args` in a session of its own, through `setsid`.
+fn spawn(
+    setsid: &std::ffi::OsStr,
+    program: &OsString,
+    args: &[OsString],
+) -> Result<tokio::process::Child, SystemSshError> {
+    let started = tokio::process::Command::new(setsid)
         .arg(program)
         .args(args)
         .stdin(Stdio::piped())
@@ -225,9 +277,13 @@ fn spawn(program: &OsString, args: &[OsString]) -> Result<tokio::process::Child,
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn();
-    started.map_err(|error| SystemSshError::Start {
-        program: format!("setsid {}", program.to_string_lossy()),
-        error: error.to_string(),
+    started.map_err(|error| match error.kind() {
+        // `setsid` itself reports an `ssh` it can't find, on stderr.
+        std::io::ErrorKind::NotFound => SystemSshError::NoSetsid,
+        _ => SystemSshError::Start {
+            program: format!("setsid {}", program.to_string_lossy()),
+            error: error.to_string(),
+        },
     })
 }
 
@@ -269,5 +325,21 @@ impl Tail {
         let mut text = lines.iter().cloned().collect::<Vec<_>>().join("\n");
         text.truncate(text.trim_end().len());
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_missing_setsid_is_named() {
+        let started = spawn("/nonexistent/setsid".as_ref(), &"ssh".into(), &[]);
+        let error = started.expect_err("no setsid");
+        assert_eq!(error, SystemSshError::NoSetsid);
+        assert_eq!(
+            error.to_string(),
+            "neno runs ssh through util-linux's setsid, which isn't on PATH"
+        );
     }
 }

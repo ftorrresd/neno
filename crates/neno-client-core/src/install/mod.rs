@@ -32,6 +32,8 @@ use std::time::Duration;
 pub use error::{InstallError, LockOwner, Step};
 pub use release::{InvalidRelease, SERVER_ARCH, SERVER_OS, ServerRelease, is_release_id};
 
+use neno_proto::release::compare;
+
 use crate::channel::HostChannels;
 use script::Script;
 
@@ -279,10 +281,7 @@ pub async fn ensure_installed_after(
         }
     };
     let mut done = installed(&probe, release, outcome, stale);
-    if !done.releases.iter().any(|id| id == release.release_id()) {
-        done.releases.push(release.release_id().to_owned());
-        done.releases.sort();
-    }
+    with_release(&mut done.releases, release.release_id());
     Ok(done)
 }
 
@@ -318,7 +317,7 @@ pub async fn probe(
         });
     }
     let mut installed: Vec<String> = report.all("installed").map(str::to_owned).collect();
-    installed.sort();
+    installed.sort_by(|a, b| compare(a, b));
     Ok(HostProbe {
         os: report.get("os").unwrap_or_default().to_owned(),
         arch: report.get("arch").unwrap_or_default().to_owned(),
@@ -353,6 +352,14 @@ async fn probe_release(
         }
     }
     Ok(probe)
+}
+
+/// Adds `release_id` to `installed`, a Host's Release IDs in
+/// [`compare`] order, unless it is there already.
+pub fn with_release(installed: &mut Vec<String>, release_id: &str) {
+    if let Err(at) = installed.binary_search_by(|id| compare(id, release_id)) {
+        installed.insert(at, release_id.to_owned());
+    }
 }
 
 fn installed(
@@ -668,6 +675,15 @@ impl<'a> Lines<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_release_joins_the_installed_ones_in_release_order() {
+        let mut installed = vec!["0.9.0".to_owned(), "0.10.0".to_owned()];
+        super::with_release(&mut installed, "0.2.0");
+        super::with_release(&mut installed, "0.10.0");
+        super::with_release(&mut installed, "0.11.0-rc.1");
+        assert_eq!(installed, ["0.2.0", "0.9.0", "0.10.0", "0.11.0-rc.1"]);
+    }
+
     use super::*;
 
     fn report(sha256: &str, release_id: &str) -> ReleaseReport {

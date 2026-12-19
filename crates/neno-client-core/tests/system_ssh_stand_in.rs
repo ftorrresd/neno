@@ -1,16 +1,22 @@
-//! The client core's Connection reaching a Host through the user's own
-//! `ssh` (ADR 0018), without a network: a stand-in `ssh` records the
-//! arguments it gets and runs `neno-server mux --stdio` in a sandbox, as
-//! the real `ssh` would run it on the Host. The container tests in
-//! neno-client-core (`system_ssh.rs`) run the real `ssh`.
+//! The Connection reaching a Host through the user's own `ssh` (ADR
+//! 0018), without a network: a stand-in `ssh` records the arguments it
+//! gets and runs `neno-server mux --stdio` in a sandbox, as the real `ssh`
+//! would run it on the Host. `system_ssh.rs` runs the real `ssh` against
+//! container Hosts.
+//!
+//! Needs a `neno-server` for this computer: `NENO_SERVER_BIN`, else the
+//! one cargo built (`cargo build -p neno-server` first on its own).
 
 mod common;
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use common::{Sandbox, TIMEOUT, write_executable};
+use common::{release_of, server_bin};
 use neno_client_core::bridge::{
     AttachOptions, AttachedSession, BridgeOptions, ClientIdentity, NewSession,
 };
@@ -23,38 +29,68 @@ use neno_client_core::releases::{ClientRelease, HostSessionsOptions, OLDEST_SUPP
 use neno_client_core::ssh::{LocalAccount, Passwords, Prompter, SshConfig};
 use neno_client_core::system_ssh::SystemSsh;
 
+const TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Asks nothing: `ssh` itself asks the user (ticket 04 brings its prompts
 /// to neno).
 struct NoQuestions;
 
 impl Prompter for NoQuestions {}
 
-/// A sandboxed Host behind a stand-in `ssh`.
+/// A sandboxed Host behind a stand-in `ssh`. Dropping it ends every
+/// process of the Host's and deletes its files.
 struct Fixture {
-    sandbox: Sandbox,
-    /// The Client's side: the stand-in `ssh` and what it records.
-    dir: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {
     /// An `ssh` that records its arguments, whether it leads a session of
     /// its own (no controlling terminal), then runs the mux.
     fn new() -> Fixture {
-        let sandbox = Sandbox::new();
-        let dir = sandbox.root.join("client");
-        std::fs::create_dir_all(&dir).unwrap();
-        let fixture = Fixture { sandbox, dir };
+        // Under /tmp with a short name: Session sockets live in here.
+        let dir = tempfile::Builder::new()
+            .prefix("neno-y")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let fixture = Fixture { dir };
+        for sub in ["home", "run", "state", "cache", "data", "client"] {
+            std::fs::create_dir_all(fixture.path(sub)).unwrap();
+        }
+        std::fs::write(
+            fixture.path("home/.bash_profile"),
+            "PS1='$ '\nunset PROMPT_COMMAND\n",
+        )
+        .unwrap();
         let env: String = fixture
-            .sandbox
             .env()
             .into_iter()
             .map(|(name, value)| format!("'{name}={}' ", value.to_str().unwrap()))
             .collect();
         fixture.write_ssh(&format!(
             "exec env -i {env} '{}' mux --stdio",
-            common::server_bin()
+            server_bin().display()
         ));
         fixture
+    }
+
+    fn path(&self, sub: &str) -> PathBuf {
+        self.dir.path().join(sub)
+    }
+
+    /// The environment of a login to the Host.
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        let user = std::env::var("USER").unwrap_or_else(|_| "neno".to_owned());
+        vec![
+            ("HOME", self.path("home").into()),
+            ("USER", user.clone().into()),
+            ("LOGNAME", user.into()),
+            ("SHELL", "/bin/bash".into()),
+            ("PATH", "/usr/bin:/bin".into()),
+            ("XDG_RUNTIME_DIR", self.path("run").into()),
+            ("XDG_STATE_HOME", self.path("state").into()),
+            ("XDG_CACHE_HOME", self.path("cache").into()),
+            ("XDG_DATA_HOME", self.path("data").into()),
+        ]
     }
 
     /// Makes the stand-in `ssh` do `then` after recording what it got.
@@ -66,17 +102,17 @@ impl Fixture {
              [ \"$1\" = \"$6\" ] && echo leader > '{session}' || echo member > '{session}'\n\
              {then}\n",
             args = self.args_file().display(),
-            session = self.dir.join("session").display(),
+            session = self.path("client/session").display(),
         );
-        write_executable(&self.ssh(), script.as_bytes());
+        write_executable(&self.ssh(), &script);
     }
 
     fn ssh(&self) -> PathBuf {
-        self.dir.join("ssh")
+        self.path("client/ssh")
     }
 
     fn args_file(&self) -> PathBuf {
-        self.dir.join("args")
+        self.path("client/args")
     }
 
     fn args(&self) -> Vec<String> {
@@ -88,14 +124,14 @@ impl Fixture {
     }
 
     fn session_role(&self) -> String {
-        std::fs::read_to_string(self.dir.join("session"))
+        std::fs::read_to_string(self.path("client/session"))
             .unwrap()
             .trim()
             .to_owned()
     }
 
     fn options(&self) -> ConnectionOptions {
-        let home = self.dir.to_owned();
+        let home = self.path("client");
         ConnectionOptions {
             ssh_config: SshConfig {
                 path: home.join("no-ssh-config"),
@@ -122,6 +158,7 @@ impl Fixture {
             passwords: Passwords::new(),
             system_ssh: Some(SystemSsh {
                 program: self.ssh().into(),
+                ..SystemSsh::default()
             }),
         }
     }
@@ -129,25 +166,47 @@ impl Fixture {
     fn open(&self, host: ConfigHost) -> Connection {
         Connection::open(host, Arc::new(NoQuestions), self.options())
     }
+
+    /// Every process running with the Host's environment: the mux, its
+    /// bridges, the Sessions' workers and shells.
+    fn processes(&self) -> Vec<u32> {
+        let run = format!("XDG_RUNTIME_DIR={}", self.path("run").display());
+        std::fs::read_dir("/proc")
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| {
+                        let pid: u32 = entry.ok()?.file_name().to_str()?.parse().ok()?;
+                        let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+                        let ours = environ.split(|&b| b == 0).any(|var| var == run.as_bytes());
+                        ours.then_some(pid)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        common::wait_for_channels_to_end(&self.sandbox.home);
+        for _ in 0..3 {
+            for pid in self.processes() {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
+}
+
+fn write_executable(path: &Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// The neno-server under test, with the Release ID it reports.
 fn release_under_test() -> ServerRelease {
-    let path = common::server_bin();
-    let output = Command::new(path).arg("version").output().expect("run it");
-    let identity = String::from_utf8(output.stdout).unwrap();
-    let release_id = identity
-        .lines()
-        .find_map(|line| line.strip_prefix("release-id: "))
-        .expect("a release-id line")
-        .to_owned();
-    ServerRelease::from_binary(release_id, std::fs::read(path).unwrap()).expect("a Release")
+    release_of(&server_bin())
 }
 
 /// The remote command: the Client's own Release's mux, in the install
@@ -237,11 +296,8 @@ async fn a_host_lists_creates_and_attaches_sessions_through_one_ssh_run() {
     assert_eq!(fixture.session_role(), "leader", "ssh has a terminal");
     assert_eq!(
         states.lock().unwrap()[..],
-        [
-            ConnectionState::Connecting,
-            ConnectionState::Installing,
-            ConnectionState::Connected
-        ]
+        [ConnectionState::Connecting, ConnectionState::Connected],
+        "Installing is the bootstrap's"
     );
 
     assert!(connection.list_sessions().await.unwrap().is_empty());
@@ -249,7 +305,6 @@ async fn a_host_lists_creates_and_attaches_sessions_through_one_ssh_run() {
         .create_session(&NewSession::default())
         .await
         .expect("create a Session");
-    fixture.sandbox.track(&created.session_id);
     let listed = connection.list_sessions().await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].session_id, created.session_id);
@@ -336,4 +391,23 @@ async fn an_ssh_that_never_starts_the_mux_fails_with_what_it_printed() {
         .expect_err("not connected");
     let message = state.error().expect("an error").to_string();
     assert!(message.contains("neno-server: not found"), "{message}");
+}
+
+#[tokio::test]
+async fn an_ssh_that_never_answers_fails_in_time_with_what_it_said() {
+    let fixture = Fixture::new();
+    fixture.write_ssh("echo 'ProxyCommand: waiting for the gateway' >&2; exec sleep 600");
+    let mut options = fixture.options();
+    options.system_ssh.as_mut().unwrap().hello_timeout = Duration::from_secs(1);
+    let connection = Connection::open(ConfigHost::alias("lab"), Arc::new(NoQuestions), options);
+    let state = tokio::time::timeout(TIMEOUT, connection.connected())
+        .await
+        .expect("in time")
+        .expect_err("not connected");
+    let message = state.error().expect("an error").to_string();
+    assert_eq!(
+        message,
+        "ssh hadn't started neno-server mux after 1 s; ssh said:\nProxyCommand: waiting for the gateway"
+    );
+    connection.disconnect().await;
 }

@@ -91,7 +91,7 @@ use crate::releases::{
     ClientRelease, HostSessions, HostSessionsOptions, ReleaseError, UpdateAnswers,
 };
 use crate::ssh::{ConfigWarning, Passwords, Prompter, SshConfig, SshError};
-use crate::system_ssh::SystemSsh;
+use crate::system_ssh::{SystemSsh, SystemSshError};
 
 /// How a Connection reconnects and checks its link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -939,8 +939,9 @@ async fn dial_once(shared: &Arc<Shared>, dial: &Dial) -> Result<Up, ConnectError
                 ssh,
                 releases,
             } = &**dial;
+            // Installing is the bootstrap's (ticket 05): here the mux runs
+            // from the Client's own Release, so it is installed already.
             let channels = ssh.connect(host, releases.client.release_id()).await?;
-            shared.set_state(ConnectionState::Installing);
             let hello = channels.hello().clone();
             if hello.release_id != releases.client.release_id() {
                 return Err(ReleaseError::WrongRelease {
@@ -954,8 +955,7 @@ async fn dial_once(shared: &Arc<Shared>, dial: &Dial) -> Result<Up, ConnectError
                 channels.clone(),
                 &host.name,
                 releases.clone(),
-                &hello.install_root,
-                &hello.installed,
+                &hello,
             )
             .await?;
             let server = match sessions.release_for_new_sessions() {
@@ -1075,8 +1075,13 @@ fn classify(error: &ConnectError) -> Kind {
     match error {
         ConnectError::Config(_) => Kind::Permanent,
         ConnectError::Ssh(error) => classify_ssh(error),
-        // The network, the Host or a gateway may come back; telling a
-        // refused login apart comes with prompts through askpass.
+        // The network, the Host or a gateway may come back. A login `ssh`
+        // refused is retried too for now: telling it apart from a dropped
+        // link is ticket 04's (system-ssh), with prompts through askpass.
+        // A missing `setsid` or `ssh` won't come back by retrying.
+        ConnectError::SystemSsh(SystemSshError::NoSetsid | SystemSshError::Start { .. }) => {
+            Kind::Permanent
+        }
         ConnectError::SystemSsh(_) => Kind::Transient,
         ConnectError::Install(error) => classify_install(error),
         ConnectError::Bridge(error) => classify_bridge(error),
