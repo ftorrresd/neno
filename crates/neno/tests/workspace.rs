@@ -17,9 +17,6 @@ use common::local::LocalHost;
 use neno::app::{Client, Connector, Desktop, RecentList, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::Host;
-use neno_client_core::install::InstallOptions;
-use neno_client_core::releases::{ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER};
-use neno_client_core::ssh::{LocalAccount, SshConfig};
 use neno_client_core::workspace::{SavedConnection, SavedTab, Workspace};
 use neno_commands::{ItemKey, RecentItems};
 use neno_platform::{Event, WindowId, WindowOptions};
@@ -551,29 +548,7 @@ fn an_empty_workspace_starts_on_the_local_host_installed_in_its_releases_directo
     // What `neno` does: the Local Host through local processes of the
     // Client's Release, which it installs; neno's environment is the
     // sandbox's.
-    let connector = Connector::Hosts {
-        ssh_config: SshConfig {
-            path: host.home.join(".ssh/config"),
-            local: LocalAccount {
-                user: "me".to_owned(),
-                home: host.home.clone(),
-                uid: 1000,
-                host_name: "desk".to_owned(),
-            },
-            neno_known_hosts: host.home.join(".config/neno/known_hosts"),
-        },
-        options: Box::new(HostSessionsOptions {
-            client: ClientRelease::new(release.clone(), OLDEST_SUPPORTED_SERVER).unwrap(),
-            install: InstallOptions::default(),
-            bridge: BridgeOptions {
-                client: ClientIdentity::new("desk"),
-                request_timeout: TIMEOUT,
-                ..BridgeOptions::default()
-            },
-            answers: None,
-        }),
-        local_env: host.env(),
-    };
+    let connector = host.connector(TIMEOUT);
     let mut app = App::start_connector(connector, &state.file(), &[]);
     let local = app.window("local");
     app.wait_for_tabs("local", 1);

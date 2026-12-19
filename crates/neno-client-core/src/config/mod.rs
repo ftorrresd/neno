@@ -138,6 +138,7 @@ impl Config {
             keys: KeysTable::default(),
             font: font::font(file.font, context, &mut problems),
         };
+        host::shadowed_alias(context, &mut problems);
         // `[keys]` can name the commands of the file's own Recipes.
         keys::check(&file.keys, &config.commands(), &source, &mut problems);
         config.keys = file.keys;

@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use super::CheckContext;
 use super::file::{RecipeEntry, TabEntry};
 use super::parse::{Part, Problems, Segment, Source, display_path};
+use super::{CheckContext, Severity};
+use crate::local::LOCAL_HOST;
 
 /// A Recipe from the config file's `[recipes.<name>]` table, checked: its
 /// names are valid, and every Tab's Host is known.
@@ -27,7 +28,8 @@ pub struct RecipeTab {
     /// Recipe again finds the Session even after it was renamed.
     pub name: String,
     /// The Host the Tab opens on: its own `host`, else the Recipe's. The
-    /// name of a Host in `[hosts]` or of an ssh_config alias.
+    /// name of a Host in `[hosts]`, of an ssh_config alias, or `local`, the
+    /// Local Host.
     pub host: String,
     /// The directory on the Host that the shell starts in, as written: `~`
     /// is the home directory there, and relative paths start in it.
@@ -173,10 +175,17 @@ impl Checker<'_, '_, '_, '_> {
         }
     }
 
-    /// Reports `host` unless it names a Host in `[hosts]` or an ssh_config
-    /// alias.
+    /// Reports `host` unless it names the Local Host, a Host in `[hosts]`
+    /// or an ssh_config alias.
     fn check_host(&mut self, path: &[Segment], host: &str) {
-        if self.host_names.iter().any(|name| name == host) || self.context.is_ssh_alias(host) {
+        if let Some(warning) = super::host::local_spelling_warning(host) {
+            self.problems
+                .add(Severity::Warning, path, Part::Value, warning);
+        }
+        if host == LOCAL_HOST
+            || self.host_names.iter().any(|name| name == host)
+            || self.context.is_ssh_alias(host)
+        {
             return;
         }
         let table = display_path(&[Segment::Key("hosts".into()), Segment::Key(host.into())]);

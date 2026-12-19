@@ -58,6 +58,21 @@ clipboard-write = false
 ```
 - To remove a Host, delete its whole table.
 
+### The Local Host
+
+`local` is the Local Host: this computer, which neno reaches without SSH and opens when nothing else is open. It needs no entry. `[hosts.local]` may set only what makes sense without SSH, `theme` and `clipboard-write`, for example to tell local windows from remote ones at a glance:
+
+```toml config.toml
+[hosts.local]
+theme = "Catppuccin Latte"
+clipboard-write = false
+```
+
+- `address`, `user`, `port` and `identity-file` under `[hosts.local]` are errors. To reach this computer over SSH as well, give that Host another name (`[hosts.desk]` with `address = "localhost"`).
+- `local` always means the Local Host, in the config file, Recipes and `neno --connect local`. A `Host local` alias in `~/.ssh/config` is never used: `neno config check` warns about it. If the user wants it, rename the alias there (or tell the user to), and use the new name in neno.
+- Write `local` in lower case: Host names are case-sensitive, so `[hosts.Local]` or `host = "LOCAL"` names a Host reached over SSH, and `neno config check` warns about it.
+- A Recipe opens Tabs on it with `host = "local"` (see [recipes.md](recipes.md)).
+
 ## Recipes
 
 A Recipe is a named set of Tabs that neno opens in one step, typing commands into each new Session. Before writing or changing one, read [recipes.md](recipes.md): it says how the commands run and how to write them.

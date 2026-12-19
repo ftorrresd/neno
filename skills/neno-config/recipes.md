@@ -31,13 +31,33 @@ directory = "~/src/api"
 ```
 
 - **Names.** Recipe and Tab names use ASCII letters, digits, `-` and `_`. A Tab's name is also the name of the Session it creates, and each Tab of a Recipe has its own.
-- **Hosts.** The Recipe's `host` is the Host of every Tab that names none; a Tab's own `host` wins. Each one names a Host in `[hosts]` or an alias in `~/.ssh/config`. When the user names a Host that is neither, add it under `[hosts]` first, as in SKILL.md's Hosts section.
+- **Hosts.** The Recipe's `host` is the Host of every Tab that names none; a Tab's own `host` wins. Each one names a Host in `[hosts]`, an alias in `~/.ssh/config`, or `local`, the Local Host (this computer). When the user names a Host that is neither, add it under `[hosts]` first, as in SKILL.md's Hosts section.
 - **Starting directory.** Put the project folder in `directory`: the shell starts there, so the commands need no `cd`. `~` is the home directory on the Host.
 - **Commands.** Write one command per string, in the order the user would type them. They run in the same shell, so what a command sets up (`source`, `export`, `cd`) holds for the ones after it. Use `export` for environment variables: a Tab has no environment settings.
 - **The long-running command goes last.** neno types each command only after the previous one has finished, so a dev server, log tail or coding agent ends its Tab's list. A Tab with two long-running commands is two Tabs.
 - **Focus.** `focus = true` marks the Tab the user lands in. Mark at most one; without one, the first Tab is focused.
 
 A Recipe can span Hosts: neno opens or focuses each Host's window and adds that Host's Tabs to it.
+
+A Tab on this computer next to Tabs on a Host:
+
+```toml config.toml
+[hosts.dev]
+
+[recipes.review]
+host = "dev"
+
+[[recipes.review.tabs]]
+name = "server"
+directory = "~/src/api"
+commands = ["make run"]
+
+[[recipes.review.tabs]]
+name = "notes"
+host = "local"
+directory = "~/notes"
+focus = true
+```
 
 ```toml config.toml
 [hosts.dev]
