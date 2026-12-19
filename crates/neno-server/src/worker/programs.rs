@@ -4,8 +4,18 @@
 //! it starts stays in it unless the job calls `setsid()` itself (a daemon
 //! does; such a program has left the Session on purpose).
 //!
-//! Terminating a Session hangs up all of them, the way a closing terminal
-//! would, and kills whatever is still there after a grace period.
+//! Terminating a Session hangs up the shell and the terminal's foreground
+//! programs, the way a closing terminal would; the shell hangs up its own
+//! jobs as it exits. What is left once the shell is gone is hung up then,
+//! and whatever is still there after a grace period is killed.
+//!
+//! Hanging up the rest only after the shell matters: the shell's own
+//! subshells (a prompt theme's background worker, say) are copies of the
+//! interactive shell, and one hung up runs its exit too, which for zsh
+//! means writing `$HISTFILE` under `$HISTFILE.LOCK`. The shell, exiting at
+//! the same time, kills such workers, and one killed while it held the lock
+//! left a lock that made every other zsh of the user put off writing its
+//! history for ten seconds.
 
 use std::fs;
 use std::time::Duration;
@@ -48,24 +58,49 @@ pub fn runs_in_foreground(shell: u32, foreground: u32) -> bool {
 /// Sends `signal` to every program in the session led by `shell`.
 pub fn signal_programs(shell: u32, signal: Signal) {
     for pid in programs(shell) {
-        if let Some(pid) = Pid::from_raw(pid as i32) {
-            // It may have exited since, or be another user's (a setuid
-            // program): either way there is nothing more to do.
-            let _ = kill_process(pid, signal);
+        signal_process(pid, signal);
+    }
+}
+
+fn signal_process(pid: u32, signal: Signal) {
+    if let Some(pid) = Pid::from_raw(pid as i32) {
+        // It may have exited since, or be another user's (a setuid
+        // program): either way there is nothing more to do.
+        let _ = kill_process(pid, signal);
+    }
+}
+
+/// Hangs up the shell and the programs in the terminal's foreground
+/// process group, as a terminal closing does: SIGHUP, then SIGCONT so that
+/// stopped ones wake up to handle it. The others are left to the shell,
+/// and to [`hang_up_the_rest`] once it is gone.
+pub fn hang_up(shell: u32) {
+    let foreground = read_stat(shell).ok().and_then(|stat| stat.terminal_group);
+    let hung_up: Vec<u32> = programs(shell)
+        .into_iter()
+        .filter(|&pid| {
+            pid == shell
+                || foreground.is_some_and(|group| read_stat(pid).is_ok_and(|s| s.pgrp == group))
+        })
+        .collect();
+    for signal in [Signal::HUP, Signal::CONT] {
+        for &pid in &hung_up {
+            signal_process(pid, signal);
         }
     }
 }
 
-/// Hangs up every program, as a terminal closing does: SIGHUP, then SIGCONT
-/// so that stopped jobs wake up to handle it.
-pub fn hang_up(shell: u32) {
+/// Hangs up every program left in the session, once its shell is gone.
+pub fn hang_up_the_rest(shell: u32) {
     signal_programs(shell, Signal::HUP);
     signal_programs(shell, Signal::CONT);
 }
 
-/// Waits until `deadline` for the programs to exit, then kills the rest,
-/// again and again until none is left (one may fork while it is killed).
+/// Once the hung-up shell is gone: hangs up the rest, waits until
+/// `deadline` for them to exit, then kills what is left, again and again
+/// until none is (one may fork while it is killed).
 pub async fn finish(shell: u32, deadline: Instant) {
+    hang_up_the_rest(shell);
     while Instant::now() < deadline && !programs(shell).is_empty() {
         sleep(POLL).await;
     }

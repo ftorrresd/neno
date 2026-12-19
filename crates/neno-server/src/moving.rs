@@ -138,10 +138,15 @@ fn stop_worker(record: &SessionRecord) -> io::Result<()> {
 }
 
 /// Ends every program in the session led by `shell`, as Terminate does: a
-/// hang-up, then SIGKILL for what is still there after the grace period.
+/// hang-up, the rest hung up once the shell is gone, then SIGKILL for what
+/// is still there after the grace period.
 fn end_programs(shell: u32) {
     programs::hang_up(shell);
     let deadline = Instant::now() + programs::GRACE;
+    while Instant::now() < deadline && programs::programs(shell).contains(&shell) {
+        thread::sleep(POLL);
+    }
+    programs::hang_up_the_rest(shell);
     while Instant::now() < deadline && !programs::programs(shell).is_empty() {
         thread::sleep(POLL);
     }

@@ -84,6 +84,9 @@ pub struct Stat {
     /// Field 6: the ID of the process's session (`setsid`), which is the PID
     /// of the session's leader.
     pub session: u32,
+    /// Field 8: the foreground process group of the process's controlling
+    /// terminal, if it has one.
+    pub terminal_group: Option<u32>,
     /// Field 22: when the process started, in clock ticks since boot.
     pub start_time: u64,
 }
@@ -100,16 +103,21 @@ pub fn read_stat(pid: u32) -> io::Result<Stat> {
 fn parse_stat(stat: &str) -> Option<Stat> {
     let after_comm = &stat[stat.rfind(')')? + 1..];
     let mut fields = after_comm.split_ascii_whitespace();
-    // Field 3 is the state, field 5 the process group, field 6 the session
-    // and field 22 the start time.
+    // Field 3 is the state, field 5 the process group, field 6 the
+    // session, field 8 the terminal's foreground group (-1 without a
+    // terminal) and field 22 the start time.
     let state = fields.next()?.chars().next()?;
     let pgrp = fields.nth(5 - 4)?.parse().ok()?;
     let session = fields.next()?.parse().ok()?;
-    let start_time = fields.nth(22 - 7)?.parse().ok()?;
+    let terminal_group = fields.nth(8 - 7)?.parse::<i64>().ok()?;
+    let start_time = fields.nth(22 - 9)?.parse().ok()?;
     Some(Stat {
         state,
         pgrp,
         session,
+        terminal_group: u32::try_from(terminal_group)
+            .ok()
+            .filter(|&group| group > 0),
         start_time,
     })
 }
@@ -127,6 +135,7 @@ mod tests {
         assert_eq!(stat.state, 'S');
         assert_eq!(stat.pgrp, 4241);
         assert_eq!(stat.session, 4242);
+        assert_eq!(stat.terminal_group, None);
         assert_eq!(stat.start_time, 987_654);
     }
 

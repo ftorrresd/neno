@@ -80,6 +80,40 @@ fn terminate_ends_the_shell_and_every_program_in_it() {
     );
 }
 
+/// A program outside the terminal's foreground that the shell doesn't hang
+/// up itself (a prompt theme's background worker, a subshell of zsh) is
+/// hung up only once the shell is gone, as a closing terminal leaves it:
+/// one hung up while the shell still exits can be killed by it halfway
+/// through its own exit (zsh's leaves `$HISTFILE.LOCK` behind).
+#[test]
+fn programs_the_shell_leaves_alone_are_hung_up_once_it_is_gone() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.create_session();
+    let mut attacher = sandbox.attach(&session);
+    let shell = attacher.shell_pid();
+    let file = sandbox.root.join("hung-up");
+    let worker = start(
+        &mut attacher,
+        "worker",
+        &format!(
+            "(trap 'if kill -0 {shell} 2>/dev/null; then echo while-the-shell-ran; \
+             else echo after-the-shell; fi >{}; exit' HUP; \
+             while :; do sleep 0.05; done) & disown; echo worker=$!",
+            file.display()
+        ),
+    );
+
+    let output = terminate(&sandbox, &session);
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(!common::is_running(worker), "process {worker} survived");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "after-the-shell\n",
+        "hung up while the shell still ran"
+    );
+}
+
 #[test]
 fn when_the_shell_exits_the_session_is_ended_and_its_state_directory_deleted() {
     let sandbox = Sandbox::new();
