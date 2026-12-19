@@ -1,5 +1,7 @@
 # One window per Host, with tabs and no splits
 
+Superseded by ADR 0020: a Window holds Tabs of many Hosts.
+
 The original design let one window mix sessions from several hosts, with a sidebar listing servers and split panes inside tabs. We chose a narrower model: each Host gets exactly one window, its Connection. That window holds many tabs, and each tab shows one Session of that Host. There are no split panes, and no second window to the same Host.
 
 ## Consequences

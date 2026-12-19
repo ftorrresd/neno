@@ -4,6 +4,8 @@ status: accepted
 
 # Newer Clients work with older neno-server releases
 
+Amended by ADR 0018: neno installs its own Release on a Host without asking, and an Update means new Sessions run on the newer Release.
+
 The original design (FR-004) required the Client and `neno-server` to be the exact same release. Every Client upgrade would then strand the live Sessions on each Host, unless the user kept the old Client around. Instead, a newer Client works with older `neno-server` releases, and asks before Updating a Host.
 
 ## Rules
