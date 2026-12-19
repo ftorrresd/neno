@@ -1359,6 +1359,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_install_script_and_readme_name_the_published_client() {
+        let command =
+            "curl -fsSL https://raw.githubusercontent.com/ftorrresd/neno/master/install.sh | sh";
+        let (_, client) = PUBLISHED
+            .iter()
+            .find(|(artifact, _)| *artifact == "neno")
+            .expect("the Client is published");
+        for file in ["install.sh", "README.md"] {
+            let text = std::fs::read_to_string(workspace_root().join(file)).unwrap();
+            assert!(text.contains(command), "{file} shows the install command");
+            assert!(text.contains(client), "{file} names {client}");
+        }
+        let script = std::fs::read_to_string(workspace_root().join("install.sh")).unwrap();
+        assert!(
+            script.contains(&format!("ASSET={client}\n")),
+            "install.sh downloads {client}"
+        );
+    }
+
     /// The names of the files in `dir`.
     fn names(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
