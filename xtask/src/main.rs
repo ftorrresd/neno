@@ -94,7 +94,12 @@ commands:
                                    budget (needs podman, Xvfb and strip; see
                                    docs/performance.md); --sizes-only measures
                                    just the binary sizes
-  ci release [--release-id ID]     package, check-release and smoke a release
+  ci release [--release-id ID | --tag TAG]
+                                   package, check-release and smoke a release, then
+                                   copy what a GitHub release carries into
+                                   target/package/ID.published (neno-linux-x86_64);
+                                   a release tag v<version> gives the ID <version>
+                                   and must name the workspace's version
   ci display [--test NAME]...      the display tests (or those named): neno-platform's
                                    smoke tests (keys, layouts, compose, IME, clipboard
                                    text and images, file drops) and neno's window on
@@ -136,7 +141,7 @@ fn main() -> ExitCode {
         ["checklist", rest @ ..] => checklist::checklist(rest),
         ["ci", "display", rest @ ..] => display::ci_display(rest),
         ["ci", "walkthrough", rest @ ..] => walkthrough::ci_walkthrough(rest),
-        ["ci", "release", rest @ ..] => package::package(rest).and_then(|dir| smoke::smoke(&dir)),
+        ["ci", "release", rest @ ..] => package::ci_release(rest),
         _ => Err(USAGE.to_owned()),
     };
     match result {
