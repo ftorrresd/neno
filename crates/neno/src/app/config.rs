@@ -15,7 +15,7 @@ use super::core::Wake;
 /// config file, if anything. [`AppConfig::watch`] the file, then call
 /// [`AppConfig::reload_if_changed`] whenever the event loop wakes, and
 /// hand the result to every window
-/// ([`Connection::configure`](super::Connection::configure)).
+/// ([`Window::configure`](super::Window::configure)).
 pub struct AppConfig {
     live: LiveConfig,
     commands: Commands,

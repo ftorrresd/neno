@@ -16,11 +16,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use neno_platform::{Clipboard, ClipboardImageError};
 use neno_render::ui::BannerKind;
 
+use super::Window;
 use super::drops::{DropTarget, Item};
-use super::{Connection, Link};
 use crate::app::surface::Surface;
 
-impl Connection {
+impl Window {
     /// The clipboard's image, as asked for by a paste when it held no
     /// text.
     pub(super) fn clipboard_image(
@@ -58,7 +58,7 @@ impl Connection {
                 session_id: session.session_id().to_owned(),
                 generation: session.generation(),
             });
-        let Some(target) = target.filter(|_| matches!(self.link, Link::Connected(_))) else {
+        let Some(target) = target.filter(|_| self.connection.reached()) else {
             self.drop_banner(
                 BannerKind::Warning,
                 "The image on the clipboard wasn't pasted: the Tab has no Session attached"

@@ -24,7 +24,7 @@ fn escape() -> neno_vt::KeyEvent {
 fn run_from_palette(window: &mut Window, title: &str) {
     window.key(ctrl_shift('p'));
     window.type_text(title);
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     let selected = picker.selected().expect("a highlighted row");
     assert_eq!(picker.items()[selected].title, title);
     window.key(enter());
@@ -32,7 +32,7 @@ fn run_from_palette(window: &mut Window, title: &str) {
 
 /// The open dialog's title, body and detail.
 fn dialog(window: &Window) -> Option<(String, String, Option<String>)> {
-    let dialog = window.connection().ui().dialog()?;
+    let dialog = window.host_window().ui().dialog()?;
     Some((
         dialog.title().to_owned(),
         dialog.body().to_owned(),
@@ -41,7 +41,7 @@ fn dialog(window: &Window) -> Option<(String, String, Option<String>)> {
 }
 
 fn tab_count(window: &Window) -> usize {
-    window.connection().ui().title_bar().tabs().len()
+    window.host_window().ui().title_bar().tabs().len()
 }
 
 /// The IDs of the Host's Sessions.

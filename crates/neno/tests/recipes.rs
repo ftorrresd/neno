@@ -261,7 +261,7 @@ impl App {
         let Some(connection) = self
             .client
             .host_window(host)
-            .and_then(|id| self.client.connection(id))
+            .and_then(|id| self.client.window(id))
         else {
             return Vec::new();
         };
@@ -271,7 +271,7 @@ impl App {
 
     /// The label of `host`'s active Tab.
     fn active(&self, host: &str) -> Option<String> {
-        let connection = self.client.connection(self.window(host))?;
+        let connection = self.client.window(self.window(host))?;
         let bar = connection.ui().title_bar();
         let active = bar.active()?;
         bar.tabs()
@@ -282,7 +282,7 @@ impl App {
 
     fn shown(&self, host: &str) -> String {
         self.client
-            .connection(self.window(host))
+            .window(self.window(host))
             .map(|c| c.shown_text())
             .unwrap_or_default()
     }
@@ -322,7 +322,7 @@ impl App {
     /// Clicks the action `action` of the first banner of `host`'s window.
     fn click_banner_action(&mut self, host: &str, action: &'static str) {
         let id = self.window(host);
-        let layout = self.client.connection_mut(id).unwrap().layout();
+        let layout = self.client.window_mut(id).unwrap().layout();
         let banner = layout.banners.first().expect("a banner");
         let rect = banner.rect();
         let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
@@ -357,7 +357,7 @@ impl App {
 
     /// The Recipe whose approval `host`'s window asks for.
     fn asked(&self, host: &str) -> Option<String> {
-        let connection = self.client.connection(self.client.host_window(host)?)?;
+        let connection = self.client.window(self.client.host_window(host)?)?;
         connection.approval_asked().map(str::to_owned)
     }
 
@@ -373,7 +373,7 @@ impl App {
         let id = self.window(host);
         let index = self
             .client
-            .connection(id)
+            .window(id)
             .unwrap()
             .ui()
             .dialog()
@@ -383,7 +383,7 @@ impl App {
             .position(|b| b.label == label)
             .unwrap_or_else(|| panic!("no button {label:?}"));
         for _ in 0..10 {
-            let dialog = self.client.connection(id).unwrap().ui().dialog().unwrap();
+            let dialog = self.client.window(id).unwrap().ui().dialog().unwrap();
             if dialog.focus() == Some(DialogFocus::Button(index)) {
                 break;
             }
@@ -549,23 +549,14 @@ fn a_host_still_connecting_opens_its_tabs_once_it_connects() {
     let lab = app.window("lab");
     app.pump_for(Duration::from_millis(300));
     assert!(app.shown("lab").contains("Connecting to lab"));
-    assert_eq!(
-        app.client.connection(lab).unwrap().recipes_waiting(),
-        ["solo"]
-    );
+    assert_eq!(app.client.window(lab).unwrap().recipes_waiting(), ["solo"]);
     assert!(app.tabs("lab").is_empty());
 
     app.mark("slow", false);
     app.wait_until("the Tab", |app| app.tabs("lab") == ["notes"]);
     app.wait_for_prompt("lab");
     assert_eq!(app.sessions(), ["notes (solo/notes)"]);
-    assert!(
-        app.client
-            .connection(lab)
-            .unwrap()
-            .recipes_waiting()
-            .is_empty()
-    );
+    assert!(app.client.window(lab).unwrap().recipes_waiting().is_empty());
 }
 
 #[test]
@@ -584,10 +575,7 @@ fn an_unreachable_host_shows_why_while_the_others_open_and_closing_it_cancels_it
     app.wait_until("web's Tabs", |app| app.tabs("web") == ["dev", "logs"]);
     let lab = app.window("lab");
     assert!(app.shown("lab").contains("Could not connect to lab"));
-    assert_eq!(
-        app.client.connection(lab).unwrap().recipes_waiting(),
-        ["work"]
-    );
+    assert_eq!(app.client.window(lab).unwrap().recipes_waiting(), ["work"]);
     app.event(lab, Event::CloseRequested);
     assert_eq!(app.client.host_window("lab"), None);
     app.pump_for(Duration::from_millis(300));
@@ -618,13 +606,7 @@ fn a_host_whose_login_failed_opens_its_tabs_once_it_connects_on_retry() {
         "no Session of its own"
     );
     let lab = app.window("lab");
-    assert!(
-        app.client
-            .connection(lab)
-            .unwrap()
-            .recipes_waiting()
-            .is_empty()
-    );
+    assert!(app.client.window(lab).unwrap().recipes_waiting().is_empty());
 }
 
 #[test]
@@ -687,11 +669,11 @@ fn open_recipe_lists_every_recipe_and_opens_the_one_chosen() {
 
     app.event(web, Event::Key(ctrl_shift('p')));
     app.type_text(web, "open recipe…");
-    let picker = app.client.connection(web).unwrap().ui().picker().unwrap();
+    let picker = app.client.window(web).unwrap().ui().picker().unwrap();
     assert_eq!(picker.items()[0].title, "Open recipe…");
     app.key(web, Key::Enter);
     let rows = |app: &App| -> Vec<String> {
-        let picker = app.client.connection(web).unwrap().ui().picker().unwrap();
+        let picker = app.client.window(web).unwrap().ui().picker().unwrap();
         picker
             .items()
             .iter()
@@ -709,7 +691,7 @@ fn open_recipe_lists_every_recipe_and_opens_the_one_chosen() {
     assert_eq!(rows(&app), ["solo (lab)"]);
     app.key(web, Key::Enter);
 
-    assert!(app.client.connection(web).unwrap().ui().picker().is_none());
+    assert!(app.client.window(web).unwrap().ui().picker().is_none());
     app.wait_until("lab's Tab", |app| app.tabs("lab") == ["notes"]);
 }
 
@@ -721,7 +703,7 @@ fn recipe_commands_follow_the_config_file() {
     let titles = |app: &mut App| -> Vec<String> {
         app.event(web, Event::Key(ctrl_shift('p')));
         app.type_text(web, "open recipe");
-        let picker = app.client.connection(web).unwrap().ui().picker().unwrap();
+        let picker = app.client.window(web).unwrap().ui().picker().unwrap();
         let titles = picker.items().iter().map(|i| i.title.clone()).collect();
         app.key(web, Key::Escape);
         titles
@@ -796,7 +778,7 @@ fn the_open_recipe_step_golden() {
     // Choosing one asks the app to open it.
     window.key(enter());
     assert_eq!(
-        window.connection_mut().take_requests(),
+        window.host_window_mut().take_requests(),
         [WindowRequest::OpenRecipe("work".to_owned())]
     );
 }
@@ -918,7 +900,7 @@ fn cancel_opens_nothing() {
     assert_eq!(app.asked("web"), None);
     assert!(
         app.client
-            .connection(app.window("web"))
+            .window(app.window("web"))
             .unwrap()
             .recipes_waiting()
             .is_empty()
@@ -1069,18 +1051,18 @@ name = "logs"
     let plan = neno_client_core::recipes::RecipePlan::new(&recipe);
 
     window
-        .connection_mut()
+        .host_window_mut()
         .open_recipe(1, &recipe, plan.host("web").unwrap(), None);
     window.wait_until("the approval dialog", |window| {
-        window.connection().approval_asked() == Some("api")
+        window.host_window().approval_asked() == Some("api")
     });
     window.draw();
     check_golden(&window, "recipe_approval");
 
     // "Open without running" is what Enter does.
     window.key(enter());
-    assert_eq!(window.connection().approval_asked(), None);
-    let requests = window.connection_mut().take_requests();
+    assert_eq!(window.host_window().approval_asked(), None);
+    let requests = window.host_window_mut().take_requests();
     assert_eq!(
         requests,
         [WindowRequest::RecipeAnswered {
@@ -1089,7 +1071,7 @@ name = "logs"
         }]
     );
     window.wait_until("the Recipe's Tabs", |window| {
-        window.connection().ui().title_bar().tabs().len() == 3
+        window.host_window().ui().title_bar().tabs().len() == 3
     });
 }
 
@@ -1104,7 +1086,7 @@ fn palette_titles(app: &mut App, host: &str) -> Vec<String> {
     app.event(id, Event::Key(ctrl_shift('p')));
     let titles = app
         .client
-        .connection(id)
+        .window(id)
         .unwrap()
         .ui()
         .picker()
@@ -1124,7 +1106,7 @@ fn run_again(app: &mut App, host: &str) {
     app.type_text(id, "run recipe commands again");
     let first = app
         .client
-        .connection(id)
+        .window(id)
         .unwrap()
         .ui()
         .picker()
@@ -1138,13 +1120,13 @@ fn run_again(app: &mut App, host: &str) {
 
 /// The Recipe whose run-again dialog `host`'s window shows.
 fn run_again_asked(app: &App, host: &str) -> Option<String> {
-    let connection = app.client.connection(app.window(host))?;
+    let connection = app.client.window(app.window(host))?;
     connection.run_again_asked().map(str::to_owned)
 }
 
 fn banners(app: &App, host: &str) -> Vec<String> {
     app.client
-        .connection(app.window(host))
+        .window(app.window(host))
         .unwrap()
         .ui()
         .banners()
@@ -1267,7 +1249,7 @@ fn run_again_asks_first_and_runs_the_tabs_current_commands() {
         run_again_asked(app, "web").is_some()
     });
     assert_eq!(run_again_asked(&app, "web").as_deref(), Some("build"));
-    let dialog = app.client.connection(web).unwrap().ui().dialog().unwrap();
+    let dialog = app.client.window(web).unwrap().ui().dialog().unwrap();
     let detail = dialog.detail().unwrap_or_default().to_owned();
     assert!(
         detail.contains("dev on web, in the home directory"),

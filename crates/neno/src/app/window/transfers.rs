@@ -15,7 +15,7 @@
 //! - The **progress view** is a toast per Transfer, bottom right: what it
 //!   copies, how far it got, and Cancel. A Transfer interrupted by a lost
 //!   link shows Retry and resumes from where it stopped (also by itself
-//!   when the window reconnects: [`Connection::resume_transfers`]). More
+//!   when the window reconnects: [`Window::resume_transfers`]). More
 //!   than [`Toasts::VISIBLE`] Transfers collapse into one toast for the
 //!   rest, which can cancel them all.
 //! - **Nothing is overwritten silently**: a Transfer whose destination
@@ -40,8 +40,8 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, TitleBarHit, Toa
 
 use super::super::core::Message;
 use super::super::surface::Surface;
+use super::Window;
 use super::terminate::WindowDialog;
-use super::{Connection, Link};
 
 /// Toasts of Transfers are numbered from here (one per Transfer shown).
 const FIRST_TOAST: u64 = 1_000_000;
@@ -119,7 +119,7 @@ impl TransferView {
     }
 }
 
-impl Connection {
+impl Window {
     /// What Shift+drop does: files let go over the window at `(x, y)` are
     /// copied into the directory the shell of the Tab under the pointer
     /// (else the one shown) works in, as its shell integration reported it.
@@ -186,10 +186,9 @@ impl Connection {
     /// the Retry button, and what the window does once its Host is
     /// connected again.
     pub(super) fn resume_transfers(&mut self) {
-        let (Link::Connected(link), Some(_)) = (&self.link, self.drops.queue.made()) else {
+        let (Some(link), Some(_)) = (self.connection.link(), self.drops.queue.made()) else {
             return;
         };
-        let link = link.clone();
         let queue = self.drops.queue.clone();
         let wake = self.inbox.wake();
         self.core.runtime.spawn(async move {
@@ -329,7 +328,7 @@ impl Connection {
 
     /// Queues each of `works`, in order.
     pub(super) fn start_transfers(&mut self, works: Vec<Work>) {
-        let Link::Connected(link) = &self.link else {
+        let Some(link) = self.connection.link() else {
             return;
         };
         if works.is_empty() {
@@ -595,7 +594,7 @@ impl Connection {
             };
             let status = shown.transfer.status();
             let where_ = match status.direction {
-                Direction::Upload => format!("{} on {}", shown.to, self.host.name),
+                Direction::Upload => format!("{} on {}", shown.to, self.connection.name()),
                 Direction::Download => format!("{} on this computer", shown.to),
             };
             let dialog = Dialog::new(format!("Replace {}?", status.name))

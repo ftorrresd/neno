@@ -6,7 +6,7 @@
 //! - **When it applies.** Only in a Tab whose Session records a Recipe and
 //!   Tab that are still in the config file, that Tab still on this
 //!   window's Host, with the Host connected and
-//!   the window in Control ([`Connection::recipe_tab`] fills the command
+//!   the window in Control ([`Window::recipe_tab`] fills the command
 //!   context).
 //! - **Approval.** The same rule as opening the Recipe: unless this exact
 //!   Recipe content ([`approval_hash`]) was approved on this computer, a
@@ -23,7 +23,7 @@ use neno_proto::{Error, ErrorCode};
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 
 use super::super::surface::Surface;
-use super::Connection;
+use super::Window;
 use super::dialogs::OpenDialog;
 use super::recipes::recipe_listing;
 
@@ -41,7 +41,7 @@ pub(super) struct RunAgain {
     hash: String,
 }
 
-impl Connection {
+impl Window {
     /// The Recipe and Tab of the config file that the active Tab's Session
     /// records, if both still exist and that Tab is still on this window's
     /// Host (moved to another, its commands are meant for that Host).
@@ -51,7 +51,7 @@ impl Connection {
         let tab = recipe
             .tabs
             .iter()
-            .find(|tab| tab.name == link.tab && tab.host == self.host.name)?;
+            .find(|tab| tab.name == link.tab && tab.host == self.connection.name())?;
         Some((recipe, tab.name.as_str()))
     }
 

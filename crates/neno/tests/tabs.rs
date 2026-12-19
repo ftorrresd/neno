@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::keys::{ctrl_shift, press, release, typing};
 use common::local::LocalHost;
-use neno::app::{AppConfig, Closing, Connection, Connector, Core, Look, Next, Surface};
+use neno::app::{AppConfig, Closing, Connector, Core, HostWindow, Look, Next, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity};
 use neno_client_core::config::{Host, LiveConfig};
 use neno_platform::Event;
@@ -170,7 +170,7 @@ struct Window {
     _core: Core,
     wakes: Receiver<()>,
     surface: Headless,
-    connection: Option<Connection>,
+    host_window: Option<HostWindow>,
     next: Next,
     /// The pointer's clock, for double-clicks.
     clock: Duration,
@@ -200,7 +200,7 @@ impl Window {
         )
         .expect("start the client core");
         let mut surface = Headless::new(width, height);
-        let connection = Connection::open(
+        let connection = HostWindow::open(
             &core,
             Host::alias("lab"),
             Fonts::embedded(),
@@ -212,7 +212,7 @@ impl Window {
             _core: core,
             wakes,
             surface,
-            connection: Some(connection),
+            host_window: Some(connection),
             next: Next::Open,
             clock: Duration::from_secs(1),
         };
@@ -220,23 +220,23 @@ impl Window {
         window
     }
 
-    fn connection(&self) -> &Connection {
-        self.connection.as_ref().expect("open")
+    fn host_window(&self) -> &HostWindow {
+        self.host_window.as_ref().expect("open")
     }
 
-    fn connection_mut(&mut self) -> &mut Connection {
-        self.connection.as_mut().expect("open")
+    fn host_window_mut(&mut self) -> &mut HostWindow {
+        self.host_window.as_mut().expect("open")
     }
 
     fn event(&mut self, event: Event) {
-        let connection = self.connection.as_mut().expect("open");
+        let connection = self.host_window.as_mut().expect("open");
         let next = connection.event(event, &mut self.surface);
         self.record(next);
         self.draw();
     }
 
     fn configure(&mut self, config: &AppConfig) {
-        let connection = self.connection.as_mut().expect("open");
+        let connection = self.host_window.as_mut().expect("open");
         connection.configure(config, &mut self.surface);
         self.draw();
     }
@@ -258,7 +258,7 @@ impl Window {
     /// Draws a frame if one was asked for, as the event loop would.
     fn draw(&mut self) {
         if std::mem::take(&mut self.surface.redraw) {
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             let next = connection.event(Event::Redraw, &mut self.surface);
             self.record(next);
         }
@@ -269,7 +269,7 @@ impl Window {
     fn pump(&mut self, wait: Duration) {
         if self.wakes.recv_timeout(wait).is_ok() {
             while self.wakes.try_recv().is_ok() {}
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             let next = connection.woken(&mut self.surface);
             self.record(next);
             self.draw();
@@ -277,12 +277,12 @@ impl Window {
     }
 
     fn shown(&self) -> String {
-        self.connection().shown_text()
+        self.host_window().shown_text()
     }
 
     /// The Tabs' labels, left to right.
     fn tabs(&self) -> Vec<String> {
-        self.connection()
+        self.host_window()
             .ui()
             .title_bar()
             .tabs()
@@ -293,7 +293,7 @@ impl Window {
 
     /// The active Tab's place in the strip.
     fn active(&self) -> Option<usize> {
-        let bar = self.connection().ui().title_bar();
+        let bar = self.host_window().ui().title_bar();
         let active = bar.active()?;
         bar.tabs().iter().position(|tab| tab.id == active)
     }
@@ -344,7 +344,7 @@ impl Window {
 
     /// Where a part of the title bar is.
     fn part(&mut self, hit: TitleBarHit) -> Rect {
-        self.connection_mut()
+        self.host_window_mut()
             .layout()
             .title_bar
             .part(hit)
@@ -353,7 +353,7 @@ impl Window {
 
     /// The `index`th Tab's id.
     fn tab_id(&self, index: usize) -> u64 {
-        self.connection().ui().title_bar().tabs()[index].id
+        self.host_window().ui().title_bar().tabs()[index].id
     }
 
     fn press(&mut self, (x, y): (f64, f64), button: PointerButton) {
@@ -385,7 +385,7 @@ impl Window {
 
     /// Closes the window, and waits until its Sessions are detached.
     fn close(&mut self) {
-        let closing: Closing = self.connection.take().expect("open").close();
+        let closing: Closing = self.host_window.take().expect("open").close();
         let deadline = Instant::now() + TIMEOUT;
         while !closing.is_done() {
             assert!(
@@ -398,7 +398,7 @@ impl Window {
 
     /// The open menu's rows, as `title (detail)`.
     fn menu(&self) -> Option<Vec<String>> {
-        let picker = self.connection().ui().picker()?;
+        let picker = self.host_window().ui().picker()?;
         let rows = picker.items().iter().map(|item| match &item.detail {
             Some(detail) => format!("{} ({detail})", item.title),
             None => item.title.clone(),
@@ -408,7 +408,7 @@ impl Window {
 
     /// Clicks the open menu's `index`th item.
     fn click_menu_item(&mut self, index: usize) {
-        let layout = self.connection_mut().layout();
+        let layout = self.host_window_mut().layout();
         let picker = layout
             .overlay
             .as_ref()
@@ -629,7 +629,7 @@ fn double_clicking_a_tab_renames_its_session_on_the_host() {
     let tab = window.tab_id(0);
 
     window.double_click(TitleBarHit::Tab(tab));
-    let dialog = window.connection().ui().dialog().expect("a rename dialog");
+    let dialog = window.host_window().ui().dialog().expect("a rename dialog");
     assert_eq!(dialog.field_text(0), Some(""));
     window.type_text("release notes");
     // Typing goes into the dialog, not the Session.
@@ -637,7 +637,7 @@ fn double_clicking_a_tab_renames_its_session_on_the_host() {
     window.key(press(Key::Enter, "", None));
 
     assert!(
-        window.connection().ui().dialog().is_none(),
+        window.host_window().ui().dialog().is_none(),
         "the dialog closed"
     );
     window.wait_until("the new name", |w| w.tabs() == ["release notes"]);
@@ -645,11 +645,11 @@ fn double_clicking_a_tab_renames_its_session_on_the_host() {
 
     // The dialog starts from the name, and Escape leaves it as it was.
     window.double_click(TitleBarHit::Tab(tab));
-    let dialog = window.connection().ui().dialog().expect("a rename dialog");
+    let dialog = window.host_window().ui().dialog().expect("a rename dialog");
     assert_eq!(dialog.field_text(0), Some("release notes"));
     window.type_text("x");
     window.key(press(Key::Escape, "", None));
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
     window.pump(Duration::from_millis(200));
     assert_eq!(window.sessions()[0].0, "release notes");
     // The Session still gets typing.
@@ -798,7 +798,7 @@ fn the_title_bar_moves_resizes_maximises_and_closes_the_window() {
         width: 640,
         height: 400,
     });
-    assert!(window.connection().ui().title_bar().maximized());
+    assert!(window.host_window().ui().title_bar().maximized());
     window.click(TitleBarHit::Maximize);
     assert_eq!(window.surface.ops[1..], [WindowOp::Maximize(false)]);
     window.surface.maximized = false;
@@ -806,7 +806,7 @@ fn the_title_bar_moves_resizes_maximises_and_closes_the_window() {
         width: 640,
         height: 400,
     });
-    assert!(!window.connection().ui().title_bar().maximized());
+    assert!(!window.host_window().ui().title_bar().maximized());
 
     window.surface.ops.clear();
     window.click(TitleBarHit::Minimize);
@@ -882,7 +882,7 @@ fn config(dir: &tempfile::TempDir, text: &str) -> AppConfig {
 
 /// Clicks the close box of the banner shown first.
 fn dismiss_banner(window: &mut Window) {
-    let layout = window.connection_mut().layout();
+    let layout = window.host_window_mut().layout();
     let banner = &layout.banners[0];
     let rect = banner.rect();
     let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
@@ -903,7 +903,7 @@ fn a_config_file_that_is_not_applied_shows_a_banner_until_it_is_fixed() {
 
     window.configure(&bad);
 
-    let banners = window.connection().ui().banners();
+    let banners = window.host_window().ui().banners();
     assert_eq!(banners.len(), 1);
     assert_eq!(banners[0].kind, BannerKind::Warning);
     let text = banners[0].text.clone();
@@ -912,26 +912,26 @@ fn a_config_file_that_is_not_applied_shows_a_banner_until_it_is_fixed() {
         "{text}"
     );
     // The Session gets the space below the banner.
-    let banner = window.connection_mut().layout().banners[0].rect().height;
+    let banner = window.host_window_mut().layout().banners[0].rect().height;
     let below = grid(640, 400 - TITLE_BAR - banner);
     window.run("stty size", &format!("{} {}", below.rows, below.cols));
 
     // Its close box hides it until the next problem.
     dismiss_banner(&mut window);
-    assert!(window.connection().ui().banners().is_empty());
+    assert!(window.host_window().ui().banners().is_empty());
     window.configure(&bad);
-    assert!(window.connection().ui().banners().is_empty());
+    assert!(window.host_window().ui().banners().is_empty());
     let full = grid(640, 400 - TITLE_BAR);
     window.run("clear; stty size", &format!("{} {}", full.rows, full.cols));
 
     let good = config(&dir, "[keys]\n\"tab.new\" = []\n");
     window.configure(&good);
-    assert!(window.connection().ui().banners().is_empty());
+    assert!(window.host_window().ui().banners().is_empty());
     let bad = config(&dir, "[font]\nsize = \"big\"\n");
     window.configure(&bad);
-    assert_eq!(window.connection().ui().banners().len(), 1);
+    assert_eq!(window.host_window().ui().banners().len(), 1);
     window.configure(&good);
-    assert!(window.connection().ui().banners().is_empty(), "fixed");
+    assert!(window.host_window().ui().banners().is_empty(), "fixed");
     assert_eq!(window.surface.damage_misses, 0);
 }
 
@@ -949,8 +949,8 @@ fn a_tab_that_cannot_attach_closes_and_a_banner_says_why() {
     window.wait_until("gone to end", |w| w.sessions().len() == 1);
     window.click_menu_item(0);
 
-    window.wait_until("a banner", |w| !w.connection().ui().banners().is_empty());
-    let banner = window.connection().ui().banners()[0].clone();
+    window.wait_until("a banner", |w| !w.host_window().ui().banners().is_empty());
+    let banner = window.host_window().ui().banners()[0].clone();
     assert_eq!(banner.kind, BannerKind::Warning);
     assert!(
         banner.text.starts_with("Could not attach gone on lab: "),
@@ -961,7 +961,7 @@ fn a_tab_that_cannot_attach_closes_and_a_banner_says_why() {
     assert_eq!(window.active(), Some(0));
     window.run("echo fine-$((4+4))", "fine-8");
     dismiss_banner(&mut window);
-    assert!(window.connection().ui().banners().is_empty());
+    assert!(window.host_window().ui().banners().is_empty());
     assert_eq!(window.surface.damage_misses, 0);
 }
 
@@ -977,7 +977,7 @@ fn the_input_method_composes_a_new_name_in_the_rename_dialog() {
 
     window.double_click(TitleBarHit::Tab(tab));
     let field = window
-        .connection_mut()
+        .host_window_mut()
         .layout()
         .overlay
         .and_then(|o| o.dialog().and_then(|d| d.field(0)))
@@ -998,7 +998,7 @@ fn the_input_method_composes_a_new_name_in_the_rename_dialog() {
     });
     window.event(Event::ImeCommit("日本".to_owned()));
     assert_eq!(
-        window.connection().ui().dialog().unwrap().field_text(0),
+        window.host_window().ui().dialog().unwrap().field_text(0),
         Some("日本")
     );
     window.key(press(Key::Enter, "", None));

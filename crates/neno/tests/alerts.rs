@@ -31,7 +31,7 @@ fn ctrl_page(window: &mut Window, key_: Key) {
 /// Whether each Tab, left to right, shows an Alert marker.
 fn markers(window: &Window) -> Vec<bool> {
     window
-        .connection()
+        .host_window()
         .ui()
         .title_bar()
         .tabs()
@@ -41,7 +41,7 @@ fn markers(window: &Window) -> Vec<bool> {
 }
 
 fn active(window: &Window) -> Option<usize> {
-    let bar = window.connection().ui().title_bar();
+    let bar = window.host_window().ui().title_bar();
     let active = bar.active()?;
     bar.tabs().iter().position(|tab| tab.id == active)
 }
@@ -58,7 +58,7 @@ fn window() -> Window {
 fn new_tab(window: &mut Window) {
     key(window, ctrl_shift('t'));
     window.wait_until("a second Tab", |w| {
-        w.connection().ui().title_bar().tabs().len() == 2
+        w.host_window().ui().title_bar().tabs().len() == 2
     });
     window.wait_for_prompt();
 }
@@ -98,14 +98,14 @@ fn click(window: &mut Window, rect: Rect) {
 /// its rows as (title, marked).
 fn open_menu(window: &mut Window) -> Vec<(String, bool)> {
     let button = window
-        .connection_mut()
+        .host_window_mut()
         .layout()
         .title_bar
         .part(TitleBarHit::NewTabMenu)
         .expect("the new-tab menu button");
     click(window, button);
     window.wait_until("the Host's Sessions", |w| {
-        w.connection()
+        w.host_window()
             .ui()
             .picker()
             .is_some_and(|picker| !picker.items()[0].title.starts_with("Looking"))
@@ -115,7 +115,7 @@ fn open_menu(window: &mut Window) -> Vec<(String, bool)> {
 
 fn menu(window: &Window) -> Vec<(String, bool)> {
     window
-        .connection()
+        .host_window()
         .ui()
         .picker()
         .map(|picker| {
@@ -129,7 +129,7 @@ fn menu(window: &Window) -> Vec<(String, bool)> {
 }
 
 fn click_menu_item(window: &mut Window, index: usize) {
-    let layout = window.connection_mut().layout();
+    let layout = window.host_window_mut().layout();
     let rect = layout
         .overlay
         .as_ref()
@@ -236,7 +236,7 @@ fn a_detached_session_with_an_alert_is_marked_in_the_new_tab_menu() {
     let index = rows.iter().position(|(title, _)| title == "agent").unwrap();
     click_menu_item(&mut window, index);
     window.wait_until("a Tab on agent", |w| {
-        w.connection().ui().title_bar().tabs().len() == 2
+        w.host_window().ui().title_bar().tabs().len() == 2
     });
     window.wait_for_text("ding");
     window.pump_for(Duration::from_millis(300));
@@ -253,7 +253,7 @@ fn a_detached_session_with_an_alert_is_marked_in_the_new_tab_menu() {
     // Detached again, it is no longer marked.
     key(&mut window, ctrl_shift('w'));
     window.wait_until("one Tab", |w| {
-        w.connection().ui().title_bar().tabs().len() == 1
+        w.host_window().ui().title_bar().tabs().len() == 1
     });
     let deadline = std::time::Instant::now() + TIMEOUT;
     let rows = loop {
@@ -294,7 +294,7 @@ fn create_recipe_session(window: &Window, name: &str, commands: &[&str]) {
 /// Opens the new-tab menu and attaches Session `name` in a Tab of its own,
 /// which becomes the active Tab.
 fn attach_from_menu(window: &mut Window, name: &str) {
-    let tabs = window.connection().ui().title_bar().tabs().len();
+    let tabs = window.host_window().ui().title_bar().tabs().len();
     let rows = open_menu(window);
     let index = rows
         .iter()
@@ -302,7 +302,7 @@ fn attach_from_menu(window: &mut Window, name: &str) {
         .unwrap_or_else(|| panic!("no {name} in {rows:?}"));
     click_menu_item(window, index);
     window.wait_until("a Tab on the Session", |w| {
-        w.connection().ui().title_bar().tabs().len() == tabs + 1
+        w.host_window().ui().title_bar().tabs().len() == tabs + 1
     });
 }
 

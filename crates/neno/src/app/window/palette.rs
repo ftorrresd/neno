@@ -28,7 +28,7 @@
 //! starts with), `step_confirmed` (what the value does) and, for a list
 //! that previews, `step_moved` and `step_left` (undo the preview). A
 //! command that asks a second question opens its next step from
-//! `step_confirmed` ([`Connection::show_step`]) and takes Esc there back
+//! `step_confirmed` ([`Window::show_step`]) and takes Esc there back
 //! to its first step in `step_back` (the Theme picker does both).
 
 use neno_client_core::bridge::{SessionState, SessionSummary};
@@ -41,7 +41,7 @@ use super::super::core::Message;
 use super::super::surface::Surface;
 use super::tabs::session_title;
 use super::value_step::{Step, StepForm, StepOutcome};
-use super::{Connection, Link, Next, WindowRequest};
+use super::{Next, Window, WindowRequest};
 
 /// Whether the Client asks for this command's value in the palette's box.
 /// Commands with a value step whose ticket isn't built yet run as before.
@@ -67,7 +67,7 @@ const TABS: &str = "Tabs";
 const SESSIONS: &str = "Sessions";
 const HOSTS: &str = "Hosts";
 
-/// A Host the palette offers ([`Connection::set_hosts`]).
+/// A Host the palette offers ([`Window::set_hosts`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteHost {
     pub host: Host,
@@ -126,7 +126,7 @@ struct Entry {
     row: Row,
 }
 
-impl Connection {
+impl Window {
     /// Opens the palette over the window, or closes it if it is open (its
     /// key pressed again).
     pub(super) fn toggle_palette(&mut self, surface: &mut dyn Surface) {
@@ -443,7 +443,7 @@ impl Connection {
             // The palette just offers no Sessions.
             Err(error) => eprintln!(
                 "neno: {}: cannot list the Sessions: {error}",
-                self.host.name
+                self.connection.name()
             ),
         }
     }
@@ -467,9 +467,9 @@ impl Connection {
             return;
         }
         if !palette.listing
-            && let Link::Connected(link) = &self.link
+            && let Some(link) = self.connection.link()
         {
-            let (link, inbox, number) = (link.clone(), self.inbox.clone(), palette.number);
+            let (inbox, number) = (self.inbox.clone(), palette.number);
             self.core.runtime.spawn(async move {
                 let result = link.list_sessions().await;
                 inbox.post(Message::PaletteSessions {
@@ -579,7 +579,7 @@ impl Connection {
             })
             .collect();
 
-        let host = &self.host.name;
+        let host = self.connection.name();
         for tab in self.tabs.iter().filter(|tab| Some(tab.id) != self.active) {
             let label = tab.label();
             let key = match tab.session_id() {
@@ -602,7 +602,7 @@ impl Connection {
             });
         }
 
-        if let (Link::Connected(_), Some(sessions)) = (&self.link, sessions) {
+        if let (true, Some(sessions)) = (self.connection.reached(), sessions) {
             for session in self.detached_sessions(sessions) {
                 let title = session_title(session);
                 let key = ItemKey::new(ItemKind::Session, format!("{host}/{}", session.session_id));

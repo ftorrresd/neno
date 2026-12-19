@@ -28,7 +28,7 @@ fn window_in(dir: &str) -> Window {
     // The shell's report of its directory comes apart from its output.
     let cwd = window.host.home.canonicalize().unwrap().join(dir);
     window.wait_until("the shell's directory", |w| {
-        w.connection().shell_directory() == Some(cwd.as_path())
+        w.host_window().shell_directory() == Some(cwd.as_path())
     });
     window
 }
@@ -36,7 +36,7 @@ fn window_in(dir: &str) -> Window {
 /// The toasts' texts, oldest first.
 fn toasts(window: &Window) -> Vec<String> {
     window
-        .connection()
+        .host_window()
         .ui()
         .toasts()
         .iter()
@@ -88,14 +88,14 @@ fn pointer(window: &mut Window, event: PointerEvent) {
 /// Clicks the button `action` of the toast whose text contains `text`.
 fn click_toast_button(window: &mut Window, text: &str, action: &'static str) {
     let id = window
-        .connection()
+        .host_window()
         .ui()
         .toasts()
         .iter()
         .find(|toast| toast.text.contains(text))
         .unwrap_or_else(|| panic!("no toast saying {text:?}: {:?}", toasts(window)))
         .id;
-    let layout = window.connection_mut().layout();
+    let layout = window.host_window_mut().layout();
     let toast = layout
         .toasts
         .iter()
@@ -136,7 +136,7 @@ fn click_toast_button(window: &mut Window, text: &str, action: &'static str) {
 /// The open dialog's title.
 fn dialog_title(window: &Window) -> Option<String> {
     window
-        .connection()
+        .host_window()
         .ui()
         .dialog()
         .map(|dialog| dialog.title().to_owned())
@@ -144,8 +144,8 @@ fn dialog_title(window: &Window) -> Option<String> {
 
 /// Presses the open dialog's button labelled `label`.
 fn press_dialog_button(window: &mut Window, label: &str) {
-    let layout = window.connection_mut().layout();
-    let dialog = window.connection().ui().dialog().expect("a dialog");
+    let layout = window.host_window_mut().layout();
+    let dialog = window.host_window().ui().dialog().expect("a dialog");
     let index = dialog
         .buttons()
         .iter()
@@ -183,7 +183,7 @@ fn press_dialog_button(window: &mut Window, label: &str) {
 
 /// The open value step's prompt and text.
 fn step(window: &Window) -> Option<(String, String)> {
-    let picker = window.connection().ui().picker()?;
+    let picker = window.host_window().ui().picker()?;
     Some((
         picker.prompt().unwrap_or_default().to_owned(),
         picker.query().to_owned(),
@@ -239,7 +239,7 @@ fn shift_drop_without_a_known_directory_copies_nothing() {
     let (x, y) = over_terminal();
     window.shift_drop(x, y, vec![a]);
     let banners: Vec<_> = window
-        .connection()
+        .host_window()
         .ui()
         .banners()
         .iter()
@@ -381,7 +381,7 @@ fn the_progress_view_shows_each_transfer_and_can_cancel_it() {
         toasts(&window)
     );
     let progress = window
-        .connection()
+        .host_window()
         .ui()
         .toasts()
         .iter()

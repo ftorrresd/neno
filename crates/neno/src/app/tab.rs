@@ -1,11 +1,14 @@
-//! A Tab: one Session shown in a Host's window.
+//! A Tab: one Session shown in a Window.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use neno_client_core::bridge::{AttachedSession, SessionEvent};
 use neno_proto::{Alert, ClipboardWrite, Error, ErrorCode, PresentationFacts};
 use neno_render::GridSize;
 use neno_vt::DefaultColors;
+
+use super::host_connection::HostConnection;
 
 /// What a Tab shows when its Session has no name and its programs set no
 /// terminal title.
@@ -44,6 +47,8 @@ pub(crate) struct Changes {
 /// One Tab. Its Session is `None` while it is being started or attached.
 pub(crate) struct Tab {
     pub id: u64,
+    /// The Connection of the Host the Session runs on.
+    connection: Rc<HostConnection>,
     session: Option<Box<AttachedSession>>,
     /// The Session's ID: known at once for a Session attached from the
     /// new-tab menu, once it has started for a new one.
@@ -63,9 +68,16 @@ pub(crate) struct Tab {
 
 impl Tab {
     /// A Tab whose Session is starting or attaching (`notice` says which).
-    pub fn new(id: u64, session_id: Option<String>, name: Option<String>, notice: String) -> Tab {
+    pub fn new(
+        id: u64,
+        connection: Rc<HostConnection>,
+        session_id: Option<String>,
+        name: Option<String>,
+        notice: String,
+    ) -> Tab {
         Tab {
             id,
+            connection,
             session: None,
             session_id,
             name,
@@ -74,6 +86,11 @@ impl Tab {
             alert: false,
             running_again: false,
         }
+    }
+
+    /// The Connection of the Host the Tab's Session runs on.
+    pub fn connection(&self) -> &Rc<HostConnection> {
+        &self.connection
     }
 
     /// What the Tab is labelled with: the Session's name, else the

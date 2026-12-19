@@ -4,7 +4,7 @@ use neno_platform::Clipboard;
 use neno_render::ui::{CursorShape, ResizeDirection};
 use neno_render::{Damage, Frame};
 
-/// A window's drawing surface, as [`super::Connection`] uses it: the
+/// A window's drawing surface, as [`super::Window`] uses it: the
 /// platform's window in the app, a headless surface in tests.
 pub trait Surface {
     /// The surface size in physical pixels: the size frames must have.

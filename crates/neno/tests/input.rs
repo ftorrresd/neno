@@ -337,12 +337,12 @@ fn the_wheel_scrolls_back_through_the_scrollback() {
     window.wait_for_prompt();
     window.type_text("seq 200\r");
     window.wait_for_text("\n200\n");
-    assert!(!window.connection().scrolled_back());
+    assert!(!window.host_window().scrolled_back());
     window.pump(Duration::from_millis(100));
     let live = window.surface.screen.clone();
 
     wheel(&mut window, cell(0, 0), 2.0);
-    assert!(window.connection().scrolled_back());
+    assert!(window.host_window().scrolled_back());
     assert_ne!(window.surface.screen, live, "the scrollback is drawn");
     // Touchpads scroll by pixels.
     let (size, _) = metrics();
@@ -355,12 +355,12 @@ fn the_wheel_scrolls_back_through_the_scrollback() {
         }),
         Mods::empty(),
     );
-    assert!(!window.connection().scrolled_back());
+    assert!(!window.host_window().scrolled_back());
 
     // Typing goes back to the live screen.
     wheel(&mut window, cell(0, 0), 1.0);
-    assert!(window.connection().scrolled_back());
+    assert!(window.host_window().scrolled_back());
     window.type_text("x");
-    assert!(!window.connection().scrolled_back());
+    assert!(!window.host_window().scrolled_back());
     window.wait_for_text("$ x");
 }

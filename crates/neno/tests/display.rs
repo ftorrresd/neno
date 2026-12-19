@@ -272,7 +272,7 @@ struct Driver {
 impl Driver {
     fn shown(&self) -> String {
         self.window
-            .and_then(|id| self.client.connection(id))
+            .and_then(|id| self.client.window(id))
             .map(|connection| connection.shown_text())
             .unwrap_or_default()
     }
@@ -304,7 +304,7 @@ impl Driver {
     /// Moves on when the window shows what the step waits for.
     fn advance(&mut self, platform: &mut Platform<'_>) {
         let Some(id) = self.window else { return };
-        if self.client.connection(id).is_none() {
+        if self.client.window(id).is_none() {
             // Closed and detached: the client core ends the loop.
             self.report.lock().unwrap().closed = true;
             return;

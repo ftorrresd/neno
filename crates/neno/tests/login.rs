@@ -29,7 +29,7 @@ fn ask<T: Send + 'static>(
     window: &Window,
     question: impl FnOnce(Arc<dyn Prompter>) -> BoxFuture<'static, T> + Send + 'static,
 ) -> JoinHandle<T> {
-    let prompter = window.connection().prompter();
+    let prompter = window.host_window().prompter();
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -51,12 +51,12 @@ fn answer<T>(window: &mut Window, asked: JoinHandle<T>) -> T {
 
 fn connected(window: &mut Window) {
     window.wait_for_prompt();
-    assert_eq!(window.connection().ui().title_bar().status(), None);
+    assert_eq!(window.host_window().ui().title_bar().status(), None);
 }
 
 fn wait_for_dialog(window: &mut Window, title: &str) {
     window.wait_until(&format!("the dialog {title:?}"), |w| {
-        w.connection()
+        w.host_window()
             .ui()
             .dialog()
             .is_some_and(|dialog| dialog.title() == title)
@@ -64,7 +64,7 @@ fn wait_for_dialog(window: &mut Window, title: &str) {
 }
 
 fn dialog_text(window: &Window) -> String {
-    let dialog = window.connection().ui().dialog().expect("a dialog");
+    let dialog = window.host_window().ui().dialog().expect("a dialog");
     format!(
         "{}\n{}\n{}\n{}",
         dialog.title(),
@@ -103,12 +103,12 @@ fn password_request(attempt: u32) -> PasswordRequest {
 fn the_title_bar_says_connecting_until_the_window_is_connected() {
     let mut window = Window::open(800, 500);
     assert_eq!(
-        window.connection().ui().title_bar().status(),
+        window.host_window().ui().title_bar().status(),
         Some("connecting")
     );
     assert!(window.shown().contains("Connecting to lab"));
     connected(&mut window);
-    assert!(window.connection().ui().banners().is_empty());
+    assert!(window.host_window().ui().banners().is_empty());
     window.close();
 }
 
@@ -125,7 +125,7 @@ fn a_password_typed_into_the_dialog_goes_to_the_login() {
         text.contains("lab (192.0.2.7, port 2222) asks for neno-test's password."),
         "{text}"
     );
-    let dialog = window.connection().ui().dialog().unwrap();
+    let dialog = window.host_window().ui().dialog().unwrap();
     assert!(dialog.field(0).unwrap().is_secret());
     assert_eq!(dialog.error(), None);
 
@@ -133,7 +133,7 @@ fn a_password_typed_into_the_dialog_goes_to_the_login() {
     enter(&mut window);
     let password = answer(&mut window, asked).expect("a password");
     assert_eq!(password.expose(), "hunter2");
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
     // What was typed went to the login, not to the Session.
     window.run("echo typed-$((6*7))", "typed-42");
     assert!(!window.shown().contains("hunter2"));
@@ -149,13 +149,13 @@ fn a_refused_password_is_asked_again_with_an_error_and_can_be_cancelled() {
     });
     wait_for_dialog(&mut window, "Log in to lab");
     assert_eq!(
-        window.connection().ui().dialog().unwrap().error(),
+        window.host_window().ui().dialog().unwrap().error(),
         Some("Wrong password. Try again.")
     );
     window.type_text("half typed");
     key(&mut window, Key::Escape);
     assert!(answer(&mut window, asked).is_none());
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
     window.close();
 }
 
@@ -180,7 +180,7 @@ fn a_key_passphrase_is_asked_for_by_its_file() {
     );
     assert!(
         window
-            .connection()
+            .host_window()
             .ui()
             .dialog()
             .unwrap()
@@ -240,7 +240,7 @@ fn each_keyboard_interactive_round_shows_its_own_prompts() {
     });
     wait_for_dialog(&mut window, "Log in to lab");
     {
-        let dialog = window.connection().ui().dialog().unwrap();
+        let dialog = window.host_window().ui().dialog().unwrap();
         let labels: Vec<&str> = dialog.fields().iter().map(|f| f.label.as_str()).collect();
         assert_eq!(labels, ["Password", "Your team"]);
         assert!(dialog.field(0).unwrap().is_secret());
@@ -252,7 +252,7 @@ fn each_keyboard_interactive_round_shows_its_own_prompts() {
     enter(&mut window);
 
     window.wait_until("the second round", |w| {
-        w.connection()
+        w.host_window()
             .ui()
             .dialog()
             .is_some_and(|d| d.fields().len() == 1)
@@ -260,7 +260,7 @@ fn each_keyboard_interactive_round_shows_its_own_prompts() {
     let text = dialog_text(&window);
     assert!(text.contains("A code was sent to your phone."), "{text}");
     assert_eq!(
-        window.connection().ui().dialog().unwrap().fields()[0].label,
+        window.host_window().ui().dialog().unwrap().fields()[0].label,
         "Verification code"
     );
     window.type_text("246810");
@@ -309,14 +309,14 @@ fn a_new_host_key_shows_its_fingerprint_and_needs_an_explicit_choice() {
         Box::pin(async move { prompter.confirm_new_host_key(&new_key()).await })
     });
     wait_for_dialog(&mut window, "Trust the host key of lab?");
-    let dialog = window.connection().ui().dialog().unwrap();
+    let dialog = window.host_window().ui().dialog().unwrap();
     let trust = dialog
         .buttons()
         .iter()
         .position(|b| b.label == "Trust and connect")
         .expect("a trust button");
     // Focus it from the keyboard, as a user would with Tab.
-    while window.connection().ui().dialog().unwrap().focus()
+    while window.host_window().ui().dialog().unwrap().focus()
         != Some(neno_render::ui::DialogFocus::Button(trust))
     {
         key(&mut window, Key::Tab);
@@ -346,7 +346,7 @@ fn questions_come_one_after_another_and_closing_the_window_declines_them() {
     window.pump_for(Duration::from_millis(200));
     // The second waits for the first.
     assert_eq!(
-        window.connection().ui().dialog().unwrap().title(),
+        window.host_window().ui().dialog().unwrap().title(),
         "Log in to lab"
     );
     window.type_text("pw");
@@ -393,9 +393,9 @@ fn a_dropped_link_shows_reconnecting_and_the_session_comes_back() {
 
     drop_link(&window);
     window.wait_until("reconnecting", |w| {
-        w.connection().ui().title_bar().status() == Some("reconnecting")
+        w.host_window().ui().title_bar().status() == Some("reconnecting")
     });
-    let banner = window.connection().ui().banners()[0].clone();
+    let banner = window.host_window().ui().banners()[0].clone();
     assert!(
         banner.text.starts_with("The connection to lab was lost"),
         "{banner:?}"
@@ -405,8 +405,8 @@ fn a_dropped_link_shows_reconnecting_and_the_session_comes_back() {
     assert!(window.shown().contains("before-2"));
 
     window.wait_until("connected again", |w| {
-        w.connection().ui().title_bar().status().is_none()
-            && w.connection().ui().banners().is_empty()
+        w.host_window().ui().title_bar().status().is_none()
+            && w.host_window().ui().banners().is_empty()
     });
     // Typing is refused until the Session has attached again.
     let deadline = std::time::Instant::now() + TIMEOUT;
@@ -446,7 +446,7 @@ fn a_dialog_opened_over_a_login_question_waits_for_its_answer() {
     });
     assert_eq!(
         window
-            .connection()
+            .host_window()
             .ui()
             .dialog()
             .map(|d| d.title().to_owned()),
@@ -458,7 +458,7 @@ fn a_dialog_opened_over_a_login_question_waits_for_its_answer() {
     assert_eq!(password.expose(), "hunter2");
     wait_for_dialog(&mut window, "Drop project?");
     key(&mut window, Key::Escape);
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
     window.close();
 }
 
@@ -488,15 +488,15 @@ fn a_dialog_pushed_aside_by_the_login_comes_back_and_later_dialogs_keep_their_pu
     assert_eq!(answer(&mut window, asked).unwrap().expose(), "hunter2");
     wait_for_dialog(&mut window, "Config file");
     key(&mut window, Key::Escape);
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
 
-    let tab = window.connection().ui().title_bar().tabs()[0].id;
+    let tab = window.host_window().ui().title_bar().tabs()[0].id;
     window.double_click_title_bar(neno_render::ui::TitleBarHit::Tab(tab));
     wait_for_dialog(&mut window, "Rename session");
     window.type_text("renamed");
     enter(&mut window);
     window.wait_until("the new name", |w| {
-        w.connection().ui().title_bar().tabs()[0].title == "renamed"
+        w.host_window().ui().title_bar().tabs()[0].title == "renamed"
     });
     window.close();
 }

@@ -26,7 +26,7 @@ use neno_theme::{Appearance, ThemeOrigin};
 
 use super::super::surface::Surface;
 use super::value_step::{Step, StepForm, StepItem};
-use super::{Connection, WindowRequest};
+use super::{Window, WindowRequest};
 
 /// The prompt of the Theme list.
 const PROMPT: &str = "Theme";
@@ -41,7 +41,7 @@ pub(super) struct ThemePick {
     chosen: Option<String>,
 }
 
-impl Connection {
+impl Window {
     /// The Theme list: every Theme, the kept one highlighted.
     pub(super) fn theme_step_form(&mut self) -> (String, StepForm) {
         self.theme_pick = Some(ThemePick { chosen: None });
@@ -163,7 +163,7 @@ impl Connection {
         let Some(path) = self.config_path.clone() else {
             return Err("There is no config file to keep it in".to_owned());
         };
-        let host = for_host.then_some(self.host.name.as_str());
+        let host = for_host.then_some(self.connection.name());
         write_theme(&path, host, theme.name())?;
         self.theme_pick = None;
         if for_host {
@@ -190,9 +190,9 @@ impl Connection {
 
     /// The second question: for this Host or for all Hosts.
     fn where_to_keep(&self, step: &Step, theme: &str) -> (Step, ListPicker) {
-        let host = &self.host.name;
+        let host = self.connection.name();
         let mut this_host = StepItem::new("This Host", THIS_HOST);
-        this_host.detail = Some(host.clone());
+        this_host.detail = Some(host.to_owned());
         let mut all_hosts = StepItem::new("All Hosts", ALL_HOSTS);
         if let Some(own) = &self.host_theme {
             all_hosts.detail = Some(format!("{host} keeps its own Theme, {own}"));

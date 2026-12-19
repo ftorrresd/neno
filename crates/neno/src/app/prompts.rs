@@ -1,10 +1,10 @@
 //! The SSH layer's questions, asked in a window's dialogs.
 //!
-//! A window's [`WindowPrompter`] is the [`Prompter`] its Connection logs in
-//! with. Each question goes to the window's inbox as a [`Prompt`] holding
-//! the way back; the window shows it as a dialog and sends the user's
-//! answer, which the login task awaits. A window that closes drops its
-//! Prompts, which declines them. Answers are [`Secret`]s: wiped from
+//! A Connection's [`WindowPrompter`] is the [`Prompter`] it logs in with.
+//! Each question goes to the Connection's inbox as a [`Prompt`] holding the
+//! way back; the app hands it to a Window, which shows it as a dialog and
+//! sends the user's answer, which the login task awaits. A Window that
+//! closes drops its Prompts, which declines them. Answers are [`Secret`]s: wiped from
 //! memory once used, never written anywhere.
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use neno_client_core::ssh::{
 };
 use tokio::sync::oneshot;
 
-use super::core::{Inbox, Message};
+use super::core::{ConnectionEvent, Inbox};
 
 /// A question from the SSH layer, and where its answer goes.
 pub(crate) enum Prompt {
@@ -44,11 +44,11 @@ pub(crate) enum Prompt {
 
 /// Asks a window's dialogs.
 pub(crate) struct WindowPrompter {
-    inbox: Arc<Inbox>,
+    inbox: Arc<Inbox<ConnectionEvent>>,
 }
 
 impl WindowPrompter {
-    pub fn new(inbox: Arc<Inbox>) -> WindowPrompter {
+    pub fn new(inbox: Arc<Inbox<ConnectionEvent>>) -> WindowPrompter {
         WindowPrompter { inbox }
     }
 
@@ -60,7 +60,7 @@ impl WindowPrompter {
         declined: T,
     ) -> BoxFuture<'a, T> {
         let (answer, answered) = oneshot::channel();
-        self.inbox.post(Message::Prompt(prompt(answer)));
+        self.inbox.post(ConnectionEvent::Prompt(prompt(answer)));
         Box::pin(async move { answered.await.unwrap_or(declined) })
     }
 }

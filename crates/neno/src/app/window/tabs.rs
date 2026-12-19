@@ -19,7 +19,7 @@ use super::super::core::Message;
 use super::super::surface::Surface;
 use super::super::tab::Tab;
 use super::dialogs::OpenDialog;
-use super::{Connection, Link, Next};
+use super::{Next, Window};
 
 /// The rename dialog's buttons.
 const RENAME: &str = "rename";
@@ -67,7 +67,7 @@ enum Entry {
     New,
 }
 
-impl Connection {
+impl Window {
     /// Opens a Tab on a new Session and shows it.
     pub(super) fn open_new_tab(&mut self, surface: &mut dyn Surface) {
         let _ = self.open_tab(Start::New, surface);
@@ -77,17 +77,23 @@ impl Connection {
     /// starts or attaches on the client core. `None` while the Host isn't
     /// connected.
     pub(super) fn open_tab(&mut self, start: Start, surface: &mut dyn Surface) -> Option<u64> {
-        let Link::Connected(link) = &self.link else {
-            return None;
-        };
-        let link = link.clone();
+        // The Tab's Host: the Window's own, for now.
+        let connection = self.connection.clone();
+        let link = connection.link()?;
         let id = self.next_tab;
         self.next_tab += 1;
-        let host = &self.host.name;
+        let host = connection.name();
         let tab = match &start {
-            Start::New => Tab::new(id, None, None, format!("Starting a new Session on {host}…")),
+            Start::New => Tab::new(
+                id,
+                connection.clone(),
+                None,
+                None,
+                format!("Starting a new Session on {host}…"),
+            ),
             Start::Attach { session_id, name } => Tab::new(
                 id,
+                connection.clone(),
                 Some(session_id.clone()),
                 name.clone(),
                 format!("Attaching the Session on {host}…"),
@@ -164,9 +170,9 @@ impl Connection {
             Some(_) => format!(
                 "Could not attach {} on {}",
                 self.tabs[index].label(),
-                self.host.name
+                self.connection.name()
             ),
-            None => format!("Could not start a Session on {}", self.host.name),
+            None => format!("Could not start a Session on {}", self.connection.name()),
         };
         self.tabs.remove(index);
         if self.tabs.is_empty() {
@@ -292,7 +298,7 @@ impl Connection {
             .with_body(format!(
                 "The name is kept on {}, so every computer shows it. Leave it empty to \
                  show the terminal's title instead.",
-                self.host.name
+                self.connection.name()
             ))
             .with_field(DialogField::new("Name:", field))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
@@ -378,9 +384,8 @@ impl Connection {
         self.menus += 1;
         let number = self.menus;
         let mut entries = Vec::new();
-        if let Link::Connected(link) = &self.link {
+        if let Some(link) = self.connection.link() {
             entries.push(Entry::Note);
-            let link = link.clone();
             let inbox = self.inbox.clone();
             self.core.runtime.spawn(async move {
                 let result = link.list_sessions().await;
@@ -434,14 +439,12 @@ impl Connection {
     }
 
     /// The Sessions the new-tab menu offers (see
-    /// [`Connection::detached_sessions`]). Those this neno can't attach
+    /// [`Window::detached_sessions`]). Those this neno can't attach
     /// say why (their Release is too new, or too old) and can't be picked;
     /// one on an older Release is followed by its Move.
     fn detached(&self, sessions: &[SessionSummary]) -> Vec<Entry> {
-        let link = match &self.link {
-            Link::Connected(link) => Some(link),
-            _ => None,
-        };
+        let link = self.connection.link();
+        let link = link.as_ref();
         self.detached_sessions(sessions)
             .into_iter()
             .flat_map(|session| {

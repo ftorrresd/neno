@@ -6,7 +6,7 @@
 //!
 //! [`Step`] is the step's state, apart from the window: it makes the
 //! picker the box shows and turns what the picker reports into a
-//! [`StepOutcome`]. The Connection does the rest by command ID: what a
+//! [`StepOutcome`]. The Window does the rest by command ID: what a
 //! step starts with (`palette.rs`'s `open_step`), what moving through a
 //! list does (`step_moved`: the Theme picker's preview), what going back
 //! undoes (`step_left`) and what the value does (`step_confirmed`).

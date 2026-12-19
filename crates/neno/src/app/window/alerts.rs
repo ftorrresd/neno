@@ -8,16 +8,16 @@
 use neno_proto::Alert;
 
 use super::super::notify::DesktopNotification;
-use super::Connection;
+use super::Window;
 
-impl Connection {
+impl Window {
     /// Tab `id`'s Session raised `alerts`. Returns whether its marker
     /// appeared (the Tabs need showing again).
     pub(super) fn alerted(&mut self, id: u64, alerts: &[Alert]) -> bool {
         if self.focused && self.active == Some(id) {
             return false;
         }
-        let host = self.host.name.clone();
+        let host = self.connection.name().to_owned();
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return false;
         };

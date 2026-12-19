@@ -12,7 +12,7 @@ use neno_vt::Mods;
 
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Connection, Next, login, releases};
+use super::{Next, Window, login, releases};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
@@ -25,7 +25,7 @@ const TAKE_BACK: &str = "take-back";
 /// numbered from here.
 pub(super) const FIRST_FAILURE_BANNER: u64 = 100;
 
-impl Connection {
+impl Window {
     /// Handles a pointer event (physical pixels from the window's top-left
     /// corner): the title bar, banners and any open dialog or menu take
     /// it first; what they leave is the terminal's.

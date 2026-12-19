@@ -18,7 +18,7 @@ fn enter() -> neno_vt::KeyEvent {
 
 /// The banners' texts.
 fn banners(window: &Window) -> Vec<String> {
-    let banners = window.connection().ui().banners();
+    let banners = window.host_window().ui().banners();
     banners.iter().map(|banner| banner.text.clone()).collect()
 }
 
@@ -29,7 +29,7 @@ fn update_neno_server_is_a_command_in_the_palette() {
 
     window.key(ctrl_shift('p'));
     window.type_text("update neno");
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     let selected = picker.selected().expect("a row");
     assert_eq!(picker.items()[selected].title, "Update neno-server");
     window.key(enter());
@@ -41,7 +41,7 @@ fn update_neno_server_is_a_command_in_the_palette() {
     });
     let text = banners(&window).join("\n");
     assert!(text.contains("lab"), "{text}");
-    assert!(window.connection().ui().picker().is_none());
+    assert!(window.host_window().ui().picker().is_none());
     window.run("echo still-$((6*7))", "still-42");
 }
 
@@ -59,7 +59,7 @@ fn sessions_lost_while_the_host_kept_running_are_reported_on_connect() {
             .any(|text| text.contains("A Session on lab stopped while the Host kept running"))
     });
     let banner = window
-        .connection()
+        .host_window()
         .ui()
         .banners()
         .iter()
@@ -71,8 +71,8 @@ fn sessions_lost_while_the_host_kept_running_are_reported_on_connect() {
 
     // Details: which Session, and what the Host's doctor found.
     window.click_banner_action(banner.id, action.id);
-    let dialog = window.connection().ui().dialog().expect("the details");
+    let dialog = window.host_window().ui().dialog().expect("the details");
     assert!(dialog.body().contains("lost"), "{}", dialog.body());
     window.key(enter());
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
 }

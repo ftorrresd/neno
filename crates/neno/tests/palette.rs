@@ -24,7 +24,7 @@ fn escape() -> neno_vt::KeyEvent {
 
 /// The palette's rows, as `title (detail)`, or `None` while it is closed.
 fn palette(window: &Window) -> Option<Vec<String>> {
-    let picker = window.connection().ui().picker()?;
+    let picker = window.host_window().ui().picker()?;
     picker.search()?;
     let rows = picker.items().iter().map(|item| match &item.detail {
         Some(detail) => format!("{} ({detail})", item.title),
@@ -65,7 +65,7 @@ fn open_palette(window: &mut Window) {
 
 /// The palette's rows' titles.
 fn titles(window: &Window) -> Vec<String> {
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     picker
         .items()
         .iter()
@@ -75,7 +75,7 @@ fn titles(window: &Window) -> Vec<String> {
 
 /// The highlighted row's title.
 fn highlighted(window: &Window) -> String {
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     picker.items()[picker.selected().expect("a row is highlighted")]
         .title
         .clone()
@@ -88,7 +88,7 @@ fn named(key: Key, mods: Mods) -> KeyEvent {
 }
 
 fn tab_count(window: &Window) -> usize {
-    window.connection().ui().title_bar().tabs().len()
+    window.host_window().ui().title_bar().tabs().len()
 }
 
 /// Starts a program in the Session that records the bytes of the first
@@ -186,10 +186,10 @@ fn the_search_field_takes_the_input_methods_text() {
         text: "ren".into(),
         cursor: Some((3, 3)),
     });
-    assert_eq!(window.connection().ui().picker().unwrap().query(), "");
+    assert_eq!(window.host_window().ui().picker().unwrap().query(), "");
     window.event(Event::ImeCommit("ren".into()));
 
-    assert_eq!(window.connection().ui().picker().unwrap().query(), "ren");
+    assert_eq!(window.host_window().ui().picker().unwrap().query(), "ren");
     assert_eq!(titles(&window)[0], "Rename session");
 }
 
@@ -203,7 +203,7 @@ fn matching_is_fuzzy_and_word_starts_win() {
     assert_eq!(titles(&window)[0], "Terminate session");
     assert_eq!(highlighted(&window), "Terminate session");
     // The matched letters are marked.
-    let first = &window.connection().ui().picker().unwrap().items()[0];
+    let first = &window.host_window().ui().picker().unwrap().items()[0];
     assert_eq!(first.marked, vec![0, 2, 3]);
 
     // "nt" is the start of both words of "New tab", and of nothing else.
@@ -220,7 +220,7 @@ fn recently_run_commands_come_first_also_after_a_restart() {
     let file = state.path().join("neno/workspace.json");
     let mut window = Window::open(800, 500);
     window
-        .connection_mut()
+        .host_window_mut()
         .use_recent_list(RecentList::load(file.clone()));
     window.wait_for_prompt();
 
@@ -242,7 +242,7 @@ fn recently_run_commands_come_first_also_after_a_restart() {
     // A new Client, reading the same Workspace state file.
     let mut window = Window::open(800, 500);
     window
-        .connection_mut()
+        .host_window_mut()
         .use_recent_list(RecentList::load(file.clone()));
     window.wait_for_prompt();
     open_palette(&mut window);
@@ -358,7 +358,7 @@ fn commands_that_need_the_host_are_disabled_while_it_is_not_connected() {
     assert!(rows.contains(&"Theme…".to_owned()), "{rows:?}");
     // Tab commands don't apply without a Tab.
     assert!(!rows.iter().any(|r| r.starts_with("Close tab")), "{rows:?}");
-    let picker = window.connection().ui().picker().unwrap();
+    let picker = window.host_window().ui().picker().unwrap();
     let new_tab = picker
         .items()
         .iter()
@@ -381,7 +381,7 @@ fn commands_that_need_the_host_are_disabled_while_it_is_not_connected() {
     window.key(press(Key::Enter, "", None));
     assert_eq!(palette(&window), None);
     let shown = window
-        .connection()
+        .host_window()
         .ui()
         .dialog()
         .map(|d| d.title().to_owned());
@@ -453,7 +453,7 @@ fn the_palette_works_in_a_read_only_tab() {
 
 /// The palette's rows as `group: title (detail)`.
 fn grouped(window: &Window) -> Vec<String> {
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     picker
         .items()
         .iter()
@@ -482,19 +482,19 @@ fn choose(window: &mut Window, row: &str) {
 }
 
 fn highlighted_index(window: &Window) -> usize {
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     picker.selected().expect("a row is highlighted")
 }
 
 /// The Tabs' labels.
 fn tab_labels(window: &Window) -> Vec<String> {
-    let bar = window.connection().ui().title_bar();
+    let bar = window.host_window().ui().title_bar();
     bar.tabs().iter().map(|tab| tab.title.clone()).collect()
 }
 
 /// The active Tab's place in the strip.
 fn active_tab(window: &Window) -> Option<usize> {
-    let bar = window.connection().ui().title_bar();
+    let bar = window.host_window().ui().title_bar();
     let active = bar.active()?;
     bar.tabs().iter().position(|tab| tab.id == active)
 }
@@ -516,7 +516,7 @@ fn choosing_a_session_attaches_it_in_a_new_tab_and_an_interrupted_one_is_recover
     host.interrupt(&logs);
     let recent = RecentList::in_memory();
     let mut window = Window::open_at(host, Host::alias("lab"), 800, 500);
-    window.connection_mut().use_recent_list(recent.clone());
+    window.host_window_mut().use_recent_list(recent.clone());
     window.wait_for_prompt();
 
     open_palette_with_sessions(&mut window, "logs");
@@ -629,7 +629,7 @@ fn results_are_grouped_commands_tabs_sessions_then_hosts() {
     let host = LocalHost::new();
     host.create_session("build");
     let mut window = Window::open_at(host, Host::alias("lab"), 800, 500);
-    window.connection_mut().set_hosts(vec![
+    window.host_window_mut().set_hosts(vec![
         PaletteHost::new(Host::alias("lab"), true),
         PaletteHost::new(Host::alias("db"), false),
         PaletteHost::new(
@@ -695,7 +695,7 @@ fn the_palette_with_tabs_sessions_and_hosts_golden() {
     let host = LocalHost::new();
     host.create_session("build");
     let mut window = Window::open_at(host, Host::alias("lab"), 720, 420);
-    window.connection_mut().set_hosts(vec![
+    window.host_window_mut().set_hosts(vec![
         PaletteHost::new(Host::alias("db"), false),
         PaletteHost::new(Host::alias("web"), true),
     ]);
@@ -727,13 +727,13 @@ fn enter() -> KeyEvent {
 /// The box's prompt line and its field's text while it asks for a value,
 /// or `None` while it shows results or is closed.
 fn step(window: &Window) -> Option<(String, String)> {
-    let picker = window.connection().ui().picker()?;
+    let picker = window.host_window().ui().picker()?;
     Some((picker.prompt()?.to_owned(), picker.query().to_owned()))
 }
 
 /// The query of the box's search field.
 fn query(window: &Window) -> String {
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     picker.query().to_owned()
 }
 
@@ -758,7 +758,7 @@ fn rename_session_asks_in_the_same_box_from_the_current_name_and_renames_it_on_t
     // The step replaces the results in the same box: no dialog.
     assert_eq!(step(&window), Some(("Session name".into(), String::new())));
     assert!(titles(&window).is_empty());
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
 
     window.type_text("build");
     window.key(enter());

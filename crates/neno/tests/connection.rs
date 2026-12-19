@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::keys::{ctrl, ctrl_shift, release, typing};
 use common::local::LocalHost;
-use neno::app::{AppConfig, Closing, Connection, Connector, Core, Look, Next, Surface};
+use neno::app::{AppConfig, Closing, Connector, Core, HostWindow, Look, Next, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::{CheckContext, Config, Host, LiveConfig, Reload};
 use neno_platform::Event;
@@ -91,10 +91,10 @@ impl Surface for Headless {
 /// A window on a Host on this computer.
 struct Window {
     host: LocalHost,
-    _core: Core,
+    core: Core,
     wakes: Receiver<()>,
     surface: Headless,
-    connection: Option<Connection>,
+    host_window: Option<HostWindow>,
     next: Next,
 }
 
@@ -129,7 +129,7 @@ impl Window {
         )
         .expect("start the client core");
         let mut surface = Headless::new(width, height);
-        let connection = Connection::open(
+        let connection = HostWindow::open(
             &core,
             Host::alias("lab"),
             Fonts::embedded(),
@@ -138,22 +138,22 @@ impl Window {
         );
         let mut window = Window {
             host,
-            _core: core,
+            core,
             wakes,
             surface,
-            connection: Some(connection),
+            host_window: Some(connection),
             next: Next::Open,
         };
         window.draw();
         window
     }
 
-    fn connection(&self) -> &Connection {
-        self.connection.as_ref().expect("open")
+    fn host_window(&self) -> &HostWindow {
+        self.host_window.as_ref().expect("open")
     }
 
     fn event(&mut self, event: Event) {
-        let connection = self.connection.as_mut().expect("open");
+        let connection = self.host_window.as_mut().expect("open");
         let next = connection.event(event, &mut self.surface);
         self.record(next);
         self.draw();
@@ -168,7 +168,7 @@ impl Window {
     /// Draws a frame if one was asked for, as the event loop would.
     fn draw(&mut self) {
         if std::mem::take(&mut self.surface.redraw) {
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             let next = connection.event(Event::Redraw, &mut self.surface);
             self.record(next);
         }
@@ -179,7 +179,7 @@ impl Window {
     fn pump(&mut self, wait: Duration) {
         if self.wakes.recv_timeout(wait).is_ok() {
             while self.wakes.try_recv().is_ok() {}
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             let next = connection.woken(&mut self.surface);
             self.record(next);
             self.draw();
@@ -187,7 +187,7 @@ impl Window {
     }
 
     fn shown(&self) -> String {
-        self.connection().shown_text()
+        self.host_window().shown_text()
     }
 
     /// Pumps until `check` holds.
@@ -218,7 +218,7 @@ impl Window {
     /// Takes the commands and keys of the config file, and shows its
     /// problem, as the app does for each window after a reload.
     fn configure(&mut self, config: &AppConfig) {
-        let connection = self.connection.as_mut().expect("open");
+        let connection = self.host_window.as_mut().expect("open");
         connection.configure(config, &mut self.surface);
         self.draw();
     }
@@ -268,7 +268,7 @@ impl Window {
 
     /// Closes the window, and waits until its Sessions are detached.
     fn close(&mut self) {
-        let closing: Closing = self.connection.take().expect("open").close();
+        let closing: Closing = self.host_window.take().expect("open").close();
         let deadline = Instant::now() + TIMEOUT;
         while !closing.is_done() {
             assert!(
@@ -400,6 +400,53 @@ fn closing_the_window_detaches_and_the_session_keeps_running() {
     assert_eq!(sessions.len(), 1, "{sessions:?}");
     assert_eq!(sessions[0]["state"], "running");
     assert_eq!(sessions[0]["attachers"], 0);
+}
+
+#[test]
+fn a_window_joining_a_connected_host_opens_its_tab_at_once() {
+    let mut window = Window::open(640, 400);
+    window.wait_for_prompt();
+
+    // Another Window on the same Connection, which has long been
+    // connected: it hears no event saying so, and opens its Tab anyway.
+    let mut surface = Headless::new(640, 400);
+    let mut other = window.host_window().join(
+        &window.core,
+        Fonts::embedded(),
+        &Look::default(),
+        &mut surface,
+    );
+    let deadline = Instant::now() + TIMEOUT;
+    while other
+        .shown_text()
+        .lines()
+        .rev()
+        .find(|line| !line.is_empty())
+        != Some("$")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the joining window's prompt; it shows:\n{}",
+            other.shown_text()
+        );
+        let _ = window.wakes.recv_timeout(Duration::from_millis(50));
+        other.woken(&mut surface);
+        window.pump(Duration::ZERO);
+    }
+    assert_eq!(other.ui().title_bar().tabs().len(), 1);
+    assert_eq!(window.host.sessions().len(), 2);
+
+    // Closing it leaves the Connection to the Window that opened it.
+    let closing = other.close();
+    let deadline = Instant::now() + TIMEOUT;
+    while !closing.is_done() {
+        assert!(
+            Instant::now() < deadline,
+            "the joining window never detached"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    window.run("echo still here", "still here");
 }
 
 #[test]
@@ -593,7 +640,7 @@ fn a_bad_keys_table_keeps_the_last_good_bindings_and_the_window_shows_why() {
     assert_eq!(saved, Reload::Rejected);
     window.configure(&config.config);
 
-    let shown = window.connection().config_problem().expect("a problem");
+    let shown = window.host_window().config_problem().expect("a problem");
     assert!(shown.contains("line 3: keys.\"tab.nwe\""), "{shown}");
     assert!(
         window
@@ -611,7 +658,7 @@ fn a_bad_keys_table_keeps_the_last_good_bindings_and_the_window_shows_why() {
         Reload::Applied
     );
     window.configure(&config.config);
-    assert_eq!(window.connection().config_problem(), None);
+    assert_eq!(window.host_window().config_problem(), None);
     assert_eq!(window.surface.title, title);
     let copy = ctrl_shift('c');
     assert_eq!(window.record_key(2, &[copy, typing("x")[0].clone()]), X);
@@ -671,7 +718,7 @@ fn a_new_font_refits_the_window_and_its_session() {
         family: None,
         size: 18.0,
     };
-    let connection = window.connection.as_mut().expect("open");
+    let connection = window.host_window.as_mut().expect("open");
     connection.set_font(&font, &mut window.surface);
     window.draw();
 
@@ -718,7 +765,7 @@ impl Window {
     /// The terminal's top-left pixel (padding, so its background), below
     /// the title bar and any banner.
     fn corner(&mut self) -> u32 {
-        let area = self.connection.as_mut().expect("open").layout().terminal;
+        let area = self.host_window.as_mut().expect("open").layout().terminal;
         self.surface.screen[(area.y * self.surface.size.0 + area.x) as usize]
     }
 
@@ -828,7 +875,7 @@ fn a_saved_theme_repaints_a_background_tab_scrollback_included() {
     assert_eq!(window.pixels_of(packed(tokyo.palette()[1])), 0);
 
     // A second Tab, shown: the first is in the background.
-    let tab_count = |w: &Window| w.connection().ui().title_bar().tabs().len();
+    let tab_count = |w: &Window| w.host_window().ui().title_bar().tabs().len();
     window.event(Event::Key(ctrl_shift('t')));
     window.wait_until("a second Tab", |w| tab_count(w) == 2);
     window.wait_for_prompt();
@@ -911,9 +958,9 @@ fn a_missing_theme_draws_the_default_one_and_the_window_shows_why() {
     window.configure(&config.config);
 
     assert_eq!(window.corner(), packed(default.background()));
-    assert_eq!(window.connection().config_problem(), None);
+    assert_eq!(window.host_window().config_problem(), None);
     // A banner above the terminal says why.
-    let banners = window.connection().ui().banners();
+    let banners = window.host_window().ui().banners();
     assert_eq!(banners.len(), 1);
     assert!(
         banners[0]
@@ -926,7 +973,7 @@ fn a_missing_theme_draws_the_default_one_and_the_window_shows_why() {
     assert_eq!(config.save("theme = \"Dracula\"\n"), Reload::Applied);
     window.configure(&config.config);
     assert_eq!(window.corner(), packed(dracula.background()));
-    assert!(window.connection().ui().banners().is_empty());
+    assert!(window.host_window().ui().banners().is_empty());
 }
 
 /// What the golden images show: the 16 colours as text, bold text in
@@ -1029,7 +1076,7 @@ fn a_low_contrast_theme_gets_readable_chrome_golden() {
         theme: murky,
         ..Look::default()
     };
-    let connection = window.connection.as_mut().expect("open");
+    let connection = window.host_window.as_mut().expect("open");
     connection.set_look(&look, &mut window.surface);
     window.draw();
     check_golden(&window, "theme_low_contrast");
@@ -1054,7 +1101,7 @@ fn a_saved_theme_file_applies_at_once() {
     window.configure(&config.config);
 
     assert_eq!(window.corner(), 0x400010);
-    assert_eq!(window.connection().theme_problem(), None);
+    assert_eq!(window.host_window().theme_problem(), None);
 }
 
 #[test]
@@ -1087,7 +1134,7 @@ fn a_broken_theme_file_keeps_the_last_good_colours_and_the_window_shows_why() {
     window.configure(&config.config);
 
     assert_eq!(window.corner(), 0x300000, "the last good colours stay");
-    let shown = window.connection().theme_problem().expect("a problem");
+    let shown = window.host_window().theme_problem().expect("a problem");
     assert!(shown.contains("Prod Red.toml, line 2: "), "{shown}");
     assert!(
         window
@@ -1097,7 +1144,7 @@ fn a_broken_theme_file_keeps_the_last_good_colours_and_the_window_shows_why() {
         "{}",
         window.surface.title
     );
-    let banners = window.connection().ui().banners();
+    let banners = window.host_window().ui().banners();
     assert_eq!(banners.len(), 1);
     assert!(
         banners[0]
@@ -1109,9 +1156,9 @@ fn a_broken_theme_file_keeps_the_last_good_colours_and_the_window_shows_why() {
 
     config.save_theme("Prod Red.toml", PROD_RED);
     window.configure(&config.config);
-    assert_eq!(window.connection().theme_problem(), None);
+    assert_eq!(window.host_window().theme_problem(), None);
     assert_eq!(window.surface.title, title);
-    assert!(window.connection().ui().banners().is_empty());
+    assert!(window.host_window().ui().banners().is_empty());
 }
 
 /// A TOML Theme that states some chrome colours: those are drawn exactly,

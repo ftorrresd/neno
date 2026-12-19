@@ -86,7 +86,7 @@ fn wait_for(window: &mut Window, text: &str) {
 
 fn banners(window: &Window) -> Vec<(BannerKind, String)> {
     window
-        .connection()
+        .host_window()
         .ui()
         .banners()
         .iter()

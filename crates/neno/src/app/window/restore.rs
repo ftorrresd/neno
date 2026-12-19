@@ -1,5 +1,5 @@
 //! The window's part of the Workspace: what it keeps of its Tabs
-//! ([`Connection::saved`]), and its Tabs coming back when neno starts.
+//! ([`Window::saved`]), and its Tabs coming back when neno starts.
 //!
 //! A restored window attaches every Tab it had as soon as its Host is
 //! reached. Attaching an Interrupted Session Recovers it (the bridge does,
@@ -16,8 +16,8 @@ use neno_client_core::workspace::{SavedConnection, SavedTab};
 
 use super::super::core::Message;
 use super::super::surface::Surface;
+use super::Window;
 use super::tabs::Start;
-use super::{Connection, Link};
 
 /// The Tabs a restored window brings back once its Host is reached.
 pub(super) struct Restore {
@@ -43,7 +43,7 @@ impl Restore {
     }
 }
 
-impl Connection {
+impl Window {
     /// What the Workspace keeps of this window: the Host, the Sessions its
     /// Tabs show (left to right), and the one shown. A Tab whose new
     /// Session hasn't started yet isn't kept. Tabs still to be restored
@@ -69,7 +69,7 @@ impl Connection {
             });
         }
         SavedConnection {
-            host: self.host.name.clone(),
+            host: self.connection.name().to_owned(),
             tabs,
             active_tab,
         }
@@ -110,12 +110,11 @@ impl Connection {
             }
             return;
         }
-        let Link::Connected(link) = &self.link else {
+        let Some(link) = self.connection.link() else {
             return;
         };
-        let link = link.clone();
         let inbox = self.inbox.clone();
-        self.notice = format!("Restoring the Tabs on {}…", self.host.name);
+        self.notice = format!("Restoring the Tabs on {}…", self.connection.name());
         self.show_notice();
         surface.request_redraw();
         self.core.runtime.spawn(async move {
@@ -146,7 +145,7 @@ impl Connection {
             Err(error) => {
                 eprintln!(
                     "neno: {}: cannot list the Sessions to restore: {error}",
-                    self.host.name
+                    self.connection.name()
                 );
                 None
             }
