@@ -46,8 +46,25 @@ pub(super) struct ConfigFile {
     /// alias in ~/.ssh/config is a Host already, without an entry here; an
     /// entry can also be just the alias (`[hosts.dev]`), so that it has
     /// neno settings of its own. ~/.ssh/config is read on every connect,
-    /// and a Host's own settings win over it.
-    #[schemars(extend("propertyNames" = { "minLength": 1, "pattern": "^\\S(.*\\S)?$" }))]
+    /// and a Host's own settings win over it. `local` is the Local Host,
+    /// this computer, reached without SSH: `[hosts.local]` may set only
+    /// `theme` and `clipboard-write`, and a `local` alias in ~/.ssh/config
+    /// is never used.
+    #[schemars(extend(
+        "propertyNames" = { "minLength": 1, "pattern": "^\\S(.*\\S)?$" },
+        "properties" = {
+            "local": {
+                "description": "The Local Host: this computer, reached without SSH. It needs no entry; one may set only `theme` and `clipboard-write`.",
+                "$ref": "#/$defs/Host",
+                "properties": {
+                    "address": false,
+                    "user": false,
+                    "port": false,
+                    "identity-file": false
+                }
+            }
+        }
+    ))]
     pub hosts: BTreeMap<String, HostEntry>,
     /// Recipes, by name: `[recipes.<name>]`, each with its Tabs as
     /// `[[recipes.<name>.tabs]]`. A Recipe opens its Tabs in one step: in
@@ -158,7 +175,7 @@ pub(super) struct HostEntry {
 #[schemars(rename = "Recipe")]
 pub(super) struct RecipeEntry {
     /// The Host of every Tab that doesn't name its own: a Host in
-    /// `[hosts]`, or an alias in ~/.ssh/config.
+    /// `[hosts]`, an alias in ~/.ssh/config, or `local`, the Local Host.
     #[schemars(length(min = 1))]
     pub host: Option<String>,
     /// The Tabs, in the order they open, after the Tabs already open in
@@ -178,8 +195,8 @@ pub(super) struct TabEntry {
     /// and the Tab's names, even if the Session was renamed since.
     #[schemars(regex(pattern = NAME_PATTERN))]
     pub name: String,
-    /// The Tab's Host: a Host in `[hosts]`, or an alias in ~/.ssh/config.
-    /// Default: the Recipe's `host`.
+    /// The Tab's Host: a Host in `[hosts]`, an alias in ~/.ssh/config, or
+    /// `local`, the Local Host. Default: the Recipe's `host`.
     #[schemars(length(min = 1))]
     pub host: Option<String>,
     /// The directory on the Host that the shell starts in, instead of a

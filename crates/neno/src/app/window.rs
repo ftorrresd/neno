@@ -457,6 +457,12 @@ impl Window {
         self.config_problem.as_deref()
     }
 
+    /// What the config file in effect warns about, as the window shows
+    /// it, if anything.
+    pub fn config_warning(&self) -> Option<&str> {
+        self.config_warning.as_deref()
+    }
+
     /// Why a Theme file as saved isn't in effect, if one isn't.
     pub fn theme_problem(&self) -> Option<&str> {
         self.theme_problem.as_deref()

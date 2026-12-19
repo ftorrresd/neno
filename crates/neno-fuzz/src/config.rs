@@ -17,7 +17,8 @@ pub fn run(data: &[u8]) {
         return;
     };
     let context = CheckContext {
-        ssh_aliases: ["dev".to_owned(), "build-box".to_owned()].into(),
+        // `local` is shadowed by the Local Host: a warning.
+        ssh_aliases: ["dev".to_owned(), "build-box".to_owned(), "local".to_owned()].into(),
         ssh_config_problem: None,
         font_families: Some(["DejaVu Sans Mono".to_owned()].into()),
         user_themes: ["Prod Red".to_owned()].into(),
@@ -141,6 +142,20 @@ tabs = []
 name = "a"
 host = "nowhere"
 commands = ["two\nlines"]
+"#,
+            // The Local Host: SSH settings are errors, Recipes can name it.
+            r#"[hosts.local]
+theme = "Prod Red"
+clipboard-write = false
+address = "localhost"
+user = "me"
+port = 22
+identity-file = "~/.ssh/id"
+
+[recipes.here]
+host = "local"
+[[recipes.here.tabs]]
+name = "a"
 "#,
             "[font]\nfamily = \"dejavu sans mono\"\nsize = 10.5\n",
             "[font]\nfamily = \" Fira\\u0007 \"\nsize = nan\nweight = 1\n",

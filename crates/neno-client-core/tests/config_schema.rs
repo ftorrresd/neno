@@ -283,6 +283,16 @@ fn the_schema_and_the_parser_agree() {
         "[hosts.prod]\naddress = \"10.0.0.9\"\ntheme = \"catppuccin latte\"\n",
         "[hosts.prod]\ntheme = \"\"\n",
         "[hosts.prod]\ntheme = 7\n",
+        // The Local Host: no SSH settings.
+        "[hosts.local]\n",
+        "[hosts.local]\ntheme = \"Dracula\"\nclipboard-write = false\n",
+        "[hosts.local]\naddress = \"localhost\"\n",
+        "[hosts.local]\nuser = \"me\"\n",
+        "[hosts.local]\nport = 22\n",
+        "[hosts.local]\nidentity-file = \"~/.ssh/id\"\n",
+        "[hosts.local]\nport = 0\n",
+        "[hosts.local]\nhostname = \"x\"\n",
+        "[recipes.notes]\nhost = \"local\"\n[[recipes.notes.tabs]]\nname = \"a\"\n",
         // Recipes, on a Host the file defines (the schema can't know which
         // Hosts exist, so unknown Hosts are left to the parser's tests).
         "[hosts.dev]\n[recipes.api]\nhost = \"dev\"\n[[recipes.api.tabs]]\nname = \"server\"\ndirectory = \"~/api\"\ncommands = [\"make run\"]\nfocus = true\n",

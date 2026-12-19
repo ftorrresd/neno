@@ -269,6 +269,91 @@ fn config_check_says_when_ssh_config_could_not_be_read() {
     );
 }
 
+#[test]
+fn config_check_reports_ssh_settings_of_the_local_host_on_their_lines() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config(
+        "[hosts.local]\n\
+         theme = \"Catppuccin Latte\"\n\
+         address = \"desk.example.com\"\n\
+         user = \"me\"\n\
+         port = 2222\n\
+         identity-file = \"~/.ssh/id_ed25519\"\n\
+         clipboard-write = false\n",
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = stdout(&output);
+    let path = path.display();
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 4, "{report}");
+    for (line, (number, key)) in lines.iter().zip([
+        (3, "address"),
+        (4, "user"),
+        (5, "port"),
+        (6, "identity-file"),
+    ]) {
+        assert!(
+            line.starts_with(&format!(
+                "{path}:{number}:1: error: hosts.local.{key}: `local` is the Local Host, \
+                 this computer, reached without SSH"
+            )),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn config_check_accepts_the_local_hosts_theme_clipboard_writes_and_recipes() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.write_config(
+        r#"[hosts.local]
+theme = "Catppuccin Latte"
+clipboard-write = false
+
+[recipes.notes]
+host = "local"
+
+[[recipes.notes.tabs]]
+name = "edit"
+directory = "~/notes"
+"#,
+    );
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!("{}: no problems found\n", path.display())
+    );
+}
+
+#[test]
+fn config_check_warns_that_the_local_host_shadows_an_ssh_config_alias() {
+    let sandbox = Sandbox::new();
+    sandbox.write_home_file(
+        ".ssh/config",
+        "Host dev\nHost local\n    HostName 10.0.0.9\n",
+    );
+    let path = sandbox.write_config("[hosts.dev]\n");
+
+    let output = run(&mut sandbox.neno(&["config", "check"]));
+
+    assert_eq!(output.status.code(), Some(0), "a warning: {output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{}: warning: hosts.local: ~/.ssh/config has a `Host local` alias, which neno \
+             never connects to: `local` is the Local Host, this computer. To reach that \
+             alias's host, give the alias another name\n",
+            path.display()
+        )
+    );
+}
+
 /// Installs a font in the sandbox's own font folder
 /// (`~/.local/share/fonts`, which fonts.conf lists as `<dir
 /// prefix="xdg">fonts</dir>`): neno's embedded regular face, renamed

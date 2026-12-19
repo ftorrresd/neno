@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::Severity;
 use super::file::HostEntry;
 use super::parse::{Part, Problems, Segment, Source};
 use crate::local::LOCAL_HOST;
@@ -163,7 +164,26 @@ pub(super) fn hosts(
             path
         };
         let errors_before = problems.error_count();
-        if let Some(problem) = name_problem(&name) {
+        if name == LOCAL_HOST {
+            // This computer, reached without SSH (ADR 0019).
+            let ssh_settings = [
+                ("address", entry.address.is_some()),
+                ("user", entry.user.is_some()),
+                ("port", entry.port.is_some()),
+                ("identity-file", entry.identity_file.is_some()),
+            ];
+            for (key, _) in ssh_settings.iter().filter(|(_, set)| *set) {
+                problems.error(
+                    &field(key),
+                    Part::Key,
+                    format!(
+                        "`local` is the Local Host, this computer, reached without SSH: \
+                         it has no `{key}`. To reach this computer over SSH, give the Host \
+                         another name"
+                    ),
+                );
+            }
+        } else if let Some(problem) = name_problem(&name) {
             problems.error(&path, Part::Key, problem);
         } else if entry.address.is_none() && address_problem(&name).is_some() {
             problems.error(
@@ -172,14 +192,17 @@ pub(super) fn hosts(
                 "this name isn't a host name or ~/.ssh/config alias, so the Host needs an `address`",
             );
         }
-        if let Some(problem) = entry.address.as_deref().and_then(address_problem) {
-            problems.error(&field("address"), Part::Value, problem);
-        }
-        if let Some(problem) = entry.user.as_deref().and_then(user_problem) {
-            problems.error(&field("user"), Part::Value, problem);
-        }
-        if entry.identity_file.as_deref() == Some("") {
-            problems.error(&field("identity-file"), Part::Value, "the path is empty");
+        // The Local Host's SSH settings are errors already.
+        if name != LOCAL_HOST {
+            if let Some(problem) = entry.address.as_deref().and_then(address_problem) {
+                problems.error(&field("address"), Part::Value, problem);
+            }
+            if let Some(problem) = entry.user.as_deref().and_then(user_problem) {
+                problems.error(&field("user"), Part::Value, problem);
+            }
+            if entry.identity_file.as_deref() == Some("") {
+                problems.error(&field("identity-file"), Part::Value, "the path is empty");
+            }
         }
         let theme = super::theme::host_theme(&name, entry.theme, context, problems);
         if problems.error_count() > errors_before {
@@ -200,6 +223,26 @@ pub(super) fn hosts(
     }
     hosts.sort_by_key(|(offset, _)| *offset);
     hosts.into_iter().map(|(_, host)| host).collect()
+}
+
+/// Warns about an ssh_config alias called `local`: the Local Host shadows
+/// it. The warning is at `[hosts.local]`, if the file has it.
+pub(super) fn shadowed_alias(context: &super::CheckContext, problems: &mut Problems<'_, '_>) {
+    if !context.is_ssh_alias(LOCAL_HOST) {
+        return;
+    }
+    let path = [
+        Segment::Key("hosts".into()),
+        Segment::Key(LOCAL_HOST.into()),
+    ];
+    problems.add(
+        Severity::Warning,
+        &path,
+        Part::Key,
+        "~/.ssh/config has a `Host local` alias, which neno never connects to: \
+         `local` is the Local Host, this computer. To reach that alias's host, \
+         give the alias another name",
+    );
 }
 
 fn name_problem(name: &str) -> Option<&'static str> {
