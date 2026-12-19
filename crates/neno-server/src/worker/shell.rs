@@ -5,11 +5,15 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::AtomicBool;
 
+use neno_proto::environment::{EnvVar, is_nenos_own};
+
+use super::integration::Injection;
 use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
 
@@ -29,13 +33,17 @@ pub struct LoginShell {
     pub cwd: PathBuf,
     /// The user's home directory (`HOME`).
     pub home: PathBuf,
+    /// The names of the variables a Local Host Client gave
+    /// ([`LoginShell::adopt`]).
+    from_client: Vec<String>,
 }
 
 impl LoginShell {
     /// The user's login shell, from `$SHELL` (then `/etc/passwd`, then
     /// `/bin/sh`), with a scrubbed environment: nothing is inherited except
     /// who the user is. Like a fresh `ssh host`, without stale SSH variables
-    /// or the Client's locale.
+    /// or the Client's locale. A Local Host Session then adopts its
+    /// Client's environment ([`LoginShell::adopt`]).
     pub fn for_session(session: &SessionId) -> io::Result<LoginShell> {
         let uid = rustix::process::getuid().as_raw();
         let passwd = passwd_entry(uid);
@@ -77,7 +85,81 @@ impl LoginShell {
             env,
             cwd,
             home,
+            from_client: Vec::new(),
         })
+    }
+
+    /// Starts the shell from `client`'s environment, a Local Host
+    /// Client's (ADR 0019), under the variables the worker sets:
+    ///
+    /// 1. Every one of neno's own (`TERM`, `COLORTERM`, `NENO_*`;
+    ///    [`neno_proto::environment::is_nenos_own`]) and who the user is
+    ///    (`HOME`, `USER`, `LOGNAME`, `SHELL`) are the worker's: a Client's
+    ///    are dropped.
+    /// 2. `PWD`, `OLDPWD`, `SHLVL` and `_` describe the Client's own
+    ///    process: they are dropped, and the shell sets its own.
+    /// 3. `PATH` and `LANG` are only defaults: a Client's replace them.
+    /// 4. Everything else of the Client's is kept.
+    ///
+    /// What the worker adds later wins over all of these: the shell
+    /// integration's variables ([`LoginShell::inject`]) and a Recovered
+    /// shell's `PWD`. `client` was checked
+    /// ([`neno_proto::environment::check_environment`]); a variable whose
+    /// name isn't UTF-8 is left out. An empty `client` changes nothing.
+    pub fn adopt(&mut self, client: &[EnvVar]) {
+        let mut env: Vec<(String, OsString)> = Vec::new();
+        for var in client {
+            let Ok(name) = std::str::from_utf8(&var.name) else {
+                continue;
+            };
+            let dropped = is_nenos_own(name.as_bytes())
+                || matches!(
+                    name,
+                    "HOME" | "USER" | "LOGNAME" | "SHELL" | "PWD" | "OLDPWD" | "SHLVL" | "_"
+                );
+            if !dropped && !env.iter().any(|(existing, _)| existing == name) {
+                env.push((name.to_owned(), OsString::from_vec(var.value.clone())));
+            }
+        }
+        if env.is_empty() {
+            return;
+        }
+        self.from_client = env.iter().map(|(name, _)| name.clone()).collect();
+        for (name, value) in std::mem::take(&mut self.env) {
+            let default = matches!(name.as_str(), "PATH" | "LANG");
+            if let Some(at) = env.iter().position(|(existing, _)| *existing == name) {
+                if default {
+                    continue;
+                }
+                env.remove(at);
+            }
+            env.push((name, value));
+        }
+        self.env = env;
+    }
+
+    /// Starts the shell as its integration says: with its arguments, and
+    /// its variables, which win over any the shell had. Each variable of `hands_back` that came from a Local
+    /// Host Client ([`LoginShell::adopt`]) also goes to the shell as
+    /// `NENO_<name>`, for the integration to give back: one the
+    /// integration takes the place of (bash's `ENV`, zsh's `ZDOTDIR`), or
+    /// one a system profile would replace (bash's `PATH`: Debian's
+    /// `/etc/profile` assigns it outright).
+    pub fn inject(&mut self, injection: Injection) {
+        self.args = injection.args;
+        for name in injection.hands_back {
+            if !self.from_client.iter().any(|from| from == name) {
+                continue;
+            }
+            if let Some((_, value)) = self.env.iter().find(|(existing, _)| existing == name) {
+                let value = value.clone();
+                self.env.push((format!("NENO_{name}"), value));
+            }
+        }
+        for (name, value) in injection.env {
+            self.env.retain(|(existing, _)| *existing != name);
+            self.env.push((name, value));
+        }
     }
 }
 

@@ -93,7 +93,7 @@ fn attach(session: &SessionId) -> Result<(), String> {
         Err(ConnectError::NotRunning(_)) => {
             let size =
                 (cols > 0 && rows > 0).then(|| (cols.min(4096) as u16, rows.min(4096) as u16));
-            recover::recover_session(&layout, session, size)
+            recover::recover_session(&layout, session, size, Vec::new())
                 .map_err(|error| format!("cannot Recover Session {session}: {error}"))?;
             connect(&layout, session).map_err(|error| error.to_string())?
         }

@@ -10,7 +10,8 @@
 //! file as plain bash does. And a Session's
 //! saved screen can be exported once its worker was killed. And after a
 //! simulated reboot, attaching Recovers a Session with its screen, working
-//! directory and history.
+//! directory and history. And a Local Host Session's bash keeps the
+//! Client's PATH through the distribution's `/etc/profile`.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1`, and needs `NENO_SERVER_BIN`
 //! pointing at a static `neno-server`. `cargo xtask ci hosts` sets both.
@@ -24,6 +25,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{Collected, DETACH_KEY, screen_of};
+use neno_proto::environment::EnvVar;
+use neno_proto::{
+    Body, CreateSession, Envelope, Hello, PROTOCOL_REVISION, read_frame, write_frame,
+};
 use neno_test_hosts::{Distro, Host, TEST_USER};
 
 const SERVER: &str = "/home/neno-test/neno-server";
@@ -960,4 +965,94 @@ fn recovers_a_session_after_a_reboot_on_debian_11() {
 #[test]
 fn recovers_a_session_after_a_reboot_on_centos_7() {
     check_recovery_after_a_reboot(Distro::CentOS7);
+}
+
+// ---- A Local Host Session's PATH (ADR 0019) ----
+
+/// A bridge started as the Local Host's Client starts one
+/// (`NENO_LOCAL_HOST`), here over SSH, creates a Session whose bash keeps
+/// the Client's PATH through the distribution's `/etc/profile` (Debian's
+/// assigns PATH outright; AlmaLinux's adds to it) and adds the user's own on top.
+fn check_local_path_survives_the_system_profile(distro: Distro) {
+    if !neno_test_hosts::enabled() {
+        eprintln!("skipped: set NENO_CONTAINER_TESTS=1 (or run `cargo xtask ci hosts`)");
+        return;
+    }
+    let ssh = Ssh::connect(distro);
+    ssh.run(
+        "printf '%s\\n' 'PATH=$PATH:/user/added' \
+         'printf \"%s\\n\" \"$PATH\" > ~/login.tmp && mv ~/login.tmp ~/login.out' \
+         > ~/.bash_profile",
+    );
+    let mut bridge = ssh
+        .command(false, &format!("NENO_LOCAL_HOST=1 {SERVER} bridge --stdio"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = bridge.stdin.take().unwrap();
+    let mut stdout = bridge.stdout.take().unwrap();
+    let mut request = |request_id: u64, body: Body| -> Body {
+        write_frame(&mut stdin, &Envelope::request(request_id, body)).unwrap();
+        stdin.flush().unwrap();
+        loop {
+            let reply = read_frame(&mut stdout).unwrap().expect("a reply");
+            if reply.request_id == request_id {
+                return reply.body.unwrap();
+            }
+        }
+    };
+    request(
+        1,
+        Body::Hello(Hello {
+            release_id: "test-client".to_owned(),
+            protocol_revision: PROTOCOL_REVISION,
+            ..Hello::default()
+        }),
+    );
+    let created = request(
+        2,
+        Body::CreateSession(CreateSession {
+            cols: 80,
+            rows: 24,
+            environment: vec![EnvVar {
+                name: b"PATH".to_vec(),
+                value: b"/client/bin:/usr/bin:/bin".to_vec(),
+            }],
+            ..CreateSession::default()
+        }),
+    );
+    let session = match created {
+        Body::SessionCreated(created) => created.session.unwrap().session_id,
+        other => panic!("expected SessionCreated, got {other:?}"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let path = loop {
+        let out = ssh.run("cat ~/login.out 2>/dev/null || true");
+        if !out.is_empty() {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "the login files never ran");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(path.trim_end(), "/client/bin:/usr/bin:/bin:/user/added");
+    ssh.run(&format!("{SERVER} session terminate {session}"));
+    let _ = bridge.kill();
+    let _ = bridge.wait();
+}
+
+#[test]
+fn a_local_sessions_bash_keeps_the_clients_path_on_debian_11() {
+    check_local_path_survives_the_system_profile(Distro::Debian11);
+}
+
+#[test]
+fn a_local_sessions_bash_keeps_the_clients_path_on_ubuntu_24_04() {
+    check_local_path_survives_the_system_profile(Distro::Ubuntu2404);
+}
+
+#[test]
+fn a_local_sessions_bash_keeps_the_clients_path_on_almalinux_9() {
+    check_local_path_survives_the_system_profile(Distro::AlmaLinux9);
 }

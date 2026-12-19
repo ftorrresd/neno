@@ -12,6 +12,7 @@ use std::fmt;
 use std::time::Duration;
 
 use neno_proto::control::Control;
+use neno_proto::environment::EnvVar;
 use neno_proto::{
     Body, ClipboardWrite, Detach, Envelope, ErrorCode, GetDigest, PresentationFacts, RecipeLink,
     RenameSession, SyncMethod, TakeControl,
@@ -195,6 +196,9 @@ pub enum InputError {
 pub struct AttachedSession {
     session_id: String,
     client: ClientIdentity,
+    /// The environment every attach carries, for a Recovery: the Local
+    /// Host's, else none ([`BridgeOptions::environment`]).
+    environment: Vec<EnvVar>,
     replica: Replica,
     control: Control,
     name: Option<String>,
@@ -289,6 +293,7 @@ impl AttachedSession {
             session_id: session_id.to_owned(),
             control: Control::new(bridge.client.id()),
             client: bridge.client.clone(),
+            environment: bridge.environment.clone(),
             replica: Replica::new(),
             name: None,
             recipe: None,
@@ -853,6 +858,7 @@ impl AttachedSession {
         attach.client_name = self.client.name().to_owned();
         attach.client_id = self.client.id();
         attach.resume = resume;
+        attach.environment = self.environment.clone();
         let request_id = self.request_id();
         if let Some(stream) = self.stream.as_mut() {
             stream.phase = Phase::Attaching { attach: request_id };

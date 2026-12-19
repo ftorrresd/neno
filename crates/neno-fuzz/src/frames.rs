@@ -2,7 +2,8 @@
 //! or a worker's socket ([`read_frame`]), from reads that may return a few
 //! bytes at a time.
 //!
-//! Every envelope read must re-encode to an equal envelope. Each goes to a
+//! Every envelope read must re-encode to an equal envelope, and a request
+//! carrying an environment goes through a Local Host bridge's check. Each goes to a
 //! replica, as an attached Client's do, and to the Client's view of
 //! Control; when the replica can't follow any more, a fresh one takes
 //! over, as after a re-attach.
@@ -14,11 +15,12 @@ use std::io::{self, Read};
 
 use neno_client_core::replica::Replica;
 use neno_proto::control::Control;
+use neno_proto::environment::{EnvVar, check_environment};
 use neno_proto::{
-    Attached, Body, ClipboardContent, ClipboardWrite, ControlChanged, Digest, Envelope, ErrorCode,
-    FrameError, Hello, LENGTH_PREFIX_LEN, MAX_FRAME_LEN, Output, Resized, SessionChanged,
-    SessionEnded, SnapshotBegin, SyncMethod, decode_payload, encode_frame, encode_snapshot,
-    read_frame,
+    Attach, Attached, Body, ClipboardContent, ClipboardWrite, ControlChanged, CreateSession,
+    Digest, Envelope, ErrorCode, FrameError, Hello, LENGTH_PREFIX_LEN, MAX_FRAME_LEN, MoveSession,
+    Output, Resized, SessionChanged, SessionEnded, SnapshotBegin, SyncMethod, decode_payload,
+    encode_frame, encode_snapshot, read_frame,
 };
 use neno_vt::Terminal;
 
@@ -67,6 +69,15 @@ pub fn run(data: &[u8]) {
             assert_eq!(again, envelope, "an envelope that changes when re-encoded");
         }
         let body = envelope.body.as_ref().expect("an envelope read has a body");
+        // A Local Host bridge's check of a request's environment.
+        match body {
+            Body::CreateSession(CreateSession { environment, .. })
+            | Body::Attach(Attach { environment, .. })
+            | Body::MoveSession(MoveSession { environment, .. }) => {
+                let _ = check_environment(environment);
+            }
+            _ => {}
+        }
         match body {
             Body::Attached(attached) => control.attached(attached),
             Body::ControlChanged(changed) => control.changed(changed),
@@ -211,9 +222,38 @@ pub fn seeds() -> Vec<Vec<u8>> {
     odd.extend([0, 0, 0, 7, 8, 1, 0xc2, 0x3e, 2, 8, 1]);
     odd.extend([0, 0, 0, 3, 0xff, 0xff, 0xff]);
     odd.extend(((MAX_FRAME_LEN + 1) as u32).to_be_bytes());
+    // Requests carrying a Local Host's environment (field 180).
+    let environment = vec![
+        EnvVar {
+            name: b"DISPLAY".to_vec(),
+            value: b":0".to_vec(),
+        },
+        EnvVar {
+            name: b"WAYLAND_DISPLAY".to_vec(),
+            value: vec![0xff, b'w'],
+        },
+    ];
+    let requests = frames([
+        Body::CreateSession(CreateSession {
+            cols: 80,
+            rows: 24,
+            environment: environment.clone(),
+            ..CreateSession::default()
+        }),
+        Body::Attach(Attach {
+            session_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            // One a shell can't be given.
+            environment: vec![EnvVar::new("A=B", "x")],
+            ..Attach::default()
+        }),
+        Body::MoveSession(MoveSession {
+            session_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            environment,
+        }),
+    ]);
     let mut seeds = Vec::new();
     for max in [0u8, 3] {
-        for stream in [&snapshot, &plain, &replay, &odd] {
+        for stream in [&snapshot, &plain, &replay, &odd, &requests] {
             seeds.push([&[max][..], stream].concat());
         }
     }

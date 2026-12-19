@@ -15,7 +15,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::{release_of, server_bin};
-use neno_client_core::bridge::{BridgeOptions, ClientIdentity, NewSession, SessionState};
+use neno_client_core::bridge::{
+    AttachOptions, BridgeOptions, ClientIdentity, NewSession, SessionState,
+};
 use neno_client_core::connection::{
     Connection, ConnectionState, LocalHostOptions, ReconnectPolicy,
 };
@@ -100,6 +102,74 @@ impl Sandbox {
                 heartbeat_timeout: Duration::from_secs(5),
             },
         }
+    }
+
+    /// Options for a Local Host Connection whose neno also has `extra` in
+    /// its environment.
+    fn options_with(&self, release: ServerRelease, extra: &[(&str, &str)]) -> LocalHostOptions {
+        let mut options = self.options(release);
+        options.env.extend(
+            extra
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into())),
+        );
+        options
+    }
+
+    /// The Session's record, `session.json`, on whichever machine has it.
+    fn record(&self, session_id: &str) -> Option<serde_json::Value> {
+        let machines = std::fs::read_dir(self.path("state/neno/machines")).ok()?;
+        machines.filter_map(Result::ok).find_map(|machine| {
+            let path = machine
+                .path()
+                .join("sessions")
+                .join(session_id)
+                .join("session.json");
+            serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+        })
+    }
+
+    /// The PID of the Session's shell, as its record names it.
+    fn shell_pid(&self, session_id: &str) -> Option<u32> {
+        self.record(session_id)?["shell"]["pid"]
+            .as_u64()
+            .map(|pid| pid as u32)
+    }
+
+    /// The environment the Session's shell started with.
+    fn shell_env(&self, session_id: &str) -> Vec<(String, String)> {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        let pid = loop {
+            if let Some(pid) = self.shell_pid(session_id) {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "no shell");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        std::fs::read(format!("/proc/{pid}/environ"))
+            .unwrap()
+            .split(|&b| b == 0)
+            .filter_map(|entry| {
+                let entry = String::from_utf8_lossy(entry);
+                entry
+                    .split_once('=')
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Kills every process of every Session at once, as a reboot does.
+    /// The next boot is the boot ID the next Connection's neno passes on.
+    fn crash(&self, session_ids: &[&str]) {
+        let mut doomed = self.workers();
+        doomed.extend(session_ids.iter().filter_map(|id| self.shell_pid(id)));
+        for pid in doomed {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::fs::remove_dir_all(self.path("run/neno"));
     }
 
     /// Every worker of the sandbox's Sessions.
@@ -284,6 +354,117 @@ fn local_sessions_survive_the_client_and_new_ones_use_its_release_without_an_upd
             .find(|session| session.session_id == session_id)
             .expect("the Session survived");
         assert_eq!(session.state, SessionState::Running);
+        connection.disconnect().await;
+    });
+}
+
+fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    env.iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn a_local_session_gets_the_clients_environment_without_nenos_own_variables() {
+    let sandbox = Sandbox::new();
+    let release = release_of(&server_bin());
+    runtime().block_on(async {
+        let connection = Connection::open_local(sandbox.options_with(
+            release,
+            &[
+                ("DESKTOP_VAR", "from-the-desktop"),
+                ("WAYLAND_DISPLAY", "wayland-9"),
+                ("TERM", "xterm-ghostty"),
+                ("COLORTERM", "ghostty"),
+                ("NENO_LEAK", "1"),
+                ("NENO_SERVER_BIN", "/elsewhere/neno-server"),
+            ],
+        ));
+        tokio::time::timeout(TIMEOUT, connection.connected())
+            .await
+            .expect("connected in time")
+            .expect("connected");
+        let created = connection
+            .create_session(&NewSession::default())
+            .await
+            .expect("a Session");
+        let env = sandbox.shell_env(&created.session_id);
+        assert_eq!(
+            value(&env, "DESKTOP_VAR"),
+            Some("from-the-desktop"),
+            "{env:#?}"
+        );
+        assert_eq!(value(&env, "WAYLAND_DISPLAY"), Some("wayland-9"));
+        assert_eq!(value(&env, "TERM"), Some("xterm-256color"));
+        assert_eq!(value(&env, "COLORTERM"), Some("truecolor"));
+        // The Client's own NENO_* stay behind; the worker sets its own
+        // (the Session's ID and Release, and NENO_PATH for bash's
+        // integration to give the Client's PATH back).
+        assert_eq!(value(&env, "NENO_LEAK"), None, "{env:#?}");
+        assert_eq!(value(&env, "NENO_SERVER_BIN"), None, "{env:#?}");
+        assert_eq!(
+            value(&env, "NENO_SESSION_ID"),
+            Some(created.session_id.as_str())
+        );
+        connection.disconnect().await;
+    });
+}
+
+#[test]
+fn a_local_session_recovered_after_a_reboot_gets_the_new_environment() {
+    let sandbox = Sandbox::new();
+    let release = release_of(&server_bin());
+    let session_id = runtime().block_on(async {
+        let connection = Connection::open_local(sandbox.options_with(
+            release.clone(),
+            &[("NENO_TEST_BOOT_ID", "boot-1"), ("DISPLAY", ":old")],
+        ));
+        tokio::time::timeout(TIMEOUT, connection.connected())
+            .await
+            .expect("connected in time")
+            .expect("connected");
+        let created = connection
+            .create_session(&NewSession::default())
+            .await
+            .expect("a Session");
+        assert_eq!(
+            value(&sandbox.shell_env(&created.session_id), "DISPLAY"),
+            Some(":old")
+        );
+        connection.disconnect().await;
+        created.session_id
+    });
+
+    sandbox.crash(&[&session_id]);
+
+    runtime().block_on(async {
+        let connection = Connection::open_local(sandbox.options_with(
+            release,
+            &[("NENO_TEST_BOOT_ID", "boot-2"), ("DISPLAY", ":new")],
+        ));
+        tokio::time::timeout(TIMEOUT, connection.connected())
+            .await
+            .expect("connected in time")
+            .expect("connected");
+        let listed = connection.list_sessions().await.expect("listed");
+        let session = listed
+            .iter()
+            .find(|session| session.session_id == session_id)
+            .expect("the Session is there");
+        assert_eq!(session.state, SessionState::Interrupted);
+        let _attached = connection
+            .attach(
+                &session_id,
+                AttachOptions {
+                    cols: 80,
+                    rows: 24,
+                    ..AttachOptions::default()
+                },
+            )
+            .await
+            .expect("Recovered");
+        let env = sandbox.shell_env(&session_id);
+        assert_eq!(value(&env, "DISPLAY"), Some(":new"), "{env:#?}");
         connection.disconnect().await;
     });
 }

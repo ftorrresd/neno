@@ -20,7 +20,10 @@
 //!
 //! A new Session may start its shell in a starting directory, and have
 //! commands typed into it once its prompt is ready (`runner`; ADR 0017).
-//! The commands come on the worker's standard input, before anything
+//! A Local Host Session's shell starts from the environment of the Client
+//! that creates, Recovers or Moves it (ADR 0019; [`LoginShell::adopt`]
+//! says which variables win). The commands and the environment come on the
+//! worker's standard input ([`crate::create::Handover`]), before anything
 //! else, and are kept only in memory.
 //!
 //! The Session is Ended when its shell exits or is terminated: its state is
@@ -59,9 +62,10 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use neno_proto::environment::check_environment;
 use neno_proto::{
-    Alert, Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_COMMANDS_LEN,
-    MAX_FRAME_LEN, Output, PromptState, Resized, SessionEnded, SessionInfo,
+    Alert, Body, ClipboardContent, ClipboardLocation, ClipboardWrite, Envelope, MAX_FRAME_LEN,
+    Output, PromptState, Resized, SessionEnded, SessionInfo,
 };
 use neno_vt::Terminal;
 use tokio::net::unix::pipe;
@@ -69,6 +73,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::create::Handover;
 use crate::identity::ProcessIdentity;
 use crate::layout::Layout;
 use crate::recipe;
@@ -125,9 +130,10 @@ pub struct WorkerArgs {
     pub directory: Option<PathBuf>,
     /// The Recipe and Tab that create the Session.
     pub recipe: Option<(String, String)>,
-    /// Read the commands to type into the new shell from stdin: a JSON
-    /// array of strings, which the creator writes and closes.
-    pub commands_on_stdin: bool,
+    /// Read a [`crate::create::Handover`] from stdin, which the creator
+    /// writes and closes: the commands to type into a new shell and the
+    /// Local Host's environment.
+    pub handover_on_stdin: bool,
     /// The Recovery Moves the Session onto this Release (see
     /// [`crate::moving`]).
     pub moved: bool,
@@ -135,13 +141,13 @@ pub struct WorkerArgs {
 
 /// Runs a Session until its shell exits.
 pub fn run(args: WorkerArgs) -> ExitCode {
-    let commands = if args.commands_on_stdin {
-        match read_commands() {
-            Ok(commands) => commands,
+    let handover = if args.handover_on_stdin {
+        match read_handover() {
+            Ok(handover) => handover,
             Err(error) => return report_failure(&error),
         }
     } else {
-        Vec::new()
+        Handover::default()
     };
     if let Err(error) = detach() {
         return report_failure(&error);
@@ -155,7 +161,7 @@ pub fn run(args: WorkerArgs) -> ExitCode {
     };
     // Exit without dropping the runtime: nothing is left to wait for.
     let code = runtime.block_on(async move {
-        let worker = match Worker::start(&args, commands) {
+        let worker = match Worker::start(&args, handover) {
             Ok(worker) => worker,
             Err(error) => return report_failure(&error),
         };
@@ -173,19 +179,19 @@ pub fn run(args: WorkerArgs) -> ExitCode {
     std::process::exit(if code == ExitCode::SUCCESS { 0 } else { 1 });
 }
 
-/// Reads the commands the creator wrote on stdin, then points stdin at
+/// Reads what the creator wrote on stdin, then points stdin at
 /// `/dev/null`.
-fn read_commands() -> io::Result<Vec<String>> {
-    let mut json = Vec::new();
-    // Room for JSON's quoting of every byte allowed.
+fn read_handover() -> io::Result<Handover> {
+    let mut bytes = Vec::new();
     io::stdin()
-        .take(8 * MAX_COMMANDS_LEN as u64)
-        .read_to_end(&mut json)?;
+        .take(Handover::MAX_LEN)
+        .read_to_end(&mut bytes)?;
     rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
-    let commands: Vec<String> = serde_json::from_slice(&json)
-        .map_err(|error| io::Error::other(format!("unreadable commands: {error}")))?;
-    recipe::check_commands(&commands).map_err(io::Error::other)?;
-    Ok(commands)
+    let handover = <Handover as prost::Message>::decode(&bytes[..])
+        .map_err(|error| io::Error::other(format!("unreadable handover: {error}")))?;
+    recipe::check_commands(&handover.commands).map_err(io::Error::other)?;
+    check_environment(&handover.environment).map_err(io::Error::other)?;
+    Ok(handover)
 }
 
 /// Leaves the creator's session and closes what it leaked to us. Refuses
@@ -313,7 +319,13 @@ struct SessionState {
 }
 
 impl Worker {
-    fn start(args: &WorkerArgs, mut commands: Vec<String>) -> io::Result<Worker> {
+    fn start(args: &WorkerArgs, handover: Handover) -> io::Result<Worker> {
+        // Recovery never runs commands again (ADR 0017).
+        let mut commands = if args.recover {
+            Vec::new()
+        } else {
+            handover.commands
+        };
         let layout = Layout::from_env()?;
         let session = SessionId::parse(&args.session).map_err(io::Error::other)?;
         let dir = layout.session_dir(&session);
@@ -344,6 +356,7 @@ impl Worker {
             (cols, rows) => Size { cols, rows },
         };
         let mut login = LoginShell::for_session(&session)?;
+        login.adopt(&handover.environment);
         // Lines for a new Session's screen, before the shell's first output.
         let mut banner = Vec::new();
         if recovery.is_none()
@@ -398,8 +411,7 @@ impl Worker {
             .map_or(sync::FIRST_GENERATION, |recovery| recovery.generation);
         let integration =
             integration::prepare(&dir, &login.path).map(|(injection, integration)| {
-                login.args = injection.args;
-                login.env.extend(injection.env);
+                login.inject(injection);
                 integration
             });
         if integration.is_none() && !commands.is_empty() {

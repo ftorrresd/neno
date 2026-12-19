@@ -36,6 +36,16 @@
 //! which the Client sends when it connects) and before every new Session:
 //! while neno's saved state is over the quota, `CreateSession` is refused
 //! with `StorageFull`.
+//!
+//! A bridge the Local Host's Client started has
+//! [`LOCAL_HOST_MARKER`] in its environment (ADR 0019). Only such a bridge
+//! uses the environment a `CreateSession`, a Recovering `Attach` or a
+//! `MoveSession` carries, for the new shell; it refuses one that is too big
+//! or that a shell can't be given with `InvalidArgument`. Any other bridge
+//! ignores it, so a remote Session keeps the environment sshd gives it.
+//! The environment goes to the worker on its stdin (see [`crate::create`])
+//! and is never stored. An `Attach` frame passed on to a running worker
+//! still holds it; the worker ignores it.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
@@ -47,6 +57,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
+use neno_proto::environment::{EnvVar, LOCAL_HOST_MARKER, check_environment};
 use neno_proto::{
     Attach, Body, Diagnosis, Envelope, ErrorCode, FindingSeverity, Hello, LENGTH_PREFIX_LEN,
     PROTOCOL_REVISION, Pong, ProtocolError, RecipeLink, RecipeSessionOpened, ReleasesRemoved,
@@ -90,6 +101,10 @@ struct Shared {
     layout: Result<Layout, String>,
     storage_quota: u64,
     output: Output,
+    /// The Local Host's Client started this bridge
+    /// ([`neno_proto::environment::LOCAL_HOST_MARKER`]): its environment
+    /// is used.
+    local_host: bool,
 }
 
 /// The channel's stdout. Each frame is written whole under the lock.
@@ -123,6 +138,7 @@ pub fn run(args: BridgeArgs) -> ExitCode {
         layout: Layout::from_env().map_err(|error| error.to_string()),
         storage_quota: args.storage_quota,
         output: Output(Mutex::new(output)),
+        local_host: std::env::var_os(LOCAL_HOST_MARKER).is_some(),
     });
     serve(&shared, BufReader::with_capacity(COPY_CHUNK, input))
 }
@@ -397,7 +413,8 @@ fn handle(shared: &Shared, request_id: u64, body: Body) -> Result<Body, Protocol
             .map_err(|error| internal(request_id, &format!("cannot remove Releases: {error}"))),
         Body::MoveSession(request) => {
             let session = session_id(request_id, &request.session_id)?;
-            move_session(layout, &session).map_err(|error| {
+            let environment = environment(shared, request_id, &request.environment)?;
+            move_session(layout, &session, environment).map_err(|error| {
                 let code = match &error {
                     MoveError::NoSuchSession(_) => ErrorCode::NoSuchSession,
                     MoveError::NotOlder { .. } => ErrorCode::InvalidArgument,
@@ -461,6 +478,7 @@ fn create_session(
     let directory = recipe::starting_directory(&request.directory).map_err(invalid)?;
     recipe::check_commands(&request.commands).map_err(invalid)?;
     let recipe = recipe::recipe_link(&request.recipe, &request.tab).map_err(invalid)?;
+    let environment = environment(shared, request_id, &request.environment)?;
     let used = storage::used(layout);
     if used > shared.storage_quota {
         return Err(ProtocolError::new(
@@ -483,6 +501,7 @@ fn create_session(
         directory,
         commands: request.commands.clone(),
         recipe,
+        environment,
     };
     let session = create::create_session(layout, options).map_err(|e| internal(request_id, &e))?;
     let summary = sessions::summary(layout, &session)
@@ -491,6 +510,24 @@ fn create_session(
     Ok(Body::SessionCreated(SessionCreated {
         session: Some(Box::new(summary_message(&summary))),
     }))
+}
+
+/// The Client's environment for a new, Recovered or Moved Session's shell
+/// (ADR 0019), if this is the Local Host's bridge; ignored otherwise, so a
+/// remote Session keeps the environment sshd gives it. Refused with
+/// `InvalidArgument` if it is too big or has a variable a shell can't be
+/// given.
+fn environment(
+    shared: &Shared,
+    request_id: u64,
+    environment: &[EnvVar],
+) -> Result<Vec<EnvVar>, ProtocolError> {
+    if !shared.local_host {
+        return Ok(Vec::new());
+    }
+    check_environment(environment)
+        .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, request_id, error))?;
+    Ok(environment.to_vec())
 }
 
 /// The Session of a Recipe's Tab: the one that records it, else a new one.
@@ -611,7 +648,8 @@ fn open_session(
                 let clamp = |n: u32| n.clamp(1, MAX_CELLS) as u16;
                 (clamp(attach.cols), clamp(attach.rows))
             });
-            recover::recover_session(layout, &session, size).map_err(|error| {
+            let environment = environment(shared, request_id, &attach.environment)?;
+            recover::recover_session(layout, &session, size, environment).map_err(|error| {
                 ProtocolError::new(
                     ErrorCode::SessionNotRunning,
                     request_id,

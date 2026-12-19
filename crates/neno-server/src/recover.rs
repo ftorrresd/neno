@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{FlockOperation, flock};
 
-use crate::create;
+use neno_proto::environment::EnvVar;
+
+use crate::create::{self, RecoverOptions};
 use crate::layout::Layout;
 use crate::record::{SessionId, SessionRecord};
 
@@ -39,11 +41,13 @@ pub const LOCK_FILE: &str = "recovery.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 /// Recovers `session` unless its worker runs (someone else may just have
-/// Recovered it). `size` is the attacher's, if it gave one.
+/// Recovered it). `size` is the attacher's, if it gave one; `environment`
+/// the Local Host's, for the new shell (see [`create::CreateOptions`]).
 pub fn recover_session(
     layout: &Layout,
     session: &SessionId,
     size: Option<(u16, u16)>,
+    environment: Vec<EnvVar>,
 ) -> io::Result<()> {
     let dir = layout.session_dir(session);
     let _lock = match lock(&dir) {
@@ -60,7 +64,16 @@ pub fn recover_session(
     if record.worker.is_running() {
         return Ok(());
     }
-    create::recover_worker(layout, session, &record, size, false)
+    create::recover_worker(
+        layout,
+        session,
+        &record,
+        RecoverOptions {
+            size,
+            moved: false,
+            environment,
+        },
+    )
 }
 
 /// Takes the Session's recovery lock, waiting up to [`LOCK_WAIT`]. Dropping

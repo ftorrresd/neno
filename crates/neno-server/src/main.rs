@@ -106,10 +106,10 @@ enum Command {
         /// The Recipe's Tab that creates the Session.
         #[arg(long, requires = "recipe")]
         tab: Option<String>,
-        /// Read commands to type into the shell from stdin, as a JSON array
-        /// of strings.
-        #[arg(long, conflicts_with = "recover")]
-        commands_on_stdin: bool,
+        /// Read the commands to type into the new shell and the Local
+        /// Host's environment from stdin (`create::Handover`, Protobuf).
+        #[arg(long)]
+        handover_on_stdin: bool,
         /// The Recovery Moves the Session onto this Release.
         #[arg(long, requires = "recover")]
         moved: bool,
@@ -291,6 +291,7 @@ fn main() -> ExitCode {
                     directory,
                     commands,
                     recipe: None,
+                    environment: Vec::new(),
                 },
                 (recipe.unwrap_or_default(), tab.unwrap_or_default()),
             ),
@@ -312,7 +313,7 @@ fn main() -> ExitCode {
             directory,
             recipe,
             tab,
-            commands_on_stdin,
+            handover_on_stdin,
             moved,
         } => worker::run(WorkerArgs {
             session,
@@ -327,7 +328,7 @@ fn main() -> ExitCode {
             recover,
             directory,
             recipe: recipe.zip(tab),
-            commands_on_stdin,
+            handover_on_stdin,
             moved,
         }),
         Command::Bridge {

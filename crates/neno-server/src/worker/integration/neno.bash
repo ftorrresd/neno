@@ -9,8 +9,18 @@
 # then installs the prompt hook, after whatever those files put in
 # PROMPT_COMMAND. It prints nothing.
 
-# Shells started from this one must not read this file again.
-builtin unset ENV
+# Shells started from this one must not read this file again. A Local Host
+# Session's environment (ADR 0019) may have had an ENV of its own: the
+# worker passes it as NENO_ENV, and it comes back. Its PATH, which the
+# worker passes as NENO_PATH, comes back once /etc/profile ran (below).
+if [[ -n ${NENO_ENV+set} ]]; then
+    ENV=$NENO_ENV
+    builtin unset NENO_ENV
+else
+    builtin unset ENV
+fi
+__neno_path=${NENO_PATH-} __neno_has_path=${NENO_PATH+set}
+builtin unset NENO_PATH
 
 # The hook PROMPT_COMMAND runs first at each prompt. It appends the
 # commands entered since the last prompt to the Session's own history file,
@@ -103,6 +113,13 @@ fi
 if [[ -r /etc/profile ]]; then
     builtin source /etc/profile
 fi
+# A Local Host Session keeps its Client's PATH, which the system profile
+# may have replaced (Debian's assigns PATH outright); the
+# user's own files below add to it as they would in a desktop terminal.
+if [[ -n $__neno_has_path ]]; then
+    PATH=$__neno_path
+fi
+builtin unset __neno_path __neno_has_path
 for __neno_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
     if [[ -r $__neno_file ]]; then
         builtin source "$__neno_file"
