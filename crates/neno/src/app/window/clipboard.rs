@@ -246,7 +246,10 @@ impl Window {
         writes: Vec<ClipboardWrite>,
         surface: &mut dyn Surface,
     ) {
-        if writes.is_empty() || !self.connection.host().clipboard_write {
+        let allowed = (self.tabs.iter())
+            .find(|t| t.id == tab)
+            .is_some_and(|t| t.connection().host().clipboard_write);
+        if writes.is_empty() || !allowed {
             return;
         }
         let in_control = self

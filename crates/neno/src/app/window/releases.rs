@@ -205,7 +205,7 @@ impl Window {
     /// The Move to offer for the Session the Tab `tab` shows, if it runs
     /// on an older Release than the one new Sessions use.
     pub(super) fn tab_move_offer(&self, tab: &Tab) -> Option<MoveOffer> {
-        let link = self.connection.link()?;
+        let link = tab.connection().link()?;
         tab.session()?;
         link.known_move_offer(tab.session_id()?)
     }
@@ -239,7 +239,9 @@ impl Window {
     /// Moves a Session, then shows it in its Tab (a new one if it came from
     /// the new-tab menu), attached on its new Release.
     fn move_session(&mut self, offer: MoveOffer, tab: Option<u64>, surface: &mut dyn Surface) {
-        let Some(link) = self.connection.link() else {
+        let existing = tab.and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let connection = existing.map_or(self.current(), |t| t.connection()).clone();
+        let Some(link) = connection.link() else {
             return;
         };
         let notice = format!(
@@ -252,7 +254,7 @@ impl Window {
                 let tab = self.tabs.iter_mut().find(|t| t.id == id).expect("the Tab");
                 tab.notice = notice;
                 if let Some(session) = tab.take_session() {
-                    self.detach_later(session);
+                    self.detach_later(&connection, session);
                 }
                 id
             }
@@ -261,7 +263,7 @@ impl Window {
                 self.next_tab += 1;
                 self.tabs.push(Tab::new(
                     id,
-                    self.connection.clone(),
+                    connection.clone(),
                     Some(offer.session_id.clone()),
                     None,
                     notice,
@@ -275,6 +277,7 @@ impl Window {
         surface.request_redraw();
         let options = self.attach_options();
         let inbox = self.inbox.clone();
+        let host = connection.name().to_owned();
         self.core.runtime.spawn(async move {
             let session_id = offer.session_id.clone();
             if let Err(error) = link.move_session(offer.clone().confirm()).await {
@@ -282,7 +285,11 @@ impl Window {
             }
             // Moved or not, the Tab shows the Session where it runs now.
             let result = link.attach(&session_id, options).await.map(Box::new);
-            inbox.post(Message::Attached { tab: id, result });
+            inbox.post(Message::Attached {
+                tab: id,
+                host,
+                result,
+            });
         });
     }
 

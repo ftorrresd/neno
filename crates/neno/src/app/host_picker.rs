@@ -1,15 +1,17 @@
-//! The host picker: a window of its own that lists the Hosts to open (the
-//! Local Host under this computer's name, the config file's, then the
-//! aliases of `~/.ssh/config`), connects to any
-//! address typed into it, and adds Hosts to the config file with its
-//! "Add host" form.
+//! The host picker: it lists the Hosts to open (the Local Host under this
+//! computer's name, the config file's, then the aliases of
+//! `~/.ssh/config`), connects to any address typed into it, and adds
+//! Hosts to the config file with its "Add host" form.
 //!
-//! It is the window `neno --new-window` and Ctrl+Shift+N (`host.choose`)
-//! open (with nothing to restore, `neno` opens the Local Host instead). A
-//! Host chosen in it gets this very window ([`super::Client`] puts a
-//! Window on the Host in it), unless the Host has a Window already: then
-//! that Window comes forward and the picker closes, so that each Host
-//! keeps exactly one Window (until Windows hold many Hosts, ADR 0020).
+//! [`HostPicker`] is the picker itself, on any [`WindowUi`]. A Window
+//! shows it as an overlay (`host.choose`, Ctrl+Shift+H), and a Host chosen
+//! there gets a Tab in that Window (ADR 0020, `window/host_picker.rs`).
+//! [`PickerWindow`] shows it in a window of its own, which `neno
+//! --new-window` and `neno` alone open (with nothing to restore, `neno`
+//! opens the Local Host instead): a Host chosen there gets this very
+//! window ([`super::Client`] puts a Window on the Host in it), unless the
+//! Host has a Window of its own already: then that Window comes forward
+//! and the picker closes.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -41,7 +43,7 @@ pub struct HostChoices {
     pub aliases: Vec<String>,
     /// Why `~/.ssh/config` couldn't be read, if it couldn't.
     pub alias_problem: Option<String>,
-    /// The Hosts with a window open: choosing one brings it forward.
+    /// The Hosts with a Connection open, marked "open".
     pub open: BTreeSet<String>,
     /// The config file the "Add host" form writes to; `None`: no form.
     pub config_path: Option<PathBuf>,
@@ -49,14 +51,15 @@ pub struct HostChoices {
     pub local_user: Option<String>,
 }
 
-/// What the app should do after an event in the picker window.
+/// What the app should do after an event in the picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickerNext {
     /// Keep it open.
     Open,
     /// Close it.
     Close,
-    /// Open or focus this Host's window.
+    /// Open this Host (the form may have just added it to the config
+    /// file).
     Connect(Host),
     /// Quit neno (`app.quit`).
     Quit,
@@ -85,225 +88,83 @@ const PORT: usize = 1;
 const USER: usize = 2;
 const AUTHENTICATION: usize = 3;
 
-/// The window showing the host picker.
-pub struct PickerWindow {
-    ui: WindowUi,
-    frame: Frame,
-    background: u32,
+/// The host picker on a [`WindowUi`]: its list, or the "Add host" form
+/// over it. The UI it is given is the one it opened on.
+pub(crate) struct HostPicker {
     choices: HostChoices,
     /// What each of the picker's items does now.
     shown: Vec<Choice>,
-    commands: Commands,
     /// The picker's query while the form is open over it.
     query: String,
-    /// A paste into a field waits for the clipboard's text.
-    field_paste: bool,
-    ime_field: Option<ImeRequest>,
+    /// The query the list was last filtered for.
+    filtered: Option<String>,
 }
 
-impl PickerWindow {
-    /// The picker on `surface`, offering `choices`.
-    pub fn open(
-        choices: HostChoices,
-        look: &Look,
-        commands: Commands,
-        surface: &mut dyn Surface,
-    ) -> PickerWindow {
-        let mut ui = WindowUi::new(
-            Fonts::embedded(),
-            surface.scale_factor(),
-            look.theme.chrome(),
-            "Open a host",
-        );
-        let (width, height) = surface.size();
-        ui.set_size(width, height);
-        let bg = look.theme.background();
-        let mut window = PickerWindow {
-            ui,
-            frame: Frame::new(0, 0),
-            background: (u32::from(bg.r) << 16) | (u32::from(bg.g) << 8) | u32::from(bg.b),
+impl HostPicker {
+    /// Opens the picker on `ui`, offering `choices`.
+    pub fn open(choices: HostChoices, ui: &mut WindowUi) -> HostPicker {
+        let mut picker = HostPicker {
             choices,
             shown: Vec::new(),
-            commands,
             query: String::new(),
-            field_paste: false,
-            ime_field: None,
+            filtered: None,
         };
-        window.show_picker(surface);
-        surface.set_title("Open a host — neno");
-        surface.request_redraw();
-        window
+        picker.show_picker(ui);
+        picker
     }
 
-    /// Offers `choices` from now on (a Host's window opened or closed, the
-    /// config file changed), keeping what was typed.
-    pub fn set_choices(&mut self, choices: HostChoices, surface: &mut dyn Surface) {
+    /// Offers `choices` from now on (a Host's Connection opened or
+    /// closed, the config file changed), keeping what was typed.
+    pub fn set_choices(&mut self, choices: HostChoices, ui: &mut WindowUi) {
         self.choices = choices;
-        if self.ui.picker().is_some() {
-            self.filter();
-            surface.request_redraw();
+        if ui.picker().is_some() {
+            self.filter(ui);
         }
     }
 
-    /// Takes the keys bound to commands from the config file.
-    pub fn set_commands(&mut self, commands: Commands) {
-        self.commands = commands;
-    }
-
-    /// The window's widgets: the picker, or the "Add host" form.
-    pub fn ui(&self) -> &WindowUi {
-        &self.ui
-    }
-
-    /// The items the picker shows now, as titles.
-    pub fn items(&self) -> Vec<String> {
-        self.ui
-            .picker()
-            .map(|picker| picker.items().iter().map(|i| i.title.clone()).collect())
-            .unwrap_or_default()
-    }
-
-    /// Handles an event from the window.
-    pub fn event(&mut self, event: Event, surface: &mut dyn Surface) -> PickerNext {
-        let next = match event {
-            Event::Resized { width, height } => {
-                self.ui.set_size(width, height);
-                surface.request_redraw();
-                PickerNext::Open
-            }
-            Event::ScaleChanged(scale) => {
-                self.ui.set_scale(scale);
-                surface.request_redraw();
-                PickerNext::Open
-            }
-            Event::Redraw => {
-                self.draw(surface);
-                PickerNext::Open
-            }
-            Event::Key(key) => self.key(&key, surface),
-            Event::ImePreedit { text, cursor } => {
-                self.ui.preedit(&text, cursor);
-                self.edited(surface)
-            }
-            Event::ImeCommit(text) => {
-                self.ui.text(&text);
-                self.edited(surface)
-            }
-            Event::ClipboardText { clipboard, text } => {
-                if clipboard == Clipboard::Standard && std::mem::take(&mut self.field_paste) {
-                    let text = text.unwrap_or_default();
-                    self.ui.text(text.lines().next().unwrap_or_default());
-                    return self.edited(surface);
-                }
-                PickerNext::Open
-            }
-            Event::Pointer { event, .. } => self.pointer(event, surface),
-            Event::Focused(focused) => {
-                self.ui.set_focused(focused);
-                surface.request_redraw();
-                PickerNext::Open
-            }
-            Event::CloseRequested => PickerNext::Close,
-            _ => PickerNext::Open,
-        };
-        self.sync_ime(surface);
-        next
-    }
-
-    fn key(&mut self, key: &neno_vt::KeyEvent, surface: &mut dyn Surface) -> PickerNext {
-        if key.action == neno_vt::KeyAction::Release {
-            return PickerNext::Open;
-        }
-        let Some(input) = KeyInput::from_vt(key) else {
-            return PickerNext::Open;
-        };
-        let result = self.ui.key(&input, self.commands.bindings());
-        surface.request_redraw();
-        match result {
-            KeyResult::Handled(Some(UiAction::Picker(PickerOutcome::Cancelled))) => {
-                // Escape: the user doesn't want a Host after all.
-                PickerNext::Close
-            }
-            KeyResult::Handled(Some(action)) => self.ui_action(action, surface),
-            KeyResult::Paste => {
-                self.field_paste = true;
-                surface.read_clipboard(Clipboard::Standard);
-                PickerNext::Open
-            }
-            // The picker is open already; other commands need a Host.
-            KeyResult::Command(id) if id.as_str() == ids::HOST_CHOOSE => PickerNext::Open,
-            KeyResult::Command(id) if id.as_str() == ids::APP_QUIT => PickerNext::Quit,
-            KeyResult::Command(_) | KeyResult::Handled(None) | KeyResult::Terminal => {
-                PickerNext::Open
-            }
+    /// The list follows its query after typing (text the input method
+    /// committed, a paste).
+    pub fn sync(&mut self, ui: &mut WindowUi) {
+        let query = ui.picker().map(|picker| picker.query().to_owned());
+        if query.is_some() && query != self.filtered {
+            self.filter(ui);
         }
     }
 
-    fn pointer(&mut self, event: PointerEvent, surface: &mut dyn Surface) -> PickerNext {
-        let result = self.ui.pointer(event);
-        if let PointerEvent::Moved { x, y } = event {
-            surface.set_cursor(self.ui.cursor_at(x, y));
-        }
-        let next = match result {
-            // A click beside the picker: it stays, it's all the window has.
-            PointerResult::Handled(Some(UiAction::Picker(PickerOutcome::Cancelled))) => {
+    /// What the picker does with what its widgets ask: `None` for what
+    /// isn't the picker's (moving the window, say).
+    pub fn action(&mut self, action: &UiAction, ui: &mut WindowUi) -> Option<PickerNext> {
+        let next = match action {
+            UiAction::Picker(PickerOutcome::QueryChanged) => {
+                self.filter(ui);
                 PickerNext::Open
             }
-            PointerResult::Handled(Some(action)) => self.ui_action(action, surface),
-            PointerResult::Handled(None) | PointerResult::Terminal => PickerNext::Open,
-        };
-        if self.ui.is_dirty() {
-            surface.request_redraw();
-        }
-        next
-    }
-
-    fn ui_action(&mut self, action: UiAction, surface: &mut dyn Surface) -> PickerNext {
-        surface.request_redraw();
-        match action {
-            UiAction::StartMove => surface.drag_window(),
-            UiAction::StartResize(direction) => surface.drag_resize_window(direction),
-            UiAction::ShowWindowMenu { x, y } => surface.show_window_menu(x, y),
-            UiAction::Minimize => surface.minimize(),
-            UiAction::ToggleMaximize => {
-                let maximized = surface.is_maximized();
-                surface.set_maximized(!maximized);
-                self.ui.title_bar_mut().set_maximized(!maximized);
-            }
-            UiAction::CloseWindow => return PickerNext::Close,
-            UiAction::Picker(PickerOutcome::QueryChanged) => self.filter(),
-            UiAction::Picker(PickerOutcome::Accepted(index)) => return self.accepted(index),
-            UiAction::DialogPressed(ADD) => return self.add_host(),
+            UiAction::Picker(PickerOutcome::Accepted(index)) => self.accepted(*index, ui),
+            UiAction::Picker(PickerOutcome::Cancelled) => PickerNext::Close,
+            UiAction::Picker(_) => PickerNext::Open,
+            UiAction::DialogPressed(ADD) => self.add_host(ui),
             UiAction::DialogPressed(_) | UiAction::DialogCancelled => {
-                self.show_picker(surface);
+                self.show_picker(ui);
+                PickerNext::Open
             }
-            _ => {}
-        }
-        PickerNext::Open
+            _ => return None,
+        };
+        Some(next)
     }
 
-    fn accepted(&mut self, index: usize) -> PickerNext {
+    fn accepted(&mut self, index: usize, ui: &mut WindowUi) -> PickerNext {
         match self.shown.get(index).cloned() {
             Some(Choice::Host(host)) => PickerNext::Connect(host),
             Some(Choice::Typed(destination)) => PickerNext::Connect(Host::alias(destination)),
             Some(Choice::Add) => {
-                self.show_form();
+                self.show_form(ui);
                 PickerNext::Open
             }
             None => PickerNext::Open,
         }
     }
 
-    /// After typing into a field: the picker's list follows its query.
-    fn edited(&mut self, surface: &mut dyn Surface) -> PickerNext {
-        if self.ui.picker().is_some() {
-            self.filter();
-        }
-        surface.request_redraw();
-        PickerNext::Open
-    }
-
-    fn show_picker(&mut self, surface: &mut dyn Surface) {
+    fn show_picker(&mut self, ui: &mut WindowUi) {
         let mut picker = ListPicker::with_search("Host name, ssh_config alias or address")
             .with_prompt("Open a host");
         if !self.query.is_empty()
@@ -311,18 +172,18 @@ impl PickerWindow {
         {
             field.set_text(&self.query);
         }
-        self.ui.open_picker(picker, PickerPlacement::Top);
-        self.filter();
-        surface.request_redraw();
+        ui.open_picker(picker, PickerPlacement::Top);
+        self.filter(ui);
     }
 
     /// Lists what matches the picker's query: matching Hosts (the config
     /// file's first), connecting to what was typed if it isn't a Host's
     /// name, and adding a Host.
-    fn filter(&mut self) {
-        let Some(picker) = self.ui.picker() else {
+    fn filter(&mut self, ui: &mut WindowUi) {
+        let Some(picker) = ui.picker() else {
             return;
         };
+        self.filtered = Some(picker.query().to_owned());
         let query = picker.query().trim().to_owned();
         let mut matched: Vec<(i32, usize, PickerItem, Choice)> = Vec::new();
         // The Local Host, under this computer's name; `local` reaches it
@@ -421,7 +282,7 @@ impl PickerWindow {
             items.push(PickerItem::new("Add host…").in_group(GROUP_MORE));
             shown.push(Choice::Add);
         }
-        let picker = self.ui.picker_mut().expect("checked above");
+        let picker = ui.picker_mut().expect("checked above");
         let empty = match &self.choices.alias_problem {
             Some(problem) => format!("No Hosts ({problem})"),
             None => "No Hosts".to_owned(),
@@ -433,9 +294,8 @@ impl PickerWindow {
 
     /// Opens the "Add host" form over the picker, with what was typed as
     /// its address.
-    fn show_form(&mut self) {
-        let typed = self
-            .ui
+    fn show_form(&mut self, ui: &mut WindowUi) {
+        let typed = ui
             .picker()
             .map(|picker| picker.query().trim().to_owned())
             .unwrap_or_default();
@@ -467,17 +327,17 @@ impl PickerWindow {
             .with_field(DialogField::new("Authentication", authentication))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
             .with_button(DialogButton::new(ADD, "Add and connect").as_default());
-        self.ui.open_dialog(dialog);
+        ui.open_dialog(dialog);
     }
 
     /// The form's "Add and connect": writes the Host into the config file
     /// (keeping its comments and formatting) and connects, or says what is
     /// wrong in the form.
-    fn add_host(&mut self) -> PickerNext {
+    fn add_host(&mut self, ui: &mut WindowUi) -> PickerNext {
         let Some(path) = self.choices.config_path.clone() else {
             return PickerNext::Open;
         };
-        let Some(dialog) = self.ui.dialog() else {
+        let Some(dialog) = ui.dialog() else {
             return PickerNext::Open;
         };
         let field = |index| {
@@ -500,12 +360,202 @@ impl PickerWindow {
         match result {
             Ok(host) => PickerNext::Connect(host),
             Err(error) => {
-                if let Some(dialog) = self.ui.dialog_mut() {
+                if let Some(dialog) = ui.dialog_mut() {
                     dialog.set_error(Some(error));
                 }
                 PickerNext::Open
             }
         }
+    }
+}
+
+/// The window showing the host picker.
+pub struct PickerWindow {
+    ui: WindowUi,
+    frame: Frame,
+    background: u32,
+    picker: HostPicker,
+    commands: Commands,
+    /// A paste into a field waits for the clipboard's text.
+    field_paste: bool,
+    ime_field: Option<ImeRequest>,
+}
+
+impl PickerWindow {
+    /// The picker on `surface`, offering `choices`.
+    pub fn open(
+        choices: HostChoices,
+        look: &Look,
+        commands: Commands,
+        surface: &mut dyn Surface,
+    ) -> PickerWindow {
+        let mut ui = WindowUi::new(
+            Fonts::embedded(),
+            surface.scale_factor(),
+            look.theme.chrome(),
+            "Open a host",
+        );
+        let (width, height) = surface.size();
+        ui.set_size(width, height);
+        let bg = look.theme.background();
+        let picker = HostPicker::open(choices, &mut ui);
+        let window = PickerWindow {
+            ui,
+            frame: Frame::new(0, 0),
+            background: (u32::from(bg.r) << 16) | (u32::from(bg.g) << 8) | u32::from(bg.b),
+            picker,
+            commands,
+            field_paste: false,
+            ime_field: None,
+        };
+        surface.set_title("Open a host — neno");
+        surface.request_redraw();
+        window
+    }
+
+    /// Offers `choices` from now on (a Host's window opened or closed, the
+    /// config file changed), keeping what was typed.
+    pub fn set_choices(&mut self, choices: HostChoices, surface: &mut dyn Surface) {
+        self.picker.set_choices(choices, &mut self.ui);
+        surface.request_redraw();
+    }
+
+    /// Takes the keys bound to commands from the config file.
+    pub fn set_commands(&mut self, commands: Commands) {
+        self.commands = commands;
+    }
+
+    /// The window's widgets: the picker, or the "Add host" form.
+    pub fn ui(&self) -> &WindowUi {
+        &self.ui
+    }
+
+    /// The items the picker shows now, as titles.
+    pub fn items(&self) -> Vec<String> {
+        self.ui
+            .picker()
+            .map(|picker| picker.items().iter().map(|i| i.title.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Handles an event from the window.
+    pub fn event(&mut self, event: Event, surface: &mut dyn Surface) -> PickerNext {
+        let next = match event {
+            Event::Resized { width, height } => {
+                self.ui.set_size(width, height);
+                surface.request_redraw();
+                PickerNext::Open
+            }
+            Event::ScaleChanged(scale) => {
+                self.ui.set_scale(scale);
+                surface.request_redraw();
+                PickerNext::Open
+            }
+            Event::Redraw => {
+                self.draw(surface);
+                PickerNext::Open
+            }
+            Event::Key(key) => self.key(&key, surface),
+            Event::ImePreedit { text, cursor } => {
+                self.ui.preedit(&text, cursor);
+                self.edited(surface)
+            }
+            Event::ImeCommit(text) => {
+                self.ui.text(&text);
+                self.edited(surface)
+            }
+            Event::ClipboardText { clipboard, text } => {
+                if clipboard == Clipboard::Standard && std::mem::take(&mut self.field_paste) {
+                    let text = text.unwrap_or_default();
+                    self.ui.text(text.lines().next().unwrap_or_default());
+                    return self.edited(surface);
+                }
+                PickerNext::Open
+            }
+            Event::Pointer { event, .. } => self.pointer(event, surface),
+            Event::Focused(focused) => {
+                self.ui.set_focused(focused);
+                surface.request_redraw();
+                PickerNext::Open
+            }
+            Event::CloseRequested => PickerNext::Close,
+            _ => PickerNext::Open,
+        };
+        self.sync_ime(surface);
+        next
+    }
+
+    fn key(&mut self, key: &neno_vt::KeyEvent, surface: &mut dyn Surface) -> PickerNext {
+        if key.action == neno_vt::KeyAction::Release {
+            return PickerNext::Open;
+        }
+        let Some(input) = KeyInput::from_vt(key) else {
+            return PickerNext::Open;
+        };
+        let result = self.ui.key(&input, self.commands.bindings());
+        surface.request_redraw();
+        match result {
+            // Escape: the user doesn't want a Host after all.
+            KeyResult::Handled(Some(action)) => self.ui_action(action, surface),
+            KeyResult::Paste => {
+                self.field_paste = true;
+                surface.read_clipboard(Clipboard::Standard);
+                PickerNext::Open
+            }
+            // The picker is open already; other commands need a Host.
+            KeyResult::Command(id) if id.as_str() == ids::HOST_CHOOSE => PickerNext::Open,
+            KeyResult::Command(id) if id.as_str() == ids::APP_QUIT => PickerNext::Quit,
+            KeyResult::Command(_) | KeyResult::Handled(None) | KeyResult::Terminal => {
+                PickerNext::Open
+            }
+        }
+    }
+
+    fn pointer(&mut self, event: PointerEvent, surface: &mut dyn Surface) -> PickerNext {
+        let result = self.ui.pointer(event);
+        if let PointerEvent::Moved { x, y } = event {
+            surface.set_cursor(self.ui.cursor_at(x, y));
+        }
+        let next = match result {
+            // A click beside the picker: it stays, it's all the window has.
+            PointerResult::Handled(Some(UiAction::Picker(PickerOutcome::Cancelled))) => {
+                PickerNext::Open
+            }
+            PointerResult::Handled(Some(action)) => self.ui_action(action, surface),
+            PointerResult::Handled(None) | PointerResult::Terminal => PickerNext::Open,
+        };
+        if self.ui.is_dirty() {
+            surface.request_redraw();
+        }
+        next
+    }
+
+    fn ui_action(&mut self, action: UiAction, surface: &mut dyn Surface) -> PickerNext {
+        surface.request_redraw();
+        if let Some(next) = self.picker.action(&action, &mut self.ui) {
+            return next;
+        }
+        match action {
+            UiAction::StartMove => surface.drag_window(),
+            UiAction::StartResize(direction) => surface.drag_resize_window(direction),
+            UiAction::ShowWindowMenu { x, y } => surface.show_window_menu(x, y),
+            UiAction::Minimize => surface.minimize(),
+            UiAction::ToggleMaximize => {
+                let maximized = surface.is_maximized();
+                surface.set_maximized(!maximized);
+                self.ui.title_bar_mut().set_maximized(!maximized);
+            }
+            UiAction::CloseWindow => return PickerNext::Close,
+            _ => {}
+        }
+        PickerNext::Open
+    }
+
+    /// After typing into a field: the picker's list follows its query.
+    fn edited(&mut self, surface: &mut dyn Surface) -> PickerNext {
+        self.picker.sync(&mut self.ui);
+        surface.request_redraw();
+        PickerNext::Open
     }
 
     fn draw(&mut self, surface: &mut dyn Surface) {

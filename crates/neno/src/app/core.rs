@@ -378,11 +378,16 @@ pub(crate) enum Message {
     /// The Window just opened: it starts from its Connection's state as it
     /// is now.
     Joined,
-    /// Trusting a changed host key finished.
-    Trusted(Result<(), String>),
-    /// Starting or attaching the Session of a Tab finished.
+    /// Trusting a changed host key of the Host called `host` finished.
+    Trusted {
+        host: String,
+        result: Result<(), String>,
+    },
+    /// Starting or attaching the Session of a Tab on the Host called
+    /// `host` finished.
     Attached {
         tab: u64,
+        host: String,
         result: Result<Box<AttachedSession>, String>,
     },
     /// Updating the Host finished: the Release new Sessions use now.

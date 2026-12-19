@@ -172,6 +172,15 @@ impl Window {
             Some(TitleBarHit::Tab(id) | TitleBarHit::TabClose(id)) => Some(id),
             _ => self.active,
         };
+        if let Err(why) = self.transfers_reach(tab) {
+            self.drop_banner(
+                BannerKind::Warning,
+                format!("Nothing was Dropped: {why}"),
+                None,
+                surface,
+            );
+            return;
+        }
         let target = tab
             .and_then(|id| self.tabs.iter_mut().find(|t| t.id == id))
             .and_then(|tab| {

@@ -1,14 +1,17 @@
-//! The window's link to its Host as the user sees it: the Connection's
-//! state in the title bar (and a banner, and the notice while no Session
-//! is shown), and the dialogs the login asks: a new host key's
-//! fingerprint, a key's passphrase, the password, each keyboard-interactive
-//! round, and a changed host key, which blocks the window until the user
-//! trusts the new key or gives up.
+//! The window's links to its Hosts as the user sees them: each
+//! Connection's state in its Host's group header (and a banner, and the
+//! notice while no Session is shown), and the dialogs the login asks: a
+//! new host key's fingerprint, a key's passphrase, the password, each
+//! keyboard-interactive round, and a changed host key, which blocks the
+//! Host until the user trusts the new key or gives up. The app picks the
+//! Window a login asks in: the one whose action started the Connection,
+//! else the one focused last; each dialog names its Host.
 //!
 //! Secrets typed into these dialogs go straight from the field into a
 //! [`Secret`] for the login, and the field is wiped; nothing is logged.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use neno_client_core::Secret;
 use neno_client_core::bridge::ConnectError;
@@ -20,6 +23,7 @@ use neno_client_core::ssh::{
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, DialogField, TextField};
 
 use super::super::core::Message;
+use super::super::host_connection::HostConnection;
 use super::super::prompts::Prompt;
 use super::super::surface::Surface;
 use super::Window;
@@ -30,6 +34,20 @@ pub(super) const CONNECTION_BANNER: u64 = 10;
 /// The banner naming the ssh_config directives the connection didn't
 /// honour.
 const SSH_CONFIG_BANNER: u64 = 11;
+/// The banners of the other Hosts' Connections, by their groups: from
+/// here up.
+const HOST_BANNERS: u64 = 1 << 32;
+
+/// The banner of the Connection of the Host in Tab-row group `group`
+/// (other than the Window's own Host).
+pub(super) fn host_banner_id(group: u64) -> u64 {
+    HOST_BANNERS + group
+}
+
+/// The group whose Host's banner `id` is, if it is one.
+pub(super) fn host_banner_group(id: u64) -> Option<u64> {
+    id.checked_sub(HOST_BANNERS)
+}
 
 /// Dialog buttons.
 const ANSWER: &str = "login-answer";
@@ -45,14 +63,21 @@ const REVIEW_KEY: &str = "review-host-key";
 /// What the window's dialog is asking, if it asks for the login.
 pub(super) enum Asking {
     /// A question from the SSH layer.
-    Prompt(Box<Prompt>),
+    Prompt(Box<HostPrompt>),
     /// Whether to trust the key a Host presents in place of the one known.
-    ChangedKey(Box<ChangedHostKey>),
+    ChangedKey(Rc<HostConnection>, Box<ChangedHostKey>),
+}
+
+/// A question of the login to the Host called `host` (as the user sees
+/// it).
+pub(crate) struct HostPrompt {
+    pub host: String,
+    pub prompt: Prompt,
 }
 
 /// The login's questions not shown yet (the one shown is
 /// `Window::dialog`'s).
-pub(super) type Waiting = VecDeque<Prompt>;
+pub(super) type Waiting = VecDeque<HostPrompt>;
 
 impl Window {
     /// Where the Connection to the Host is now: the title bar, a banner,
@@ -66,6 +91,7 @@ impl Window {
             return;
         }
         self.state = state.clone();
+        self.shown_hosts[0].state = state.clone();
         let status = status(&self.state);
         self.view
             .ui_mut()
@@ -146,7 +172,8 @@ impl Window {
                 };
                 self.show_connection_banner(banner, surface);
                 if let Some(changed) = changed {
-                    self.ask_about_changed_key(changed, surface);
+                    let connection = self.connection.clone();
+                    self.ask_about_changed_key(connection, changed, surface);
                 }
             }
             _ => {}
@@ -158,27 +185,99 @@ impl Window {
 
     /// The text the window shows while it has no Session to show.
     pub(super) fn link_notice(&self) -> String {
-        let host = &self.connection.display_name();
-        match &self.state {
-            ConnectionState::Connecting => format!("Connecting to {host}…"),
-            ConnectionState::Authenticating => format!("Logging in to {host}…"),
-            ConnectionState::Installing => format!("Installing neno-server on {host}…"),
-            ConnectionState::Connected => self.notice.clone(),
-            ConnectionState::Reconnecting { error, .. } => {
-                format!("The connection to {host} was lost:\n\n{error}\n\nReconnecting…")
-            }
-            ConnectionState::AuthenticationRequired { error } => format!(
-                "{host} needs you to log in:\n\n{error}\n\nChoose Log in above to try again."
+        state_notice(&self.connection.display_name(), &self.state, &self.notice)
+    }
+
+    /// A banner for the Connection of a Host the Window shows besides its
+    /// own, while it isn't connected and needs the user, or nothing.
+    pub(super) fn host_banner(
+        &mut self,
+        connection: &Rc<HostConnection>,
+        state: &ConnectionState,
+        surface: &mut dyn Surface,
+    ) {
+        let Some(group) = (self.shown_hosts.iter())
+            .find(|h| Rc::ptr_eq(&h.connection, connection))
+            .map(|h| h.group)
+        else {
+            return;
+        };
+        let id = host_banner_id(group);
+        let host = connection.display_name();
+        let banner = match state {
+            ConnectionState::Reconnecting { attempt, error, .. } => Some(
+                Banner::new(
+                    id,
+                    BannerKind::Warning,
+                    format!(
+                        "The connection to {host} was lost ({error}). Reconnecting, attempt {}…",
+                        attempt + 1
+                    ),
+                )
+                .with_action(RETRY, "Retry now"),
+            ),
+            ConnectionState::AuthenticationRequired { error } => Some(
+                Banner::new(
+                    id,
+                    BannerKind::Warning,
+                    format!("{host} needs you to log in again: {error}"),
+                )
+                .with_action(LOG_IN, "Log in"),
             ),
             ConnectionState::Failed { error } => {
-                format!("Could not connect to {host}:\n\n{error}")
+                let banner = Banner::new(
+                    id,
+                    BannerKind::Warning,
+                    format!("Could not connect to {host}: {error}"),
+                );
+                let changed = changed_key(error).cloned().map(Box::new);
+                let banner = match &changed {
+                    Some(_) => banner.with_action(REVIEW_KEY, "Review the new key"),
+                    None => banner.with_action(RETRY, "Retry"),
+                };
+                if let Some(changed) = changed {
+                    self.ask_about_changed_key(connection.clone(), changed, surface);
+                }
+                Some(banner)
             }
-            _ => format!("Not connected to {host}."),
+            _ => None,
+        };
+        let shown = self.view.ui().banners().iter().find(|b| b.id == id);
+        match banner {
+            Some(banner) if shown.map(|b| &b.text) != Some(&banner.text) => {
+                eprintln!("neno: {}", banner.text);
+                self.show_banner(banner, surface);
+            }
+            Some(_) => {}
+            None => self.remove_banner(id, surface),
+        }
+    }
+
+    /// A button of the banner of the Connection of the Host in group
+    /// `group`.
+    pub(super) fn host_banner_action(
+        &mut self,
+        group: u64,
+        action: &str,
+        surface: &mut dyn Surface,
+    ) {
+        let Some(host) = self.shown_hosts.iter().find(|h| h.group == group) else {
+            return;
+        };
+        let connection = host.connection.clone();
+        match action {
+            RETRY | LOG_IN => connection.retry(),
+            REVIEW_KEY => {
+                if let Some(changed) = host.state.error().and_then(changed_key).cloned() {
+                    self.ask_about_changed_key(connection, Box::new(changed), surface);
+                }
+            }
+            _ => {}
         }
     }
 
     /// A question from the login: shown at once, or after the one shown.
-    pub(super) fn prompt(&mut self, prompt: Prompt, surface: &mut dyn Surface) {
+    pub(super) fn prompt(&mut self, prompt: HostPrompt, surface: &mut dyn Surface) {
         if matches!(self.dialog, Some(OpenDialog::Login(_))) {
             self.waiting.push_back(prompt);
         } else {
@@ -186,15 +285,32 @@ impl Window {
         }
     }
 
-    /// Recording a changed host key the user trusted finished: connect
-    /// again with it.
-    pub(super) fn trusted(&mut self, result: Result<(), String>, surface: &mut dyn Surface) {
+    /// Recording a changed host key of the Host called `host` that the
+    /// user trusted finished: connect again with it.
+    pub(super) fn trusted(
+        &mut self,
+        host: &str,
+        result: Result<(), String>,
+        surface: &mut dyn Surface,
+    ) {
+        let Some(entry) = self
+            .shown_hosts
+            .iter()
+            .find(|h| h.connection.name() == host)
+        else {
+            return;
+        };
+        let (connection, group) = (entry.connection.clone(), entry.group);
         match result {
-            Ok(()) => self.connection.retry(),
+            Ok(()) => connection.retry(),
             Err(error) => {
-                eprintln!("neno: {}: {error}", self.connection.display_name());
+                eprintln!("neno: {}: {error}", connection.display_name());
+                let id = match Rc::ptr_eq(&connection, &self.connection) {
+                    true => CONNECTION_BANNER,
+                    false => host_banner_id(group),
+                };
                 self.show_connection_banner(
-                    Banner::new(CONNECTION_BANNER, BannerKind::Warning, error)
+                    Banner::new(id, BannerKind::Warning, error)
                         .with_action(REVIEW_KEY, "Review the new key"),
                     surface,
                 );
@@ -214,7 +330,8 @@ impl Window {
                     .cloned()
                     .map(Box::new)
                 {
-                    self.ask_about_changed_key(changed, surface);
+                    let connection = self.connection.clone();
+                    self.ask_about_changed_key(connection, changed, surface);
                 }
             }
             _ => {}
@@ -225,10 +342,12 @@ impl Window {
     pub(super) fn login_answered(&mut self, asking: Asking, button: Option<&str>) {
         let answered = button == Some(ANSWER) || button == Some(TRUST_CHANGED);
         match asking {
-            Asking::Prompt(prompt) => self.answer(*prompt, answered),
-            Asking::ChangedKey(changed) if answered => self.trust_changed_key(*changed),
+            Asking::Prompt(prompt) => self.answer(prompt.prompt, answered),
+            Asking::ChangedKey(connection, changed) if answered => {
+                self.trust_changed_key(&connection, *changed);
+            }
             // The window stays as it is: not connected, saying why.
-            Asking::ChangedKey(_) => {}
+            Asking::ChangedKey(..) => {}
         }
         self.view.ui_mut().close_overlay();
     }
@@ -268,22 +387,17 @@ impl Window {
 
     /// Shows a question of the login's; `false` if nobody waits for its
     /// answer any more.
-    pub(super) fn show_prompt(&mut self, prompt: Prompt, surface: &mut dyn Surface) -> bool {
-        if prompt_abandoned(&prompt) {
+    pub(super) fn show_prompt(&mut self, prompt: HostPrompt, surface: &mut dyn Surface) -> bool {
+        if prompt_abandoned(&prompt.prompt) {
             return false;
         }
-        let dialog = match &prompt {
-            Prompt::HostKey { key, .. } => {
-                new_host_key_dialog(&self.connection.display_name(), key)
-            }
-            Prompt::Passphrase { request, .. } => {
-                passphrase_dialog(&self.connection.display_name(), request)
-            }
-            Prompt::Password { request, .. } => {
-                password_dialog(&self.connection.display_name(), request)
-            }
+        let host = &prompt.host;
+        let dialog = match &prompt.prompt {
+            Prompt::HostKey { key, .. } => new_host_key_dialog(host, key),
+            Prompt::Passphrase { request, .. } => passphrase_dialog(host, request),
+            Prompt::Password { request, .. } => password_dialog(host, request),
             Prompt::KeyboardInteractive { request, .. } => {
-                keyboard_interactive_dialog(&self.connection.display_name(), request)
+                keyboard_interactive_dialog(host, request)
             }
         };
         self.open_dialog(
@@ -296,38 +410,45 @@ impl Window {
 
     /// The changed host key's dialog: the window can't connect until the
     /// user trusts the new key here.
-    fn ask_about_changed_key(&mut self, changed: Box<ChangedHostKey>, surface: &mut dyn Surface) {
-        if matches!(self.dialog, Some(OpenDialog::Login(Asking::ChangedKey(_)))) {
+    fn ask_about_changed_key(
+        &mut self,
+        connection: Rc<HostConnection>,
+        changed: Box<ChangedHostKey>,
+        surface: &mut dyn Surface,
+    ) {
+        if matches!(self.dialog, Some(OpenDialog::Login(Asking::ChangedKey(..)))) {
             return;
         }
-        let dialog = changed_host_key_dialog(&self.connection.display_name(), &changed);
+        let dialog = changed_host_key_dialog(&connection.display_name(), &changed);
         self.open_dialog(
-            OpenDialog::Login(Asking::ChangedKey(changed)),
+            OpenDialog::Login(Asking::ChangedKey(connection, changed)),
             dialog,
             surface,
         );
     }
 
-    fn trust_changed_key(&mut self, changed: ChangedHostKey) {
+    fn trust_changed_key(&mut self, connection: &Rc<HostConnection>, changed: ChangedHostKey) {
         let connector = self.core.connector.clone();
-        let host = self.connection.host().clone();
+        let host = connection.host().clone();
+        let name = host.name.clone();
         let inbox = self.inbox.clone();
         self.core.runtime.spawn(async move {
             let result =
                 tokio::task::spawn_blocking(move || connector.trust_changed_key(&host, &changed))
                     .await
                     .unwrap_or_else(|error| Err(error.to_string()));
-            inbox.post(Message::Trusted(result));
+            inbox.post(Message::Trusted { host: name, result });
         });
     }
 
     /// Closes the login's dialog if its question can't be answered any
     /// more (the login gave up meanwhile), and drops such waiting ones.
     fn drop_unanswerable(&mut self, surface: &mut dyn Surface) {
-        self.waiting.retain(|prompt| !prompt_abandoned(prompt));
+        self.waiting
+            .retain(|prompt| !prompt_abandoned(&prompt.prompt));
         self.close_dialog_if(
             |open| {
-                matches!(open, OpenDialog::Login(Asking::Prompt(prompt)) if prompt_abandoned(prompt))
+                matches!(open, OpenDialog::Login(Asking::Prompt(prompt)) if prompt_abandoned(&prompt.prompt))
             },
             surface,
         );
@@ -351,8 +472,31 @@ impl Window {
     }
 }
 
-/// What the title bar says after the Host's name; nothing while connected.
-fn status(state: &ConnectionState) -> Option<&'static str> {
+/// What the window shows for `host` while its Connection is at `state`
+/// and it has no Session to show (`connected`: what it shows once
+/// connected).
+pub(super) fn state_notice(host: &str, state: &ConnectionState, connected: &str) -> String {
+    match state {
+        ConnectionState::Connecting => format!("Connecting to {host}…"),
+        ConnectionState::Authenticating => format!("Logging in to {host}…"),
+        ConnectionState::Installing => format!("Installing neno-server on {host}…"),
+        ConnectionState::Connected => connected.to_owned(),
+        ConnectionState::Reconnecting { error, .. } => {
+            format!("The connection to {host} was lost:\n\n{error}\n\nReconnecting…")
+        }
+        ConnectionState::AuthenticationRequired { error } => {
+            format!("{host} needs you to log in:\n\n{error}\n\nChoose Log in above to try again.")
+        }
+        ConnectionState::Failed { error } => {
+            format!("Could not connect to {host}:\n\n{error}")
+        }
+        _ => format!("Not connected to {host}."),
+    }
+}
+
+/// What a Host's header (or the title bar) says after its name; nothing
+/// while connected.
+pub(super) fn status(state: &ConnectionState) -> Option<&'static str> {
     match state {
         ConnectionState::Connected => None,
         ConnectionState::Connecting => Some("connecting"),

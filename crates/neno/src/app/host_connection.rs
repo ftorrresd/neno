@@ -20,22 +20,24 @@
 //! Whether the Host was reached is kept here only; a Window keeps only
 //! whether its own first Tabs opened.
 //!
-//! Ticket 02 of `many-hosts-per-window` owns what is still to do once a
-//! Window shows several Hosts: the login's questions going to the Window
-//! whose action started the Connection (else the one focused last), not
-//! the first Window on the Host, and each Host's state shown per Host
-//! group rather than for the whole Window.
+//! The app closes the Connection once no Window shows any of its Tabs
+//! ([`HostConnection::close`]), after the Sessions of the Tabs closed
+//! meanwhile have detached: each Tab's Session detaches through its
+//! Connection ([`HostConnection::detach_later`]), which counts them.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use neno_client_core::bridge::AttachedSession;
 use neno_client_core::config::Host;
 use neno_client_core::connection::{Connection as CoreConnection, ConnectionState};
 use neno_client_core::ssh::Prompter;
 
 use super::core::{ConnectionEvent, CoreHandle, HostLink, Inbox, connected_warnings};
 use super::prompts::WindowPrompter;
+use super::window::{Closing, DETACH_TIMEOUT};
 
 /// One Host's Connection. Event-loop side only.
 pub(crate) struct HostConnection {
@@ -50,6 +52,9 @@ pub(crate) struct HostConnection {
     /// Whether the Host was reached: from the first time it was, through
     /// reconnects (the state says whether it is connected now).
     reached: Cell<bool>,
+    /// How many of its Sessions are detaching: closing the Connection
+    /// waits for them.
+    detaching: Arc<tokio::sync::watch::Sender<usize>>,
 }
 
 impl HostConnection {
@@ -69,6 +74,7 @@ impl HostConnection {
             prompter,
             inbox,
             reached: Cell::new(false),
+            detaching: Arc::new(tokio::sync::watch::Sender::new(0)),
         };
         connection.watch_state(core);
         Rc::new(connection)
@@ -126,10 +132,39 @@ impl HostConnection {
         connected_warnings(self.core.connection())
     }
 
-    /// The client core's Connection, to disconnect it once no Window
-    /// shows the Host any more.
+    /// The client core's Connection.
     pub fn core_connection(&self) -> CoreConnection {
         self.core.connection().clone()
+    }
+
+    /// Detaches one of the Host's Sessions on the client core (its Tab
+    /// closed): it keeps running on the Host. Closing the Connection
+    /// waits for it.
+    pub fn detach_later(&self, core: &CoreHandle, mut session: Box<AttachedSession>) {
+        let detaching = self.detaching.clone();
+        detaching.send_modify(|n| *n += 1);
+        core.runtime.spawn(async move {
+            let _ = session.detach(DETACH_TIMEOUT).await;
+            detaching.send_modify(|n| *n -= 1);
+        });
+    }
+
+    /// Closes the Connection once the Sessions detaching through it have
+    /// (no Window shows any of the Host's Tabs any more). The Closing says
+    /// when it is done.
+    pub fn close(&self, core: &CoreHandle) -> Closing {
+        let mut detaching = self.detaching.subscribe();
+        let link = self.core_connection();
+        let done = Arc::new(AtomicBool::new(false));
+        let finished = done.clone();
+        let wake = core.wake.clone();
+        core.runtime.spawn(async move {
+            let _ = detaching.wait_for(|n| *n == 0).await;
+            link.disconnect().await;
+            finished.store(true, Ordering::Release);
+            wake();
+        });
+        Closing::new(done)
     }
 
     /// What the client core said about the Connection since the last

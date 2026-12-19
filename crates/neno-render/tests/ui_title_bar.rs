@@ -259,3 +259,20 @@ fn grouped_tabs_overflow_with_the_active_tab_and_its_header_in_view() {
     let right = layout.scroll_right().unwrap();
     assert!(last.x + last.width <= right.x);
 }
+
+#[test]
+fn headers_narrow_before_the_tabs_overflow() {
+    let mut bar = TitleBar::new("devbox");
+    bar.set_groups(vec![TabGroup::new(1, "devbox")]);
+    bar.set_tabs(vec![TabItem::new(1, "build").in_group(1)]);
+    bar.set_active(Some(1));
+    // As narrow as a window gets with room for one Tab and its header.
+    let layout = bar.layout(480, 1.0);
+    assert!(layout.scroll_left().is_none(), "no overflow");
+    let header = layout.groups()[0].rect;
+    assert!((72..184).contains(&header.width), "{header:?}");
+    assert!(layout.tabs()[0].rect.width >= 100);
+    // With room, the header is as wide as it gets.
+    let layout = bar.layout(1000, 1.0);
+    assert_eq!(layout.groups()[0].rect.width, 184);
+}

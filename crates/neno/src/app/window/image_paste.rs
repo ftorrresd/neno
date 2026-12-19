@@ -47,6 +47,15 @@ impl Window {
                 return;
             }
         };
+        if let Err(why) = self.transfers_reach(Some(paste.tab)) {
+            self.drop_banner(
+                BannerKind::Warning,
+                format!("The image on the clipboard wasn't pasted: {why}"),
+                None,
+                surface,
+            );
+            return;
+        }
         let target = self
             .tabs
             .iter_mut()

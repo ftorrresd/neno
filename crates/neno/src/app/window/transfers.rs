@@ -120,6 +120,26 @@ impl TransferView {
 }
 
 impl Window {
+    /// Whether Drops and Transfers reach Tab `tab`'s Host: they use the
+    /// Transfer queue of the Host the Window opened on, so a Tab of
+    /// another Host gets what to tell the user instead.
+    pub(super) fn transfers_reach(&self, tab: Option<u64>) -> Result<(), String> {
+        let Some(other) = (self.tabs.iter())
+            .find(|t| Some(t.id) == tab)
+            .map(|t| t.connection())
+            .filter(|c| !std::rc::Rc::ptr_eq(c, &self.connection))
+        else {
+            return Ok(());
+        };
+        Err(format!(
+            "Files reach only {} from this window for now: open {} in a window of its own \
+             (neno --connect {}) to copy files there",
+            self.connection.display_name(),
+            other.display_name(),
+            other.name()
+        ))
+    }
+
     /// What Shift+drop does: files let go over the window at `(x, y)` are
     /// copied into the directory the shell of the Tab under the pointer
     /// (else the one shown) works in, as its shell integration reported it.
@@ -135,6 +155,10 @@ impl Window {
             Some(TitleBarHit::Tab(id) | TitleBarHit::TabClose(id)) => Some(id),
             _ => self.active,
         };
+        if let Err(why) = self.transfers_reach(tab) {
+            self.transfer_banner(format!("Nothing was copied: {why}"), surface);
+            return;
+        }
         let cwd = tab
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
             .and_then(|tab| tab.session())
@@ -234,6 +258,7 @@ impl Window {
         if path.is_empty() {
             return Err("Type the path of a file on the Host".to_owned());
         }
+        self.transfers_reach(self.active)?;
         let downloads = self.downloads_dir()?;
         let source = self.remote_path(path);
         self.start_transfer(Work::Download(Download {
@@ -251,6 +276,7 @@ impl Window {
         if path.is_empty() {
             return Err("Type a directory or a file's path on the Host".to_owned());
         }
+        self.transfers_reach(self.active)?;
         self.transfers.upload_to = Some(self.remote_path(path).to_string_lossy().into_owned());
         Ok(())
     }
@@ -644,7 +670,7 @@ impl Window {
         self.sync_transfers(surface);
     }
 
-    fn transfer_banner(&mut self, text: String, surface: &mut dyn Surface) {
+    pub(super) fn transfer_banner(&mut self, text: String, surface: &mut dyn Surface) {
         let id = self.next_banner_id();
         self.show_banner(
             Banner::new(id, BannerKind::Warning, text).dismissible(),

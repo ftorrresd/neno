@@ -46,12 +46,14 @@ impl Window {
     /// records, if both still exist and that Tab is still on this window's
     /// Host (moved to another, its commands are meant for that Host).
     pub(super) fn recipe_tab(&self) -> Option<(&Recipe, &str)> {
-        let link = self.active_tab()?.session()?.recipe()?;
+        let active = self.active_tab()?;
+        let host = active.connection().name();
+        let link = active.session()?.recipe()?;
         let recipe = self.recipe_book.iter().find(|r| r.name == link.recipe)?;
         let tab = recipe
             .tabs
             .iter()
-            .find(|tab| tab.name == link.tab && tab.host == self.connection.name())?;
+            .find(|tab| tab.name == link.tab && tab.host == host)?;
         Some((recipe, tab.name.as_str()))
     }
 

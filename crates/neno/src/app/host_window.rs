@@ -85,8 +85,9 @@ impl HostWindow {
     /// core sent it, and reads every Session's events.
     pub fn woken(&mut self, surface: &mut dyn Surface) -> Next {
         if self.owns_connection {
-            let events = self.window.connection().take_events();
-            self.window.connection_events(events, surface);
+            let connection = self.window.connection().clone();
+            let events = connection.take_events();
+            self.window.connection_events(&connection, events, surface);
         }
         self.window.woken(surface)
     }
@@ -94,8 +95,13 @@ impl HostWindow {
     /// Closes the Window (every Session detaches and keeps running on the
     /// Host), then the Connection if this one opened it.
     pub fn close(self) -> Closing {
-        let disconnect = (self.owns_connection).then(|| self.window.connection().core_connection());
-        self.window.close(disconnect)
+        let connection = self.window.connection().clone();
+        let core = self.window.core().clone();
+        self.window.close();
+        match self.owns_connection {
+            true => connection.close(&core),
+            false => Closing::done(),
+        }
     }
 }
 

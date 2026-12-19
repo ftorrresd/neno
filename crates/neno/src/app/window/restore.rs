@@ -16,6 +16,7 @@ use neno_client_core::workspace::{SavedConnection, SavedTab};
 
 use super::super::core::Message;
 use super::super::surface::Surface;
+use super::super::tab::Tab;
 use super::Window;
 use super::tabs::Start;
 
@@ -48,6 +49,8 @@ impl Window {
     /// Tabs show (left to right), and the one shown. A Tab whose new
     /// Session hasn't started yet isn't kept. Tabs still to be restored
     /// count, so a Host that can't be reached keeps them for next time.
+    /// Only the Tabs of the Host the Window opened on are kept, until the
+    /// Workspace holds Windows of many Hosts.
     pub fn saved(&self) -> SavedConnection {
         let mut tabs = Vec::new();
         let mut active_tab = 0;
@@ -57,7 +60,8 @@ impl Window {
             }));
             active_tab = restore.active;
         }
-        for tab in &self.tabs {
+        let own = |tab: &&Tab| std::rc::Rc::ptr_eq(tab.connection(), &self.connection);
+        for tab in self.tabs.iter().filter(own) {
             let Some(session) = tab.session_id() else {
                 continue;
             };

@@ -42,8 +42,10 @@ const WINDOW_BUTTON: f64 = 40.0;
 /// The close box inside a Tab, and its distance from the Tab's right end.
 const TAB_CLOSE: f64 = 18.0;
 const TAB_CLOSE_INSET: f64 = 6.0;
-/// A Host group's header, before its Tabs.
+/// A Host group's header, before its Tabs: this wide when there is room,
+/// down to `HEADER_MIN` before the Tabs overflow.
 const HEADER: f64 = 184.0;
+const HEADER_MIN: f64 = 72.0;
 /// The header's "+" at its right end.
 const HEADER_NEW_TAB: f64 = 24.0;
 
@@ -318,7 +320,6 @@ impl TitleBar {
         // Tabs from the left, each group's after its header.
         let n = self.tabs.len();
         let left = p(LEFT_PAD);
-        let header_w = p(HEADER);
         let reserved = p(LEFT_PAD) + p(NEW_TAB) + p(NEW_TAB_MENU) + p(DRAG_MIN);
         let avail = buttons_x.saturating_sub(reserved);
         // Whether Tab `i` gets a header before it, shown from Tab `first`.
@@ -330,6 +331,11 @@ impl TitleBar {
             range.filter(|&i| heads(i, first)).count() as u32
         };
         let all_headers = headers(0..n);
+        // Headers narrow before Tabs overflow.
+        let header_w = match all_headers {
+            0 => p(HEADER),
+            k => (avail.saturating_sub(n as u32 * p(TAB_MIN)) / k).clamp(p(HEADER_MIN), p(HEADER)),
+        };
         let inner = avail.saturating_sub(2 * p(SCROLL_BUTTON));
         // How many Tabs fit from Tab `first` on, at least one.
         let fits = |first: usize| {

@@ -1,7 +1,8 @@
 //! A window logging in to a real Host (container sshd) through its dialogs:
 //! a new host key, passwords, key passphrases, keyboard-interactive rounds
 //! with a one-time code asked again after a reconnect, a changed host key,
-//! and installation errors with their explanations. The window draws into
+//! and installation errors with their explanations; with several Windows,
+//! the login asks in the Window that added the Host. The window draws into
 //! a headless surface; the test types into its dialogs as a user would.
 //!
 //! Gated: runs only with `NENO_CONTAINER_TESTS=1` and needs
@@ -18,14 +19,14 @@ use std::time::{Duration, Instant};
 
 use common::keys::{press, release, typing};
 use common::window::Headless;
-use neno::app::{Closing, Connector, Core, HostWindow, Look};
+use neno::app::{Client, Closing, Connector, Core, Desktop, HostWindow, Look, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity};
 use neno_client_core::config::Host as ConfigHost;
 use neno_client_core::connection::ReconnectPolicy;
 use neno_client_core::install::{InstallOptions, ServerRelease};
 use neno_client_core::releases::{ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER};
 use neno_client_core::ssh::{LocalAccount, Passwords, SshConfig};
-use neno_platform::Event;
+use neno_platform::{Event, WindowId, WindowOptions};
 use neno_render::Fonts;
 use neno_render::ui::{DialogFocus, NoticeHit, PointerButton, PointerEvent};
 use neno_test_hosts::{Distro, Host, HostOptions, TEST_USER};
@@ -770,4 +771,209 @@ fn a_noisy_login_script_is_explained_on_almalinux_9() {
         "{shown}"
     );
     window.close();
+}
+
+/// A desktop without a display, for the whole app.
+#[derive(Default)]
+struct Desk {
+    windows: std::collections::BTreeMap<u64, Headless>,
+    next: u64,
+}
+
+impl Desktop for Desk {
+    fn open_window(&mut self, _options: &WindowOptions) -> Result<WindowId, String> {
+        self.next += 1;
+        self.windows.insert(self.next, Headless::new(1400, 560));
+        Ok(WindowId::from_raw(self.next))
+    }
+
+    fn window(&mut self, id: WindowId) -> Option<&mut dyn Surface> {
+        (self.windows.get_mut(&id.into_raw())).map(|window| window as &mut dyn Surface)
+    }
+
+    fn close_window(&mut self, id: WindowId) {
+        self.windows.remove(&id.into_raw());
+    }
+
+    fn exit(&mut self) {}
+}
+
+/// The app with its Windows on `desk`; the test plays the event loop.
+struct Desked {
+    client: Client,
+    desk: Desk,
+    wakes: Receiver<()>,
+}
+
+impl Desked {
+    fn start(connector: Connector, ssh_config: SshConfig, hosts: &[&str]) -> Desked {
+        let hosts = hosts.iter().map(|name| ConfigHost::alias(*name)).collect();
+        let mut client = Client::new(connector, hosts)
+            .with_fonts(Fonts::embedded)
+            .with_ssh_config(ssh_config)
+            .with_recent_list(neno::app::RecentList::in_memory());
+        let (tx, wakes) = channel();
+        let mut desk = Desk::default();
+        client.start(
+            &mut desk,
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+        );
+        Desked {
+            client,
+            desk,
+            wakes,
+        }
+    }
+
+    fn event(&mut self, id: WindowId, event: Event) {
+        self.client.window_event(&mut self.desk, id, event);
+    }
+
+    fn type_text(&mut self, id: WindowId, text: &str) {
+        for key in typing(text) {
+            self.event(id, Event::Key(key));
+        }
+    }
+
+    fn dialog(&self, id: WindowId) -> Option<String> {
+        let dialog = self.client.window(id)?.ui().dialog()?;
+        Some(dialog.title().to_owned())
+    }
+
+    fn wait_until(&mut self, what: &str, check: impl Fn(&Desked) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !check(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            if self.wakes.recv_timeout(Duration::from_millis(50)).is_ok() {
+                while self.wakes.try_recv().is_ok() {}
+                self.client.wake_up(&mut self.desk);
+            }
+        }
+    }
+
+    fn connected(&mut self, id: WindowId) {
+        self.wait_until("a shell prompt", |app| {
+            app.client
+                .window(id)
+                .is_some_and(|w| w.shown_text().contains(TEST_USER))
+        });
+    }
+}
+
+#[test]
+fn the_login_asks_in_the_window_that_added_the_host_on_almalinux_9() {
+    let options = HostOptions {
+        sshd_args: vec!["-o".to_owned(), "PasswordAuthentication=yes".to_owned()],
+        ..HostOptions::default()
+    };
+    let Some(fixture) = Fixture::start(&options) else {
+        return;
+    };
+    let password = unique_password();
+    fixture.set_password(&password);
+    // lab logs in with the password; keyed and keyed2, the same Host under
+    // other names, with a key.
+    let key = fixture.authorize_new_key("id_keyed", "");
+    let port = fixture.host.ssh_addr().port();
+    let keyed = |name: &str| {
+        format!(
+            "Host {name}\n    HostName 127.0.0.1\n    Port {port}\n    User {TEST_USER}\n    \
+             IdentityAgent none\n    IdentityFile {}\n{QUICK_SSH}",
+            key.display()
+        )
+    };
+    fixture.write_config("    PubkeyAuthentication no\n    PreferredAuthentications password\n");
+    let config = fixture.ssh_dir().join("config");
+    let lab = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{}{}{lab}", keyed("keyed"), keyed("keyed2")),
+    )
+    .unwrap();
+    let Connector::Hosts { ssh_config, .. } = fixture.connector() else {
+        unreachable!("over SSH");
+    };
+    let mut app = Desked::start(fixture.connector(), ssh_config, &["keyed"]);
+    let first = app.client.host_window("keyed").expect("keyed's window");
+
+    // Its own Host's key is asked in the Window opened on it.
+    app.wait_until("the host key", |app| app.dialog(first).is_some());
+    assert_eq!(
+        app.dialog(first).as_deref(),
+        Some("Trust the host key of keyed?")
+    );
+    let trust = app
+        .client
+        .window(first)
+        .unwrap()
+        .ui()
+        .dialog()
+        .unwrap()
+        .buttons()
+        .iter()
+        .position(|b| b.label == "Trust and connect")
+        .unwrap();
+    while app
+        .client
+        .window(first)
+        .unwrap()
+        .ui()
+        .dialog()
+        .unwrap()
+        .focus()
+        != Some(DialogFocus::Button(trust))
+    {
+        app.event(first, Event::Key(press(Key::Tab, "", None)));
+    }
+    app.event(first, Event::Key(press(Key::Enter, "", None)));
+    app.connected(first);
+
+    // Another Window, focused last; its Host's key is known already.
+    let second = app
+        .client
+        .request(
+            &mut app.desk,
+            neno::instance::Opening {
+                host: Some("keyed2".to_owned()),
+                recipe: None,
+                activation_token: None,
+            },
+        )
+        .unwrap();
+    app.connected(second);
+    app.event(first, Event::Focused(false));
+    app.event(second, Event::Focused(true));
+
+    // lab, chosen in the first Window's picker: its password is asked
+    // there, not in the Window focused last.
+    app.event(first, Event::Key(common::keys::ctrl_shift('h')));
+    app.type_text(first, "lab\r");
+    app.wait_until("the password", |app| app.dialog(first).is_some());
+    assert_eq!(app.dialog(first).as_deref(), Some("Log in to lab"));
+    assert_eq!(app.dialog(second), None);
+
+    // The focused Window adds lab too, and shows it: a wrong password is
+    // still asked again in the Window that started the Connection.
+    app.event(second, Event::Key(common::keys::ctrl_shift('h')));
+    app.type_text(second, "lab\r");
+    app.wait_until("lab's waiting Tab", |app| {
+        app.client.window(second).unwrap().tab_row().len() == 2
+    });
+    app.type_text(first, "not the password\r");
+    app.wait_until("the password asked again", |app| {
+        let window = app.client.window(first).unwrap();
+        window.ui().dialog().and_then(|d| d.error()) == Some("Wrong password. Try again.")
+    });
+    assert_eq!(app.dialog(second), None);
+    app.type_text(first, &format!("{password}\r"));
+    for id in [first, second] {
+        app.wait_until("lab's Tab", |app| {
+            let row = app.client.window(id).unwrap().tab_row();
+            row.len() == 2 && row[1].0 == "lab"
+        });
+    }
+    app.connected(first);
+    assert_eq!(app.dialog(second), None);
 }
