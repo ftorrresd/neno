@@ -1,4 +1,4 @@
-//! A Host's window (its Connection) on a headless surface, against a Host
+//! A Host's window (a `HostWindow`) on a headless surface, against a Host
 //! on this computer (`common::local`): the event loop's part played by the
 //! test. The surface keeps its own clipboards, so copy and paste can be
 //! watched without a display.
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use neno::app::{
-    AppConfig, Closing, Connection, Connector, Core, DesktopNotification, Look, Next, Notifier,
+    AppConfig, Closing, Connector, Core, DesktopNotification, HostWindow, Look, Next, Notifier,
     Surface,
 };
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
@@ -114,7 +114,7 @@ pub struct Window {
     _core: Core,
     wakes: Receiver<()>,
     pub surface: Headless,
-    connection: Option<Connection>,
+    host_window: Option<HostWindow>,
     pub next: Next,
     /// When the last click was, for double-click detection.
     clock: Duration,
@@ -195,7 +195,7 @@ impl Window {
             .with_notifier(notifications.clone())
             .with_downloads_dir(downloads.path().to_owned());
         let mut surface = Headless::new(width, height);
-        let connection = Connection::open(
+        let connection = HostWindow::open(
             &core,
             host,
             Fonts::embedded(),
@@ -209,7 +209,7 @@ impl Window {
             _core: core,
             wakes,
             surface,
-            connection: Some(connection),
+            host_window: Some(connection),
             next: Next::Open,
             clock: Duration::ZERO,
         };
@@ -221,17 +221,17 @@ impl Window {
         self.host.launcher()
     }
 
-    pub fn connection(&self) -> &Connection {
-        self.connection.as_ref().expect("open")
+    pub fn host_window(&self) -> &HostWindow {
+        self.host_window.as_ref().expect("open")
     }
 
-    pub fn connection_mut(&mut self) -> &mut Connection {
-        self.connection.as_mut().expect("open")
+    pub fn host_window_mut(&mut self) -> &mut HostWindow {
+        self.host_window.as_mut().expect("open")
     }
 
     /// Gives the window the configuration in effect, as the Client does.
     pub fn configure(&mut self, config: &AppConfig) {
-        let connection = self.connection.as_mut().expect("open");
+        let connection = self.host_window.as_mut().expect("open");
         connection.configure(config, &mut self.surface);
         self.draw();
     }
@@ -260,7 +260,7 @@ impl Window {
     /// Hands `event` to the window, then answers clipboard reads and draws,
     /// as the event loop would.
     pub fn event(&mut self, event: Event) {
-        let connection = self.connection.as_mut().expect("open");
+        let connection = self.host_window.as_mut().expect("open");
         let next = connection.event(event, &mut self.surface);
         self.record(next);
         self.answer_reads();
@@ -295,7 +295,7 @@ impl Window {
     /// Draws a frame if one was asked for, as the event loop would.
     pub fn draw(&mut self) {
         if std::mem::take(&mut self.surface.redraw) {
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             let next = connection.event(Event::Redraw, &mut self.surface);
             self.record(next);
         }
@@ -306,7 +306,7 @@ impl Window {
     pub fn pump(&mut self, wait: Duration) {
         if self.wakes.recv_timeout(wait).is_ok() {
             while self.wakes.try_recv().is_ok() {}
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             let next = connection.woken(&mut self.surface);
             self.record(next);
             self.answer_reads();
@@ -323,7 +323,7 @@ impl Window {
     }
 
     pub fn shown(&self) -> String {
-        self.connection().shown_text()
+        self.host_window().shown_text()
     }
 
     /// Pumps until `check` holds.
@@ -370,7 +370,7 @@ impl Window {
     /// Clicks twice in quick succession on a part of the title bar.
     pub fn double_click_title_bar(&mut self, hit: neno_render::ui::TitleBarHit) {
         let rect = self
-            .connection_mut()
+            .host_window_mut()
             .layout()
             .title_bar
             .part(hit)
@@ -402,13 +402,13 @@ impl Window {
     pub fn click_banner_action(&mut self, id: u64, action: &str) {
         use neno_render::ui::NoticeHit;
         let index = self
-            .connection()
+            .host_window()
             .ui()
             .banners()
             .iter()
             .position(|banner| banner.id == id)
             .expect("the banner");
-        let layout = self.connection_mut().layout();
+        let layout = self.host_window_mut().layout();
         let banner = &layout.banners[index];
         let rect = banner.rect();
         let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
@@ -422,7 +422,7 @@ impl Window {
     /// Clicks the open dialog's button labelled `label`.
     pub fn click_dialog_button(&mut self, label: &str) {
         let index = self
-            .connection()
+            .host_window()
             .ui()
             .dialog()
             .expect("a dialog")
@@ -430,7 +430,7 @@ impl Window {
             .iter()
             .position(|button| button.label == label)
             .unwrap_or_else(|| panic!("no {label:?} button"));
-        let layout = self.connection_mut().layout();
+        let layout = self.host_window_mut().layout();
         let rect = layout
             .overlay
             .as_ref()
@@ -443,7 +443,7 @@ impl Window {
     /// Clicks a part of the title bar.
     pub fn click_title_bar(&mut self, hit: neno_render::ui::TitleBarHit) {
         let rect = self
-            .connection_mut()
+            .host_window_mut()
             .layout()
             .title_bar
             .part(hit)
@@ -454,7 +454,7 @@ impl Window {
     /// The open menu's or palette's rows, as `title (detail)`, with
     /// `[off]` after rows that can't be picked.
     pub fn picker_rows(&self) -> Option<Vec<String>> {
-        let picker = self.connection().ui().picker()?;
+        let picker = self.host_window().ui().picker()?;
         let rows = picker.items().iter().map(|item| {
             let mut row = match &item.detail {
                 Some(detail) => format!("{} ({detail})", item.title),
@@ -471,7 +471,7 @@ impl Window {
     /// Clicks the open menu's `index`th item.
     pub fn click_picker_item(&mut self, index: usize) {
         use neno_render::ui::PickerRow;
-        let layout = self.connection_mut().layout();
+        let layout = self.host_window_mut().layout();
         let rect = layout
             .overlay
             .as_ref()
@@ -497,7 +497,7 @@ impl Window {
 
     /// Closes the window, and waits until its Sessions are detached.
     pub fn close(&mut self) {
-        let closing: Closing = self.connection.take().expect("open").close();
+        let closing: Closing = self.host_window.take().expect("open").close();
         let deadline = Instant::now() + TIMEOUT;
         while !closing.is_done() {
             assert!(

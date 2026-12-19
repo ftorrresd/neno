@@ -157,9 +157,10 @@ pub struct Window {
     connection: Rc<HostConnection>,
     core: CoreHandle,
     inbox: Arc<Inbox>,
-    /// Whether the Window has seen its Host reached: its first Tabs
+    /// Whether the Window's first Tabs opened (or started to): once its
+    /// Host was reached, the first time the Window saw it so.
     /// opened then.
-    reached: bool,
+    first_tabs_opened: bool,
     /// Where the Connection is, as the Window last heard.
     state: ConnectionState,
     /// What the dialog on screen asks: its one owner (`dialogs.rs`).
@@ -274,7 +275,7 @@ impl Window {
     ) -> Window {
         let core = core.handle();
         let inbox = Inbox::new(core.wake.clone());
-        let host = connection.host.clone();
+        let host = connection.host().clone();
         let downloads = core.downloads.clone();
         let mut view = View::new(
             fonts,
@@ -289,7 +290,7 @@ impl Window {
             inbox,
             core,
             connection,
-            reached: false,
+            first_tabs_opened: false,
             state: ConnectionState::Connecting,
             dialog: None,
             deferred: VecDeque::new(),
@@ -349,6 +350,9 @@ impl Window {
         window.show_title(surface);
         surface.enable_ime(window.view.first_cell());
         surface.request_redraw();
+        // It looks at where its Connection is once the app has set it up
+        // (Tabs to restore, a Recipe's part): it may be connected already.
+        window.inbox.post(Message::Joined);
         window
     }
 
@@ -369,17 +373,17 @@ impl Window {
         window
     }
 
-    /// The window's Prompter: what the SSH layer asks while logging in to
-    /// the Host (a new host key, a passphrase, the password, one-time
-    /// codes) comes to this window's dialogs, and the user's answer goes
-    /// back.
+    /// The Prompter of the Host's Connection: what the SSH layer asks
+    /// while logging in (a new host key, a passphrase, the password,
+    /// one-time codes) comes to a Window's dialogs (the app picks which),
+    /// and the user's answer goes back.
     pub fn prompter(&self) -> Arc<dyn Prompter> {
         self.connection.prompter()
     }
 
     /// The Host.
     pub fn host(&self) -> &Host {
-        &self.connection.host
+        self.connection.host()
     }
 
     /// The Connection of the Host whose Tabs the Window shows.
@@ -405,7 +409,7 @@ impl Window {
         }
         self.host_theme = config
             .config()
-            .host(&self.connection.host.name)
+            .host(self.connection.name())
             .and_then(|host| host.theme.clone());
         self.recipes = recipes::recipe_items(config.config());
         self.config_path = Some(config.live().path().to_owned());
@@ -415,7 +419,7 @@ impl Window {
             config.live().ssh_config(),
         );
         self.set_look(
-            &Look::for_host(config.config(), config.themes(), &self.connection.host.name),
+            &Look::for_host(config.config(), config.themes(), self.connection.name()),
             surface,
         );
         let problem = config.problem();
@@ -652,6 +656,10 @@ impl Window {
     pub fn woken(&mut self, surface: &mut dyn Surface) -> Next {
         for message in self.inbox.take() {
             match message {
+                Message::Joined => {
+                    let state = self.connection.state();
+                    self.link_state(state, surface);
+                }
                 Message::Trusted(result) => self.trusted(result, surface),
                 Message::Attached {
                     tab,
@@ -845,7 +853,7 @@ impl Window {
     /// The window title (for the taskbar; neno draws its own title bar):
     /// the Host, and whether the config file has a problem.
     fn show_title(&self, surface: &mut dyn Surface) {
-        let mut title = format!("{} — neno", self.connection.host.name);
+        let mut title = format!("{} — neno", self.connection.name());
         if self.config_problem.is_some() {
             title.push_str(" — config file error (`neno config check` shows it)");
         } else if self.theme_problem.is_some() {
@@ -963,11 +971,11 @@ impl Window {
             (self.inbox.wake())();
         }
         for (tab, reason) in lost {
-            let what = format!("The connection to {} was lost", self.connection.host.name);
+            let what = format!("The connection to {} was lost", self.connection.name());
             let detail = format!(
                 "{reason}\n\nThe Session keeps running on {}: open it again from the \
                  new-tab menu.",
-                self.connection.host.name
+                self.connection.name()
             );
             eprintln!("neno: {what}: {detail}");
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab) {

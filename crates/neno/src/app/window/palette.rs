@@ -443,7 +443,7 @@ impl Window {
             // The palette just offers no Sessions.
             Err(error) => eprintln!(
                 "neno: {}: cannot list the Sessions: {error}",
-                self.connection.host.name
+                self.connection.name()
             ),
         }
     }
@@ -579,7 +579,7 @@ impl Window {
             })
             .collect();
 
-        let host = &self.connection.host.name;
+        let host = self.connection.name();
         for tab in self.tabs.iter().filter(|tab| Some(tab.id) != self.active) {
             let label = tab.label();
             let key = match tab.session_id() {

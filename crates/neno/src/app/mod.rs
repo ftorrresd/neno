@@ -65,9 +65,8 @@
 //!   [`Surface`]: the platform's window in the app (without the desktop's
 //!   decorations; the title bar asks it to move, resize, maximise), a
 //!   headless surface in tests (no display needed).
-//! - [`Connection`] is one Window on one Host with a Connection of its
-//!   own, driven together on any surface: what tests drive without a
-//!   Client.
+//! - [`HostWindow`] is one Window on one Host with the Host's Connection,
+//!   driven together on any surface: what tests drive without a Client.
 //! - [`Connector`] says how Hosts are reached: over SSH, or (tests) a
 //!   bridge on this computer.
 //! - [`AppConfig`] is the config file, reloaded when it is saved (a bad
@@ -105,7 +104,7 @@ pub use commands::Commands;
 pub use config::AppConfig;
 pub use core::{Connector, Core, Wake};
 pub use host_picker::{HostChoices, PickerNext, PickerWindow};
-pub use host_window::Connection;
+pub use host_window::HostWindow;
 pub use look::Look;
 pub use notify::{DesktopNotification, DesktopNotifications, Notifier};
 pub use recent::RecentList;

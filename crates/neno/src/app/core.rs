@@ -357,6 +357,9 @@ pub(crate) enum ConnectionEvent {
 /// What the client core sends a Window: the results of the work it
 /// started.
 pub(crate) enum Message {
+    /// The Window just opened: it starts from its Connection's state as it
+    /// is now.
+    Joined,
     /// Trusting a changed host key finished.
     Trusted(Result<(), String>),
     /// Starting or attaching the Session of a Tab finished.

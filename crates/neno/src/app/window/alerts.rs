@@ -17,7 +17,7 @@ impl Window {
         if self.focused && self.active == Some(id) {
             return false;
         }
-        let host = self.connection.host.name.clone();
+        let host = self.connection.name().to_owned();
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return false;
         };

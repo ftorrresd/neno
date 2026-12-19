@@ -514,7 +514,8 @@ impl Window {
         if let Some(error) = error {
             let what = format!(
                 "Recipe {} couldn't open all its Tabs on {}",
-                part.recipe.name, self.connection.host.name
+                part.recipe.name,
+                self.connection.name()
             );
             if self.tabs.is_empty() {
                 self.show_failure(&what, &error, surface);

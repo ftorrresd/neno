@@ -171,12 +171,12 @@ fn enter() -> neno_vt::KeyEvent {
 }
 
 fn dialog_title(window: &Window) -> Option<String> {
-    let dialog = window.connection().ui().dialog()?;
+    let dialog = window.host_window().ui().dialog()?;
     Some(dialog.title().to_owned())
 }
 
 fn tab_count(window: &Window) -> usize {
-    window.connection().ui().title_bar().tabs().len()
+    window.host_window().ui().title_bar().tabs().len()
 }
 
 /// Waits for the active Tab's shell, which prints a prompt of its own
@@ -184,7 +184,7 @@ fn tab_count(window: &Window) -> usize {
 fn wait_for_shell(window: &mut Window) {
     window.wait_until("a Tab with a shell", |w| {
         tab_count(w) > 0
-            && w.connection().ui().dialog().is_none()
+            && w.host_window().ui().dialog().is_none()
             && w.shown().trim_end().ends_with('$')
     });
     window.run("echo ready-$((40+2))", "ready-42");
@@ -194,7 +194,7 @@ fn wait_for_shell(window: &mut Window) {
 fn run_from_palette(window: &mut Window, query: &str, title: &str) {
     window.key(ctrl_shift('p'));
     window.type_text(query);
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     let selected = picker.selected().expect("a row");
     assert_eq!(picker.items()[selected].title, title);
     window.key(enter());
@@ -231,7 +231,13 @@ fn the_update_prompt_and_moves(distro: Distro) {
         dialog_title(&window).as_deref(),
         Some("Update neno-server on lab?")
     );
-    let body = window.connection().ui().dialog().unwrap().body().to_owned();
+    let body = window
+        .host_window()
+        .ui()
+        .dialog()
+        .unwrap()
+        .body()
+        .to_owned();
     assert!(body.contains(&old) && body.contains(&new), "{body}");
     assert_eq!(tab_count(&window), 0);
     window.click_dialog_button("Don't ask again for this Host");
@@ -254,7 +260,7 @@ fn the_update_prompt_and_moves(distro: Distro) {
     // Release; the Tab's Session keeps its own and can Move.
     run_from_palette(&mut window, "update neno", "Update neno-server");
     window.wait_until("the Update", |w| {
-        w.connection().ui().banners().iter().any(|b| {
+        w.host_window().ui().banners().iter().any(|b| {
             b.text
                 .contains(&format!("neno-server {new} is installed on lab"))
         })
@@ -268,7 +274,13 @@ fn the_update_prompt_and_moves(distro: Distro) {
         dialog_title(&window),
         Some(format!("Move to neno-server {new}"))
     );
-    let warning = window.connection().ui().dialog().unwrap().body().to_owned();
+    let warning = window
+        .host_window()
+        .ui()
+        .dialog()
+        .unwrap()
+        .body()
+        .to_owned();
     assert!(warning.contains("ends the programs"), "{warning}");
     window.click_dialog_button("Move");
     window.wait_for_text(&format!("This Session was moved to neno-server {new}"));
@@ -316,7 +328,7 @@ fn a_host_below_the_floor(distro: Distro) {
     assert_eq!(dialog_title(&window).as_deref(), Some("Update required"));
     // There is no "don't ask": it can't be declined.
     let labels: Vec<String> = window
-        .connection()
+        .host_window()
         .ui()
         .dialog()
         .unwrap()

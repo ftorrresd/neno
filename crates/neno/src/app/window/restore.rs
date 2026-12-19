@@ -69,7 +69,7 @@ impl Window {
             });
         }
         SavedConnection {
-            host: self.connection.host.name.clone(),
+            host: self.connection.name().to_owned(),
             tabs,
             active_tab,
         }
@@ -114,7 +114,7 @@ impl Window {
             return;
         };
         let inbox = self.inbox.clone();
-        self.notice = format!("Restoring the Tabs on {}…", self.connection.host.name);
+        self.notice = format!("Restoring the Tabs on {}…", self.connection.name());
         self.show_notice();
         surface.request_redraw();
         self.core.runtime.spawn(async move {
@@ -145,7 +145,7 @@ impl Window {
             Err(error) => {
                 eprintln!(
                     "neno: {}: cannot list the Sessions to restore: {error}",
-                    self.connection.host.name
+                    self.connection.name()
                 );
                 None
             }

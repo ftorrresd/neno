@@ -13,7 +13,18 @@
 //! takes it ([`HostConnection::take_events`]) and hands it to the Windows
 //! that show the Host: every state to each of them, each question to one.
 //! A Window's own work (attaching, listing, Drops…) comes back to that
-//! Window's inbox.
+//! Window's inbox. A Window that opens on a Connection starts from its
+//! state as it is then ([`HostConnection::state`]), so it needn't have
+//! heard the events before it.
+//!
+//! Whether the Host was reached is kept here only; a Window keeps only
+//! whether its own first Tabs opened.
+//!
+//! Ticket 02 of `many-hosts-per-window` owns what is still to do once a
+//! Window shows several Hosts: the login's questions going to the Window
+//! whose action started the Connection (else the one focused last), not
+//! the first Window on the Host, and each Host's state shown per Host
+//! group rather than for the whole Window.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,16 +34,15 @@ use neno_client_core::config::Host;
 use neno_client_core::connection::{Connection as CoreConnection, ConnectionState};
 use neno_client_core::ssh::Prompter;
 
-use super::core::{ConnectionEvent, CoreHandle, HostLink, Inbox};
+use super::core::{ConnectionEvent, CoreHandle, HostLink, Inbox, connected_warnings};
 use super::prompts::WindowPrompter;
 
 /// One Host's Connection. Event-loop side only.
 pub(crate) struct HostConnection {
-    /// The Host.
-    pub host: Host,
+    host: Host,
     /// The client core's Connection to the Host: it logs in, reconnects
     /// and brings the Sessions back by itself.
-    pub remote: Arc<HostLink>,
+    core: Arc<HostLink>,
     /// Asks the login's questions in a Window's dialogs.
     prompter: Arc<WindowPrompter>,
     /// Its states and the login's questions, until the app takes them.
@@ -48,14 +58,14 @@ impl HostConnection {
     pub fn open(core: &CoreHandle, host: Host) -> Rc<HostConnection> {
         let inbox = Inbox::new(core.wake.clone());
         let prompter = Arc::new(WindowPrompter::new(inbox.clone()));
-        let remote = {
+        let core_link = {
             // The client core's Connection runs its tasks on the runtime.
             let _runtime = core.runtime.enter();
             Arc::new(core.connector.open(&host, prompter.clone(), &core.link))
         };
         let connection = HostConnection {
             host,
-            remote,
+            core: core_link,
             prompter,
             inbox,
             reached: Cell::new(false),
@@ -71,6 +81,24 @@ impl HostConnection {
         self.prompter.clone()
     }
 
+    /// The Host.
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    /// The Host's name.
+    pub fn name(&self) -> &str {
+        &self.host.name
+    }
+
+    /// Where the Connection is now (what a Window opening on it starts
+    /// from).
+    pub fn state(&self) -> ConnectionState {
+        let state = self.core.connection().state();
+        self.note(&state);
+        state
+    }
+
     /// Whether the Host was reached (and still counts as reached while
     /// reconnecting).
     pub fn reached(&self) -> bool {
@@ -79,13 +107,23 @@ impl HostConnection {
 
     /// The link to the Host, once reached.
     pub fn link(&self) -> Option<Arc<HostLink>> {
-        self.reached().then(|| self.remote.clone())
+        self.reached().then(|| self.core.clone())
+    }
+
+    /// Tries to connect again now (after a failure, or to log in again).
+    pub fn retry(&self) {
+        self.core.connection().retry();
+    }
+
+    /// The ssh_config directives the Connection doesn't honour.
+    pub fn warnings(&self) -> Vec<String> {
+        connected_warnings(self.core.connection())
     }
 
     /// The client core's Connection, to disconnect it once no Window
     /// shows the Host any more.
     pub fn core_connection(&self) -> CoreConnection {
-        self.remote.connection().clone()
+        self.core.connection().clone()
     }
 
     /// What the client core said about the Connection since the last
@@ -94,16 +132,23 @@ impl HostConnection {
     pub fn take_events(&self) -> Vec<ConnectionEvent> {
         let events = self.inbox.take();
         for event in &events {
-            if let ConnectionEvent::State(ConnectionState::Connected) = event {
-                self.reached.set(true);
+            if let ConnectionEvent::State(state) = event {
+                self.note(state);
             }
         }
         events
     }
 
+    /// Takes note of the Host being reached.
+    fn note(&self, state: &ConnectionState) {
+        if *state == ConnectionState::Connected {
+            self.reached.set(true);
+        }
+    }
+
     /// Posts the Connection's state whenever it is somewhere new.
     fn watch_state(&self, core: &CoreHandle) {
-        let mut states = self.remote.connection().states();
+        let mut states = self.core.connection().states();
         let inbox = self.inbox.clone();
         core.runtime.spawn(async move {
             loop {

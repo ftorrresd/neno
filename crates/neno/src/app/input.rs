@@ -9,7 +9,7 @@
 //!   Shift held (kept for selecting text) unless it asked for Shift too
 //!   (XTSHIFTESCAPE): then buttons and motion are reported to it, as
 //!   libghostty-vt's mouse encoder formats them. Otherwise the pointer
-//!   selects (`connection/clipboard.rs`).
+//!   selects (`window/clipboard.rs`).
 //! - The wheel scrolls three lines a notch (touchpads by the pixel): wheel
 //!   buttons while the program tracks the mouse, arrow keys for
 //!   full-screen programs (alternate scroll mode), else the viewport

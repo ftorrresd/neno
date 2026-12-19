@@ -182,7 +182,7 @@ impl App {
 
     fn shown(&self, id: WindowId) -> String {
         self.client
-            .connection(id)
+            .window(id)
             .map(|c| c.shown_text())
             .unwrap_or_default()
     }
@@ -190,14 +190,14 @@ impl App {
     /// What the Workspace keeps of `host`'s window now.
     fn saved(&self, host: &str) -> SavedConnection {
         self.client
-            .connection(self.window(host))
+            .window(self.window(host))
             .expect("a Host window")
             .saved()
     }
 
     /// The labels of the Tabs in `host`'s title bar.
     fn tab_labels(&self, host: &str) -> Vec<String> {
-        let connection = self.client.connection(self.window(host)).unwrap();
+        let connection = self.client.window(self.window(host)).unwrap();
         connection
             .ui()
             .title_bar()
@@ -218,14 +218,14 @@ impl App {
         self.wait_until("the Tabs' Sessions", |app| {
             app.client
                 .host_window(host)
-                .and_then(|id| app.client.connection(id))
+                .and_then(|id| app.client.window(id))
                 .is_some_and(|c| c.attached_tabs() == count)
         });
     }
 
     /// Clicks the first button of the banner shown first in `id`.
     fn press_banner_button(&mut self, id: WindowId) {
-        let layout = self.client.connection_mut(id).unwrap().layout();
+        let layout = self.client.window_mut(id).unwrap().layout();
         let banner = &layout.banners[0];
         let rect = banner.rect();
         let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
@@ -456,7 +456,7 @@ fn a_tab_whose_session_ended_while_neno_was_closed_is_not_restored() {
     assert_eq!(app.tab_labels("lab"), ["kept"]);
     assert!(
         app.client
-            .connection(app.window("lab"))
+            .window(app.window("lab"))
             .unwrap()
             .ui()
             .banners()
@@ -553,7 +553,7 @@ fn a_host_that_cannot_be_reached_at_start_keeps_its_tabs_until_it_is() {
     let lab = app.window("lab");
     app.wait_until("a button to connect again", |app| {
         app.client
-            .connection(lab)
+            .window(lab)
             .is_some_and(|c| !c.ui().banners().is_empty())
     });
     assert_eq!(app.saved("lab"), saved("lab", &[&session], 0));

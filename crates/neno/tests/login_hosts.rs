@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use common::keys::{press, release, typing};
 use common::window::Headless;
-use neno::app::{Closing, Connection, Connector, Core, Look};
+use neno::app::{Closing, Connector, Core, HostWindow, Look};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity};
 use neno_client_core::config::Host as ConfigHost;
 use neno_client_core::connection::ReconnectPolicy;
@@ -176,7 +176,7 @@ struct Window {
     _core: Core,
     wakes: Receiver<()>,
     surface: Headless,
-    connection: Option<Connection>,
+    host_window: Option<HostWindow>,
     /// Every title-bar status seen, in order, without repeats.
     statuses: Vec<Option<String>>,
 }
@@ -199,7 +199,7 @@ impl Window {
         })
         .with_passwords(Passwords::new());
         let mut surface = Headless::new(900, 560);
-        let connection = Connection::open(
+        let connection = HostWindow::open(
             &core,
             ConfigHost::alias("lab"),
             Fonts::embedded(),
@@ -210,26 +210,26 @@ impl Window {
             _core: core,
             wakes,
             surface,
-            connection: Some(connection),
+            host_window: Some(connection),
             statuses: Vec::new(),
         };
         window.note_status();
         window
     }
 
-    fn connection(&self) -> &Connection {
-        self.connection.as_ref().expect("open")
+    fn host_window(&self) -> &HostWindow {
+        self.host_window.as_ref().expect("open")
     }
 
     fn event(&mut self, event: Event) {
-        let connection = self.connection.as_mut().expect("open");
+        let connection = self.host_window.as_mut().expect("open");
         connection.event(event, &mut self.surface);
         self.draw();
     }
 
     fn draw(&mut self) {
         if std::mem::take(&mut self.surface.redraw) {
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             connection.event(Event::Redraw, &mut self.surface);
         }
         self.note_status();
@@ -237,7 +237,7 @@ impl Window {
 
     fn note_status(&mut self) {
         let status = self
-            .connection()
+            .host_window()
             .ui()
             .title_bar()
             .status()
@@ -250,14 +250,14 @@ impl Window {
     fn pump(&mut self, wait: Duration) {
         if self.wakes.recv_timeout(wait).is_ok() {
             while self.wakes.try_recv().is_ok() {}
-            let connection = self.connection.as_mut().expect("open");
+            let connection = self.host_window.as_mut().expect("open");
             connection.woken(&mut self.surface);
             self.draw();
         }
     }
 
     fn shown(&self) -> String {
-        self.connection().shown_text()
+        self.host_window().shown_text()
     }
 
     fn wait_until(&mut self, what: &str, check: impl Fn(&Window) -> bool) {
@@ -267,7 +267,7 @@ impl Window {
                 Instant::now() < deadline,
                 "timed out waiting for {what}; the window shows:\n{}\ndialog: {:?}\nstatuses: {:?}",
                 self.shown(),
-                self.connection()
+                self.host_window()
                     .ui()
                     .dialog()
                     .map(|d| (d.title(), d.body())),
@@ -278,19 +278,19 @@ impl Window {
     }
 
     fn status(&self) -> Option<&str> {
-        self.connection().ui().title_bar().status()
+        self.host_window().ui().title_bar().status()
     }
 
     /// Waits for a dialog titled `title`, and returns its body, detail and
     /// error.
     fn wait_for_dialog(&mut self, title: &str) -> String {
         self.wait_until(&format!("the dialog {title:?}"), |w| {
-            w.connection()
+            w.host_window()
                 .ui()
                 .dialog()
                 .is_some_and(|d| d.title() == title)
         });
-        let dialog = self.connection().ui().dialog().unwrap();
+        let dialog = self.host_window().ui().dialog().unwrap();
         format!(
             "{}\n{}\n{}",
             dialog.body(),
@@ -314,7 +314,7 @@ impl Window {
     /// Focuses the dialog's button labelled `label` and presses it.
     fn press_button(&mut self, label: &str) {
         let index = self
-            .connection()
+            .host_window()
             .ui()
             .dialog()
             .expect("a dialog")
@@ -323,7 +323,7 @@ impl Window {
             .position(|b| b.label == label)
             .unwrap_or_else(|| panic!("no button {label:?}"));
         for _ in 0..10 {
-            if self.connection().ui().dialog().unwrap().focus() == Some(DialogFocus::Button(index))
+            if self.host_window().ui().dialog().unwrap().focus() == Some(DialogFocus::Button(index))
             {
                 break;
             }
@@ -334,7 +334,7 @@ impl Window {
 
     /// Clicks the connection banner's button `action`.
     fn click_banner(&mut self, action: &'static str) {
-        let layout = self.connection.as_mut().expect("open").layout();
+        let layout = self.host_window.as_mut().expect("open").layout();
         let banner = layout.banners.first().expect("a banner").clone();
         let rect = banner.rect();
         let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
@@ -368,7 +368,7 @@ impl Window {
     fn wait_for_prompt(&mut self) {
         self.wait_until("a shell prompt", |w| {
             w.status().is_none()
-                && w.connection().ui().dialog().is_none()
+                && w.host_window().ui().dialog().is_none()
                 && w.shown().lines().any(|line| line.contains(TEST_USER))
         });
     }
@@ -391,7 +391,7 @@ impl Window {
     }
 
     fn close(&mut self) {
-        let closing: Closing = self.connection.take().expect("open").close();
+        let closing: Closing = self.host_window.take().expect("open").close();
         let deadline = Instant::now() + TIMEOUT;
         while !closing.is_done() {
             assert!(Instant::now() < deadline, "never finished closing");
@@ -444,7 +444,7 @@ fn a_new_host_key_and_a_password_are_asked_in_dialogs_on_almalinux_9() {
     assert_eq!(window.status(), Some("authenticating"));
     window.type_text("not the password\r");
     window.wait_until("the password asked again", |w| {
-        w.connection()
+        w.host_window()
             .ui()
             .dialog()
             .is_some_and(|d| d.error() == Some("Wrong password. Try again."))
@@ -492,7 +492,7 @@ fn ssh_config_directives_neno_does_not_honour_are_named_in_the_window_on_almalin
     window.wait_for_prompt();
 
     let banners: Vec<String> = window
-        .connection()
+        .host_window()
         .ui()
         .banners()
         .iter()
@@ -542,7 +542,7 @@ fn a_changed_host_key_blocks_the_window_until_it_is_trusted_on_almalinux_9() {
 
     // Enter keeps the old key: the window stays blocked, and says why.
     window.key(Key::Enter);
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
     window.pump(Duration::from_millis(500));
     assert_eq!(window.status(), Some("failed"));
     assert!(window.shown().contains("Could not connect to lab"));
@@ -580,7 +580,7 @@ fn a_key_passphrase_is_asked_in_a_dialog_on_almalinux_9() {
     assert!(text.contains("is encrypted"), "{text}");
     window.type_text("wrong\r");
     window.wait_until("the passphrase asked again", |w| {
-        w.connection()
+        w.host_window()
             .ui()
             .dialog()
             .is_some_and(|d| d.error() == Some("Wrong passphrase. Try again."))
@@ -629,7 +629,7 @@ mv /tmp/sshd.pam /etc/pam.d/sshd
 /// The open dialog's field labels.
 fn field_labels(window: &Window) -> Vec<String> {
     window
-        .connection()
+        .host_window()
         .ui()
         .dialog()
         .map(|d| d.fields().iter().map(|f| f.label.clone()).collect())
@@ -667,7 +667,7 @@ fn keyboard_interactive_rounds_and_a_fresh_one_time_code_after_a_reconnect_on_al
     });
     assert!(
         window
-            .connection()
+            .host_window()
             .ui()
             .dialog()
             .unwrap()
@@ -743,7 +743,7 @@ fn installation_errors_appear_with_their_explanations_on_almalinux_9() {
         "{shown}"
     );
     assert!(
-        window.connection().ui().banners()[0]
+        window.host_window().ui().banners()[0]
             .text
             .contains("mounted noexec")
     );

@@ -246,7 +246,7 @@ impl Window {
         writes: Vec<ClipboardWrite>,
         surface: &mut dyn Surface,
     ) {
-        if writes.is_empty() || !self.connection.host.clipboard_write {
+        if writes.is_empty() || !self.connection.host().clipboard_write {
             return;
         }
         let in_control = self

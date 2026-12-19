@@ -86,7 +86,7 @@ fn unwrapped(window: &Window) -> String {
 
 fn banners(window: &Window) -> Vec<(BannerKind, String)> {
     window
-        .connection()
+        .host_window()
         .ui()
         .banners()
         .iter()
@@ -224,7 +224,7 @@ fn a_drop_lands_in_the_tab_it_was_dropped_on_even_after_switching() {
     window.wait_until("a second Session", |w| w.host.sessions().len() == 2);
     window.wait_for_prompt();
     let tabs: Vec<u64> = window
-        .connection()
+        .host_window()
         .ui()
         .title_bar()
         .tabs()
@@ -235,7 +235,7 @@ fn a_drop_lands_in_the_tab_it_was_dropped_on_even_after_switching() {
 
     // Dropped on the first Tab in the title bar while the second is shown,
     // and the second stays shown while it copies.
-    let layout = window.connection_mut().layout();
+    let layout = window.host_window_mut().layout();
     let tab = (0..layout.title_bar.width())
         .step_by(4)
         .map(|x| (f64::from(x), 19.0))
@@ -341,14 +341,14 @@ fn without_control_the_path_is_shown_and_not_typed() {
 
     // Its button copies the path.
     let index = window
-        .connection()
+        .host_window()
         .ui()
         .banners()
         .iter()
         .position(|banner| banner.text.contains(&remote.display().to_string()))
         .unwrap();
-    let banner = window.connection().ui().banners()[index].id;
-    let layout = window.connection_mut().layout();
+    let banner = window.host_window().ui().banners()[index].id;
+    let layout = window.host_window_mut().layout();
     let notice = &layout.banners[index];
     let rect = notice.rect();
     let (x, y) = (rect.x..rect.x + rect.width)
@@ -380,7 +380,7 @@ fn without_control_the_path_is_shown_and_not_typed() {
     );
     assert!(
         !window
-            .connection()
+            .host_window()
             .ui()
             .banners()
             .iter()
@@ -459,7 +459,7 @@ fn a_tab_closed_while_its_drop_copies_gets_the_path_in_a_banner_not_typed() {
     let mut close = typing("W").remove(0);
     close.mods = Mods::CTRL | Mods::SHIFT;
     window.event(Event::Key(close));
-    assert_eq!(window.connection().ui().title_bar().tabs().len(), 1);
+    assert_eq!(window.host_window().ui().title_bar().tabs().len(), 1);
 
     let remote = drops_dir(&window, &first).join("big.bin");
     let (kind, text) = wait_for_drop_banner(&mut window, &remote);
@@ -497,7 +497,7 @@ fn a_session_recovered_before_its_drop_arrives_gets_the_path_in_a_banner_not_typ
     let id = session_id(&window);
 
     drop_at(&mut window, TERMINAL, &[huge]);
-    let dialog = window.connection().ui().dialog().expect("a question");
+    let dialog = window.host_window().ui().dialog().expect("a question");
     assert_eq!(dialog.title(), "Drop huge.bin?");
     // Meanwhile the worker dies; the window attaches again, which Recovers
     // the Session in its next generation.
@@ -507,7 +507,7 @@ fn a_session_recovered_before_its_drop_arrives_gets_the_path_in_a_banner_not_typ
     });
     window.wait_for_prompt();
     assert_eq!(
-        window.connection().ui().dialog().map(|d| d.title()),
+        window.host_window().ui().dialog().map(|d| d.title()),
         Some("Drop huge.bin?"),
         "the question waits through the Recovery"
     );
@@ -541,7 +541,7 @@ fn a_folder_is_asked_about_and_dropped_whole() {
     read_to_space(&mut window, false);
 
     drop_at(&mut window, TERMINAL, std::slice::from_ref(&project));
-    let dialog = window.connection().ui().dialog().expect("a question");
+    let dialog = window.host_window().ui().dialog().expect("a question");
     assert_eq!(dialog.title(), "Drop project?");
     assert!(dialog.body().contains("2 files"), "{}", dialog.body());
     assert!(!drops_dir(&window, &id).join("project").exists());
@@ -617,7 +617,7 @@ fn a_very_large_file_is_asked_about_and_can_be_left() {
     read_to_space(&mut window, false);
 
     drop_at(&mut window, TERMINAL, &[huge, small]);
-    let dialog = window.connection().ui().dialog().expect("a question");
+    let dialog = window.host_window().ui().dialog().expect("a question");
     assert_eq!(dialog.title(), "Drop huge.iso?");
     assert!(dialog.body().contains("200.0 MiB"), "{}", dialog.body());
 
@@ -628,7 +628,7 @@ fn a_very_large_file_is_asked_about_and_can_be_left() {
         &format!("got={}", drops.join("small.txt").display()),
     );
     key(&mut window, Key::Escape, Mods::empty());
-    assert!(window.connection().ui().dialog().is_none());
+    assert!(window.host_window().ui().dialog().is_none());
     window.pump_for(Duration::from_millis(300));
     assert!(!drops.join("huge.iso").exists());
     assert!(banners(&window).is_empty(), "{:?}", banners(&window));

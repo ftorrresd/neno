@@ -19,7 +19,7 @@ use neno_client_core::ssh::{
 };
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, DialogField, TextField};
 
-use super::super::core::{Message, connected_warnings};
+use super::super::core::Message;
 use super::super::prompts::Prompt;
 use super::super::surface::Surface;
 use super::Window;
@@ -76,10 +76,10 @@ impl Window {
                 self.remove_connection_banner(surface);
                 // Transfers the lost link interrupted go on.
                 self.resume_transfers();
-                if !self.reached {
-                    let warnings = connected_warnings(self.connection.remote.connection());
+                if !self.first_tabs_opened {
+                    let warnings = self.connection.warnings();
                     for warning in &warnings {
-                        eprintln!("neno: {}: {warning}", self.connection.host.name);
+                        eprintln!("neno: {}: {warning}", self.connection.name());
                     }
                     if warnings.is_empty() {
                         self.remove_banner(SSH_CONFIG_BANNER, surface);
@@ -88,7 +88,7 @@ impl Window {
                         // standard error.
                         let text = format!(
                             "~/.ssh/config for {}: {}",
-                            self.connection.host.name,
+                            self.connection.name(),
                             warnings.join("; ")
                         );
                         self.show_banner(
@@ -96,7 +96,7 @@ impl Window {
                             surface,
                         );
                     }
-                    self.reached = true;
+                    self.first_tabs_opened = true;
                     // A Recipe's Tabs, the Workspace's, or a new Session.
                     self.reached(surface);
                 }
@@ -110,7 +110,7 @@ impl Window {
             ConnectionState::Reconnecting { attempt, error, .. } => {
                 let text = format!(
                     "The connection to {} was lost ({error}). Reconnecting, attempt {}…",
-                    self.connection.host.name,
+                    self.connection.name(),
                     attempt + 1
                 );
                 eprintln!("neno: {text}");
@@ -123,7 +123,7 @@ impl Window {
             ConnectionState::AuthenticationRequired { error } => {
                 let text = format!(
                     "{} needs you to log in again: {error}",
-                    self.connection.host.name
+                    self.connection.name()
                 );
                 eprintln!("neno: {text}");
                 self.show_connection_banner(
@@ -133,10 +133,7 @@ impl Window {
                 );
             }
             ConnectionState::Failed { error } => {
-                let text = format!(
-                    "Could not connect to {}: {error}",
-                    self.connection.host.name
-                );
+                let text = format!("Could not connect to {}: {error}", self.connection.name());
                 eprintln!("neno: {text}");
                 let changed = changed_key(&error).cloned().map(Box::new);
                 let banner = Banner::new(CONNECTION_BANNER, BannerKind::Warning, text);
@@ -158,7 +155,7 @@ impl Window {
 
     /// The text the window shows while it has no Session to show.
     pub(super) fn link_notice(&self) -> String {
-        let host = &self.connection.host.name;
+        let host = self.connection.name();
         match &self.state {
             ConnectionState::Connecting => format!("Connecting to {host}…"),
             ConnectionState::Authenticating => format!("Logging in to {host}…"),
@@ -190,9 +187,9 @@ impl Window {
     /// again with it.
     pub(super) fn trusted(&mut self, result: Result<(), String>, surface: &mut dyn Surface) {
         match result {
-            Ok(()) => self.connection.remote.connection().retry(),
+            Ok(()) => self.connection.retry(),
             Err(error) => {
-                eprintln!("neno: {}: {error}", self.connection.host.name);
+                eprintln!("neno: {}: {error}", self.connection.name());
                 self.show_connection_banner(
                     Banner::new(CONNECTION_BANNER, BannerKind::Warning, error)
                         .with_action(REVIEW_KEY, "Review the new key"),
@@ -205,7 +202,7 @@ impl Window {
     /// A banner's button about the Connection.
     pub(super) fn connection_banner_action(&mut self, action: &str, surface: &mut dyn Surface) {
         match action {
-            RETRY | LOG_IN => self.connection.remote.connection().retry(),
+            RETRY | LOG_IN => self.connection.retry(),
             REVIEW_KEY => {
                 if let Some(changed) = self
                     .state
@@ -273,15 +270,13 @@ impl Window {
             return false;
         }
         let dialog = match &prompt {
-            Prompt::HostKey { key, .. } => new_host_key_dialog(&self.connection.host.name, key),
+            Prompt::HostKey { key, .. } => new_host_key_dialog(self.connection.name(), key),
             Prompt::Passphrase { request, .. } => {
-                passphrase_dialog(&self.connection.host.name, request)
+                passphrase_dialog(self.connection.name(), request)
             }
-            Prompt::Password { request, .. } => {
-                password_dialog(&self.connection.host.name, request)
-            }
+            Prompt::Password { request, .. } => password_dialog(self.connection.name(), request),
             Prompt::KeyboardInteractive { request, .. } => {
-                keyboard_interactive_dialog(&self.connection.host.name, request)
+                keyboard_interactive_dialog(self.connection.name(), request)
             }
         };
         self.open_dialog(
@@ -298,7 +293,7 @@ impl Window {
         if matches!(self.dialog, Some(OpenDialog::Login(Asking::ChangedKey(_)))) {
             return;
         }
-        let dialog = changed_host_key_dialog(&self.connection.host.name, &changed);
+        let dialog = changed_host_key_dialog(self.connection.name(), &changed);
         self.open_dialog(
             OpenDialog::Login(Asking::ChangedKey(changed)),
             dialog,
@@ -308,7 +303,7 @@ impl Window {
 
     fn trust_changed_key(&mut self, changed: ChangedHostKey) {
         let connector = self.core.connector.clone();
-        let host = self.connection.host.clone();
+        let host = self.connection.host().clone();
         let inbox = self.inbox.clone();
         self.core.runtime.spawn(async move {
             let result =

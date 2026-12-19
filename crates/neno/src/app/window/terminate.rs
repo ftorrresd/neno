@@ -96,7 +96,7 @@ impl Window {
             Ok(false) => format!("A program is still running in “{label}”, or neno can't tell."),
             Err(error) => format!(
                 "neno couldn't ask {} whether a program is still running in “{label}”: {error}",
-                self.connection.host.name
+                self.connection.name()
             ),
         };
         let dialog = Dialog::new("Terminate session?")
@@ -104,7 +104,7 @@ impl Window {
                 "{doubt}\nTerminating the Session ends every program in it and its shell; its \
                  screen and scrollback are gone for good. Closing the Tab instead keeps it \
                  running on {}.",
-                self.connection.host.name
+                self.connection.name()
             ))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
             .with_button(DialogButton::new(TERMINATE, "Terminate").as_default());
@@ -144,10 +144,7 @@ impl Window {
             .iter()
             .find(|t| t.id == tab)
             .map_or_else(|| "the Session".to_owned(), |t| format!("“{}”", t.label()));
-        let what = format!(
-            "Could not terminate {label} on {}",
-            self.connection.host.name
-        );
+        let what = format!("Could not terminate {label} on {}", self.connection.name());
         eprintln!("neno: {what}: {error}");
         let id = self.next_banner_id();
         self.show_banner(

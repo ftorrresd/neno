@@ -102,7 +102,7 @@ impl Drop for Laptop {
 /// The banner shown under the title bar, if any, other than the config
 /// file's.
 fn banner(window: &Window) -> Option<Banner> {
-    window.connection().ui().banners().first().cloned()
+    window.host_window().ui().banners().first().cloned()
 }
 
 fn control_bar(window: &Window) -> Option<Banner> {
@@ -110,12 +110,12 @@ fn control_bar(window: &Window) -> Option<Banner> {
 }
 
 fn read_only_tab(window: &Window) -> bool {
-    window.connection().ui().title_bar().tabs()[0].read_only
+    window.host_window().ui().title_bar().tabs()[0].read_only
 }
 
 /// Clicks the button `action` on the first banner.
 fn click_banner_action(window: &mut Window, action: &'static str) {
-    let layout = window.connection_mut().layout();
+    let layout = window.host_window_mut().layout();
     let banner = layout.banners.first().expect("a banner");
     let rect = banner.rect();
     let y = f64::from(rect.y + rect.height / 2);
@@ -151,7 +151,7 @@ fn palette_titles(window: &mut Window, query: &str) -> Vec<String> {
     for key in typing(query) {
         window.key(key);
     }
-    let picker = window.connection().ui().picker().expect("the palette");
+    let picker = window.host_window().ui().picker().expect("the palette");
     picker
         .items()
         .iter()
@@ -235,7 +235,7 @@ fn switching_tabs_shows_each_tabs_own_control_state() {
     // A second Tab, on a new Session: this Client holds its Control.
     window.key(ctrl_shift('t'));
     window.wait_until("a second Tab", |w| {
-        w.connection().ui().title_bar().tabs().len() == 2
+        w.host_window().ui().title_bar().tabs().len() == 2
     });
     window.wait_for_prompt();
     assert_eq!(banner(&window), None);
@@ -261,7 +261,7 @@ fn window_reconnecting_after(first_delay: Duration) -> Window {
 }
 
 fn reconnecting(window: &Window) -> bool {
-    window.connection().ui().title_bar().status() == Some("reconnecting")
+    window.host_window().ui().title_bar().status() == Some("reconnecting")
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn while_the_host_is_disconnected_typing_is_off_and_the_window_says_why() {
     window.wait_until("reconnecting", reconnecting);
     // The Connection's banner says why, and no Control bar
     // shows meanwhile.
-    let banners = window.connection().ui().banners().to_vec();
+    let banners = window.host_window().ui().banners().to_vec();
     assert_eq!(banners.len(), 1, "{banners:?}");
     assert!(
         banners[0]

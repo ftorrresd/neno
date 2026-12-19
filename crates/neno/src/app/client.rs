@@ -81,7 +81,7 @@ impl Desktop for Platform<'_> {
 /// One of the app's windows.
 enum AppWindow {
     /// A Window, showing a Host's Tabs.
-    Host(Box<Window>),
+    Window(Box<Window>),
     /// The host picker.
     Picker(Box<PickerWindow>),
 }
@@ -336,7 +336,7 @@ impl Client {
             .opened
             .iter()
             .filter_map(|id| match self.windows.get(id) {
-                Some(AppWindow::Host(host_window)) => Some(host_window.saved()),
+                Some(AppWindow::Window(window)) => Some(window.saved()),
                 _ => None,
             })
             .collect();
@@ -472,8 +472,8 @@ impl Client {
             let Some(id) = self.open_host(desktop, host, token) else {
                 continue;
             };
-            if let Some(AppWindow::Host(host_window)) = self.windows.get_mut(&id) {
-                host_window.open_recipe(opening, &recipe, part, focus);
+            if let Some(AppWindow::Window(window)) = self.windows.get_mut(&id) {
+                window.open_recipe(opening, &recipe, part, focus);
             }
             if focus.is_some() {
                 focused = Some(id);
@@ -518,28 +518,30 @@ impl Client {
         Some(id)
     }
 
-    /// A Host's Window.
-    pub fn connection(&self, window: WindowId) -> Option<&Window> {
+    /// A Window (not the host picker's).
+    pub fn window(&self, window: WindowId) -> Option<&Window> {
         match self.windows.get(&window) {
-            Some(AppWindow::Host(host_window)) => Some(host_window),
+            Some(AppWindow::Window(window)) => Some(window),
             _ => None,
         }
     }
 
-    /// A Host's Window, to drive it (tests).
-    pub fn connection_mut(&mut self, window: WindowId) -> Option<&mut Window> {
+    /// A Window (not the host picker's), to drive it (tests).
+    pub fn window_mut(&mut self, window: WindowId) -> Option<&mut Window> {
         match self.windows.get_mut(&window) {
-            Some(AppWindow::Host(host_window)) => Some(host_window),
+            Some(AppWindow::Window(window)) => Some(window),
             _ => None,
         }
     }
 
     /// Every Host's window.
     pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Window)> {
-        self.windows.iter().filter_map(|(id, window)| match window {
-            AppWindow::Host(host_window) => Some((*id, &**host_window)),
-            AppWindow::Picker(_) => None,
-        })
+        self.windows
+            .iter()
+            .filter_map(|(id, app_window)| match app_window {
+                AppWindow::Window(window) => Some((*id, &**window)),
+                AppWindow::Picker(_) => None,
+            })
     }
 
     /// The configuration in use: the config file's as last read, if the
@@ -569,20 +571,20 @@ impl Client {
 
     /// Handles an event of one of the windows.
     pub fn window_event(&mut self, desktop: &mut dyn Desktop, id: WindowId, event: Event) {
-        let Some(window) = desktop.window(id) else {
+        let Some(surface) = desktop.window(id) else {
             return;
         };
         match self.windows.get_mut(&id) {
-            Some(AppWindow::Host(host_window)) => {
-                let next = host_window.event(event, window);
-                let requests = host_window.take_requests();
+            Some(AppWindow::Window(window)) => {
+                let next = window.event(event, surface);
+                let requests = window.take_requests();
                 if next == Next::Close {
                     self.close(desktop, id);
                 }
                 self.window_requests(desktop, requests);
             }
             Some(AppWindow::Picker(picker)) => {
-                let next = picker.event(event, window);
+                let next = picker.event(event, surface);
                 self.picker_next(desktop, id, next);
             }
             None => {}
@@ -608,13 +610,13 @@ impl Client {
         self.connection_events(desktop);
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for id in ids {
-            let (Some(AppWindow::Host(host_window)), Some(window)) =
+            let (Some(AppWindow::Window(window)), Some(surface)) =
                 (self.windows.get_mut(&id), desktop.window(id))
             else {
                 continue;
             };
-            let next = host_window.woken(window);
-            let requests = host_window.take_requests();
+            let next = window.woken(surface);
+            let requests = window.take_requests();
             if next == Next::Close {
                 self.close(desktop, id);
             }
@@ -633,13 +635,7 @@ impl Client {
             if events.is_empty() {
                 continue;
             }
-            let showing: Vec<WindowId> = (self.opened.iter())
-                .filter(|id| match self.windows.get(id) {
-                    Some(AppWindow::Host(window)) => Rc::ptr_eq(window.connection(), connection),
-                    _ => false,
-                })
-                .copied()
-                .collect();
+            let showing = self.windows_showing(connection);
             // Every Window hears the states; the first one also gets the
             // questions.
             let states: Vec<_> = (events.iter())
@@ -649,7 +645,7 @@ impl Client {
                 })
                 .collect();
             for (n, id) in showing.iter().enumerate() {
-                let (Some(AppWindow::Host(window)), Some(surface)) =
+                let (Some(AppWindow::Window(window)), Some(surface)) =
                     (self.windows.get_mut(id), desktop.window(*id))
                 else {
                     continue;
@@ -661,6 +657,18 @@ impl Client {
                 window.connection_events(mine, surface);
             }
         }
+    }
+
+    /// The Windows that show `connection`'s Host, in the order they
+    /// opened.
+    fn windows_showing(&self, connection: &Rc<HostConnection>) -> Vec<WindowId> {
+        (self.opened.iter())
+            .filter(|id| match self.windows.get(id) {
+                Some(AppWindow::Window(window)) => Rc::ptr_eq(window.connection(), connection),
+                _ => false,
+            })
+            .copied()
+            .collect()
     }
 
     /// The Connection to `host`: the one open, else a new one.
@@ -688,31 +696,30 @@ impl Client {
         let name = host.name.clone();
         let connection = self.connection_to(host);
         let core = self.core.as_ref().expect("the Client has started");
-        let window = desktop.window(id).expect("checked above");
+        let surface = desktop.window(id).expect("checked above");
         // Drawn in the Host's own Theme from its first frame.
         let look = match &self.config {
             Some(config) => Look::for_host(config.config(), config.themes(), &name),
             None => self.look.clone(),
         };
-        let mut host_window = match saved {
-            Some(saved) => Window::restore(core, connection, saved, (self.fonts)(), &look, window),
-            None => Window::open(core, connection, (self.fonts)(), &look, window),
+        let mut window = match saved {
+            Some(saved) => Window::restore(core, connection, saved, (self.fonts)(), &look, surface),
+            None => Window::open(core, connection, (self.fonts)(), &look, surface),
         };
         if let Some(config) = &self.config {
-            host_window.configure(config, window);
+            window.configure(config, surface);
         }
-        host_window.use_recent_list(
+        window.use_recent_list(
             self.recent
                 .get_or_insert_with(RecentList::at_default_path)
                 .clone(),
         );
-        host_window.use_recipe_approvals(
+        window.use_recipe_approvals(
             self.approvals
                 .get_or_insert_with(RecipeApprovals::at_default_path)
                 .clone(),
         );
-        self.windows
-            .insert(id, AppWindow::Host(Box::new(host_window)));
+        self.windows.insert(id, AppWindow::Window(Box::new(window)));
         self.hosts.insert(name, id);
         self.opened.push(id);
         self.kept = None;
@@ -781,11 +788,12 @@ impl Client {
     /// window it leaves with nothing to show closes.
     fn recipe_answered(&mut self, desktop: &mut dyn Desktop, opening: u64, answer: RecipeAnswer) {
         let mut empty = Vec::new();
-        for (&id, window) in &mut self.windows {
-            let (AppWindow::Host(host_window), Some(surface)) = (window, desktop.window(id)) else {
+        for (&id, app_window) in &mut self.windows {
+            let (AppWindow::Window(window), Some(surface)) = (app_window, desktop.window(id))
+            else {
                 continue;
             };
-            if host_window.recipe_answered(opening, answer, surface) {
+            if window.recipe_answered(opening, answer, surface) {
                 empty.push(id);
             }
         }
@@ -834,7 +842,7 @@ impl Client {
         let choices = self.host_choices();
         let mut others: Vec<Host> = self
             .windows()
-            .map(|(_, host_window)| host_window.host().clone())
+            .map(|(_, window)| window.host().clone())
             .collect();
         others.sort_by(|a, b| a.name.cmp(&b.name));
         let mut hosts: Vec<PaletteHost> = Vec::new();
@@ -863,9 +871,9 @@ impl Client {
     /// offer follow the Hosts' windows and the config file.
     fn picker_choices_changed(&mut self, desktop: &mut dyn Desktop) {
         let hosts = self.palette_hosts();
-        for window in self.windows.values_mut() {
-            if let AppWindow::Host(host_window) = window {
-                host_window.set_hosts(hosts.clone());
+        for app_window in self.windows.values_mut() {
+            if let AppWindow::Window(window) = app_window {
+                window.set_hosts(hosts.clone());
             }
         }
         let Some(id) = self.picker else {
@@ -899,32 +907,24 @@ impl Client {
         };
         desktop.close_window(id);
         match window {
-            AppWindow::Host(host_window) => {
+            AppWindow::Window(window) => {
                 self.hosts.retain(|_, window| *window != id);
                 self.opened.retain(|window| *window != id);
                 if self.opened.is_empty() {
                     // Closing the last window quits neno: it comes back
                     // next time, unless its last Tab was closed.
-                    let saved = host_window.saved();
+                    let saved = window.saved();
                     self.kept = (!saved.tabs.is_empty()).then_some(saved);
                 }
                 // The Host's Connection goes with the last Window that
                 // shows it, once its Sessions have detached.
-                let host = host_window.host().name.clone();
-                let shown_elsewhere = self.windows.values().any(|window| match window {
-                    AppWindow::Host(other) => {
-                        Rc::ptr_eq(other.connection(), host_window.connection())
-                    }
-                    AppWindow::Picker(_) => false,
-                });
-                let disconnect = match shown_elsewhere {
-                    true => None,
-                    false => self
-                        .connections
-                        .remove(&host)
+                let connection = window.connection();
+                let disconnect = match self.windows_showing(connection).is_empty() {
+                    false => None,
+                    true => (self.connections.remove(connection.name()))
                         .map(|connection| connection.core_connection()),
                 };
-                self.closing.push(host_window.close(disconnect));
+                self.closing.push(window.close(disconnect));
                 self.picker_choices_changed(desktop);
             }
             AppWindow::Picker(_) => self.picker = None,
@@ -961,7 +961,7 @@ impl Client {
             eprintln!("neno: the Theme file isn't applied: {problem}");
         }
         for (id, window) in &mut self.windows {
-            if let (AppWindow::Host(host_window), Some(surface)) = (window, desktop.window(*id)) {
+            if let (AppWindow::Window(host_window), Some(surface)) = (window, desktop.window(*id)) {
                 host_window.configure(config, surface);
             }
         }

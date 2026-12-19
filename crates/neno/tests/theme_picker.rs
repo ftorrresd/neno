@@ -91,13 +91,13 @@ fn open_picker(window: &mut Window) {
 
 /// The box's prompt line, while it asks for a value.
 fn prompt(window: &Window) -> Option<String> {
-    let picker = window.connection().ui().picker()?;
+    let picker = window.host_window().ui().picker()?;
     picker.prompt().map(str::to_owned)
 }
 
 /// The box's rows, as `title (detail)`.
 fn rows(window: &Window) -> Vec<String> {
-    let picker = window.connection().ui().picker().expect("the box");
+    let picker = window.host_window().ui().picker().expect("the box");
     let rows = picker.items().iter().map(|item| match &item.detail {
         Some(detail) => format!("{} ({detail})", item.title),
         None => item.title.clone(),
@@ -106,20 +106,20 @@ fn rows(window: &Window) -> Vec<String> {
 }
 
 fn highlighted(window: &Window) -> String {
-    let picker = window.connection().ui().picker().expect("the box");
+    let picker = window.host_window().ui().picker().expect("the box");
     picker.items()[picker.selected().expect("a row is highlighted")]
         .title
         .clone()
 }
 
 fn is_open(window: &Window) -> bool {
-    window.connection().ui().picker().is_some()
+    window.host_window().ui().picker().is_some()
 }
 
 /// The terminal's top-left pixel (padding: its background), below the
 /// title bar.
 fn corner(window: &mut Window) -> u32 {
-    let area = window.connection_mut().layout().terminal;
+    let area = window.host_window_mut().layout().terminal;
     window.surface.screen[(area.y * window.surface.size.0 + area.x) as usize]
 }
 

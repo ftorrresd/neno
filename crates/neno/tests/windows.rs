@@ -291,7 +291,7 @@ impl App {
     /// What Host `id`'s window shows.
     fn shown(&self, id: WindowId) -> String {
         self.client
-            .connection(id)
+            .window(id)
             .map(|c| c.shown_text())
             .unwrap_or_default()
     }
@@ -385,7 +385,7 @@ fn a_host_chosen_in_the_picker_gets_the_pickers_window() {
 
     assert!(app.client.picker_window().is_none());
     assert_eq!(app.client.host_window("lab"), Some(id));
-    assert_eq!(app.client.connection(id).unwrap().host().name, "lab");
+    assert_eq!(app.client.window(id).unwrap().host().name, "lab");
     assert_eq!(app.surface(id).title, "lab — neno");
     app.wait_for_prompt(id);
     assert_eq!(app.client.window_count(), 1);
@@ -507,7 +507,7 @@ fn the_command_palette_opens_the_host_picker() {
 
 /// Host window `id`'s palette rows of Hosts, as `title (detail)`.
 fn palette_hosts(app: &App, id: WindowId) -> Vec<String> {
-    let picker = app.client.connection(id).unwrap().ui().picker().unwrap();
+    let picker = app.client.window(id).unwrap().ui().picker().unwrap();
     picker
         .items()
         .iter()
@@ -524,7 +524,7 @@ fn palette_choose_host(app: &mut App, id: WindowId, query: &str, host: &str) {
     app.event(id, Event::Key(ctrl_shift('p')));
     app.type_text(id, query);
     loop {
-        let picker = app.client.connection(id).unwrap().ui().picker().unwrap();
+        let picker = app.client.window(id).unwrap().ui().picker().unwrap();
         let selected = &picker.items()[picker.selected().unwrap()];
         if selected.group.as_deref() == Some("Hosts") && selected.title == host {
             break;
@@ -626,7 +626,7 @@ fn the_add_host_form_writes_the_host_into_the_config_file_and_connects() {
     );
     // And the picker's window is newbox's now.
     assert_eq!(app.client.host_window("newbox"), Some(id));
-    assert_eq!(app.client.connection(id).unwrap().host().port, Some(2200));
+    assert_eq!(app.client.window(id).unwrap().host().port, Some(2200));
     app.wait_for_prompt(id);
 }
 
