@@ -220,3 +220,68 @@ fn a_restored_alternate_screen_resizes_like_the_original() {
         original.semantic_digest().unwrap()
     );
 }
+
+/// Found by fuzzing (`crates/neno-fuzz`, target `terminal`, input
+/// `replica-after-growing-over-the-restored-screen-and-shrinking`): a
+/// restored snapshot left libghostty-vt's viewport pin on the row at the top
+/// of the screen it was taken of. Once the screen grew over that row and was
+/// cleared, shrinking it kept the blank row with the pin and pushed the rows
+/// above into the scrollback, where the worker's terminal trimmed them.
+#[test]
+fn a_restored_terminal_that_grows_and_shrinks_trims_like_the_original() {
+    let mut original = Terminal::new(80, 3).unwrap();
+    original.write(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+    let mut restored =
+        Terminal::from_snapshot(&original.snapshot().unwrap(), &TerminalOptions::default())
+            .unwrap();
+
+    for terminal in [&mut original, &mut restored] {
+        terminal.resize(80, 10).unwrap();
+        terminal.write(b"\x1b[H\x1b[J");
+        terminal.resize(80, 5).unwrap();
+    }
+
+    assert_eq!(original.scrollback_rows(), 0);
+    assert_eq!(restored.scrollback_rows(), 0);
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+/// The same pin, left where a Client scrolled back to before it went down
+/// to the live screen again.
+#[test]
+fn a_terminal_scrolled_back_and_down_trims_like_one_that_never_scrolled() {
+    let mut original = Terminal::new(80, 3).unwrap();
+    let mut scrolled = Terminal::new(80, 3).unwrap();
+    for terminal in [&mut original, &mut scrolled] {
+        terminal.write(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+    }
+    scrolled.scroll_viewport(-1);
+    scrolled.scroll_viewport_to_bottom();
+
+    for terminal in [&mut original, &mut scrolled] {
+        terminal.resize(80, 10).unwrap();
+        terminal.write(b"\x1b[H\x1b[J");
+        terminal.resize(80, 5).unwrap();
+    }
+
+    assert_eq!(scrolled.scrollback_rows(), 0);
+    assert_eq!(
+        scrolled.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+/// Parking the pin leaves a viewport that is scrolled back where it is.
+#[test]
+fn a_resize_keeps_a_scrolled_back_viewport_scrolled_back() {
+    let mut terminal = Terminal::new(80, 3).unwrap();
+    terminal.write(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
+    terminal.scroll_viewport(-2);
+
+    terminal.resize(70, 3).unwrap();
+
+    assert!(!terminal.viewport_at_bottom());
+}

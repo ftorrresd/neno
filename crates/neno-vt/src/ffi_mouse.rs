@@ -109,10 +109,11 @@ unsafe extern "C" {
 pub type GhosttyTerminalScrollViewportTag = c_int;
 pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM: GhosttyTerminalScrollViewportTag = 1;
 pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA: GhosttyTerminalScrollViewportTag = 2;
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW: GhosttyTerminalScrollViewportTag = 3;
 
 /// `GhosttyTerminalScrollViewportValue`: a 16-byte union (its largest
-/// member is `uint64_t _padding[2]`) of which only `intptr_t delta`, at
-/// offset 0, is used here.
+/// member is `uint64_t _padding[2]`) of which only `intptr_t delta` and
+/// `size_t row`, both at offset 0, are used here (a row in `delta`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GhosttyTerminalScrollViewportValue {

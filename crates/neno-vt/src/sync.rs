@@ -22,7 +22,7 @@ use std::fmt;
 use sha2::{Digest as _, Sha256};
 
 use crate::alloc::rust_allocator;
-use crate::{Error, Terminal, TerminalOptions, check, ffi, vec_writer};
+use crate::{Error, Terminal, TerminalOptions, check, ffi, ffi_mouse, vec_writer};
 
 /// A SHA-256 digest of what a terminal shows: its size, the active screen
 /// with its scrollback, text, styles, hyperlinks and wrapped lines, the
@@ -120,7 +120,8 @@ impl Terminal {
         // SAFETY: `decoder` came from `ghostty_snapshot_decoder_new_buf` and
         // is freed once. A decoded terminal stays ours.
         unsafe { ffi::ghostty_snapshot_decoder_free(decoder) };
-        let terminal = result?;
+        let mut terminal = result?;
+        terminal.park_viewport_pin();
         let (cols, rows) = terminal.size();
         crate::check_size(cols, rows)?;
         // The scrollback limits are not part of a snapshot.
@@ -130,6 +131,47 @@ impl Terminal {
             options.scrollback_lines,
         )?;
         Ok(terminal)
+    }
+
+    /// Puts libghostty-vt's viewport pin back on the oldest row of the
+    /// scrollback, where it stays in a terminal whose viewport never moved,
+    /// such as a Session worker's. Does nothing while the viewport is
+    /// scrolled back, when the pin is the row at the top of the window.
+    ///
+    /// The pin is state no digest or snapshot shows, yet it changes what a
+    /// resize does: a terminal that loses rows drops blank rows at the
+    /// bottom of the screen instead of pushing them into the scrollback,
+    /// but never a row that holds a pin. A restored snapshot leaves the pin
+    /// on the first row of its screen's first page (the history is
+    /// prepended above it), and scrolling back and down again leaves it
+    /// where the viewport was; once the screen grows over that row, a
+    /// later shrink puts blank rows into the scrollback that the worker's
+    /// terminal trimmed. So every restore and resize parks it first.
+    ///
+    /// libghostty-vt has no call that moves the pin itself: scrolling to row
+    /// 1 pins the viewport there, one row up moves that pin onto row 0
+    /// (scrolling straight to row 0 or to the top doesn't move it), and
+    /// scrolling to the bottom leaves it there. With fewer than two rows of
+    /// scrollback this can't be done; then the pin is on the screen's first
+    /// rows, where a resize doesn't reach it unless the screen first grows
+    /// over a row of scrollback. Only the active screen's pin moves: the
+    /// primary screen's, restored while the alternate screen was active, is
+    /// parked by the first resize after the program leaves it.
+    pub(crate) fn park_viewport_pin(&mut self) {
+        if !self.viewport_at_bottom() || self.scrollback_rows() < 2 {
+            return;
+        }
+        let scroll = |tag, delta| {
+            let behavior = ffi_mouse::GhosttyTerminalScrollViewport {
+                tag,
+                value: ffi_mouse::GhosttyTerminalScrollViewportValue { delta, _rest: 0 },
+            };
+            // SAFETY: the handle is live; the value is passed by copy.
+            unsafe { ffi_mouse::ghostty_terminal_scroll_viewport(self.raw.as_ptr(), behavior) };
+        };
+        scroll(ffi_mouse::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW, 1);
+        scroll(ffi_mouse::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, -1);
+        scroll(ffi_mouse::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM, 0);
     }
 
     /// Bytes that recreate this terminal's active screen and its scrollback
