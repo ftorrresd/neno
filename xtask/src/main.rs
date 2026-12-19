@@ -96,9 +96,9 @@ commands:
                                    just the binary sizes
   ci release [--release-id ID | --tag TAG]
                                    package, check-release and smoke a release, then
-                                   copy what a GitHub release carries into
-                                   target/package/ID.published (neno-linux-x86_64);
-                                   a release tag v<version> gives the ID <version>
+                                   copy the executables a GitHub release carries
+                                   into DIR.published beside its directory; a
+                                   release tag v<version> gives the ID <version>
                                    and must name the workspace's version
   ci display [--test NAME]...      the display tests (or those named): neno-platform's
                                    smoke tests (keys, layouts, compose, IME, clipboard

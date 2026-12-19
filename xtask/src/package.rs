@@ -62,13 +62,12 @@ pub const ARTIFACTS: &[&str] = &[
 /// What a GitHub release carries: each published artifact under its
 /// published name, `<program>-<os>-<arch>` (`.exe` on Windows), with no
 /// version, so that `releases/latest/download/<name>` never changes.
-/// `install.sh` downloads the Client by this name.
 pub const PUBLISHED: &[(&str, &str)] = &[("neno", "neno-linux-x86_64")];
 
 /// Copies the release `dir`'s published artifacts into `<dir>.published/`
 /// (emptied first) under their published names, executable by all.
 /// Returns that directory.
-pub fn publish(dir: &Path) -> Result<PathBuf, String> {
+fn publish(dir: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
 
     let out = PathBuf::from(format!("{}.published", dir.display()));
@@ -101,27 +100,26 @@ pub fn ci_release(args: &[&str]) -> Result<(), String> {
 /// becomes its Release ID (see [`tagged_release_id`]), checked against
 /// the workspace's `version`.
 fn package_args(args: &[&str], version: &str) -> Result<Vec<String>, String> {
-    let mut out: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    let Some(tag) = option_value(args, "--tag").first().copied() else {
-        return Ok(out);
+    let mut rewritten: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let Some(at) = args.iter().position(|arg| *arg == "--tag") else {
+        return Ok(rewritten);
     };
+    let tag = args
+        .get(at + 1)
+        .ok_or("--tag needs a release tag (v<version>)")?;
     if !option_value(args, "--release-id").is_empty() {
         return Err("give --tag or --release-id, not both".to_owned());
     }
     let id = tagged_release_id(tag, version)?;
-    let at = out
-        .iter()
-        .position(|arg| arg == "--tag")
-        .unwrap_or_default();
-    out.splice(at..at + 2, ["--release-id".to_owned(), id]);
-    Ok(out)
+    rewritten.splice(at..at + 2, ["--release-id".to_owned(), id]);
+    Ok(rewritten)
 }
 
 /// The Release ID of the release tag `tag` (`v<version>`), which must name
 /// the workspace's `version`, build metadata aside: a tag pushed before
 /// Cargo.toml's version was bumped would publish binaries that report
 /// another version than their tag's.
-pub fn tagged_release_id(tag: &str, version: &str) -> Result<String, String> {
+fn tagged_release_id(tag: &str, version: &str) -> Result<String, String> {
     let id = crate::compat::release_id_of_tag(tag).ok_or_else(|| {
         format!("{tag:?} is not a release tag (v<MAJOR>.<MINOR>.<PATCH>[-pre][+build])")
     })?;
@@ -1354,6 +1352,21 @@ mod tests {
         assert!(package_args(&["--tag", "v1.2.4"], "1.2.3").is_err());
     }
 
+    #[test]
+    fn ci_release_refuses_a_tag_without_a_value() {
+        for args in [&["--tag"][..], &["--tag", ""], &["--tag", "--out", "x"]] {
+            assert!(package_args(args, "1.2.3").is_err(), "{args:?}");
+        }
+    }
+
+    /// The names of the files in `dir`.
+    fn names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
     /// A release directory with every artifact, each holding its own name.
     fn release_dir(root: &Path) -> PathBuf {
         let dir = root.join("1.2.3");
@@ -1372,11 +1385,7 @@ mod tests {
         let published = publish(&release_dir(root.path())).unwrap();
 
         assert_eq!(published, root.path().join("1.2.3.published"));
-        let names: Vec<String> = std::fs::read_dir(&published)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(names, ["neno-linux-x86_64"]);
+        assert_eq!(names(&published), ["neno-linux-x86_64"]);
         let client = published.join("neno-linux-x86_64");
         assert_eq!(std::fs::read_to_string(&client).unwrap(), "neno bytes");
         let mode = std::fs::metadata(&client).unwrap().permissions().mode();
@@ -1394,11 +1403,7 @@ mod tests {
 
         let published = publish(&dir).unwrap();
 
-        let names: Vec<String> = std::fs::read_dir(&published)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(names, ["neno-linux-x86_64"]);
+        assert_eq!(names(&published), ["neno-linux-x86_64"]);
         assert_eq!(
             std::fs::read_to_string(published.join("neno-linux-x86_64")).unwrap(),
             "neno bytes"
