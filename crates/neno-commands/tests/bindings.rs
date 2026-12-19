@@ -86,7 +86,7 @@ fn every_default_shortcut_runs_its_command() {
         ("Ctrl+Shift+W", "tab.close"),
         ("Ctrl+PageDown", "tab.next"),
         ("Ctrl+PageUp", "tab.previous"),
-        ("Ctrl+Shift+N", "host.choose"),
+        ("Ctrl+Shift+H", "host.choose"),
         ("Ctrl+Shift+C", "clipboard.copy"),
         ("Ctrl+Shift+V", "clipboard.paste"),
     ] {

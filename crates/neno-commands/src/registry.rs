@@ -491,7 +491,7 @@ fn builtin_commands() -> Vec<Command> {
             .when(InTab)
             .with_default_key(key("Ctrl+PageUp")),
         Command::new(id(ids::HOST_CHOOSE), "Open host picker")
-            .with_default_key(key("Ctrl+Shift+N")),
+            .with_default_key(key("Ctrl+Shift+H")),
         Command::new(id(ids::APP_QUIT), "Quit neno").with_default_key(key("Ctrl+Shift+Q")),
         Command::new(id(ids::CLIPBOARD_COPY), "Copy")
             .when(InTab)

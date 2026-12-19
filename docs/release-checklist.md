@@ -107,8 +107,9 @@ on X11 nothing happens, a known winit gap). Super+Left/Right tiling works
 
 With the window open, run `neno --connect testhost` again in another
 terminal: no second window; the first one comes to the front (GNOME X11,
-KDE X11) or asks for attention (Wayland). Ctrl+Shift+N opens the Host picker;
-choosing `otherhost` opens its own window (ticket 26).
+KDE X11) or asks for attention (Wayland). Ctrl+Shift+H opens the Host picker
+inside the window; choosing `otherhost` adds a Tab of it there, under a
+header of its own (ticket 26; many-hosts-per-window 02).
 
 ### S5. Scale
 

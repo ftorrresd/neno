@@ -111,7 +111,7 @@ fn default_keys_are_the_mvp_shortcuts_plus_ctrl_shift_p_for_the_palette() {
         ("tab.close", "Ctrl+Shift+W"),
         ("tab.next", "Ctrl+PageDown"),
         ("tab.previous", "Ctrl+PageUp"),
-        ("host.choose", "Ctrl+Shift+N"),
+        ("host.choose", "Ctrl+Shift+H"),
         ("app.quit", "Ctrl+Shift+Q"),
         ("clipboard.copy", "Ctrl+Shift+C"),
         ("clipboard.paste", "Ctrl+Shift+V"),

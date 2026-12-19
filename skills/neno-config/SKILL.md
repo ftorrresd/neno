@@ -166,7 +166,7 @@ A key runs one command. To give a command a key that another command has by defa
 ```toml config.toml
 [keys]
 "host.choose" = "Ctrl+Shift+T"
-"tab.new" = "Ctrl+Shift+N"
+"tab.new" = "Ctrl+Shift+H"
 ```
 
 - Write each command ID in quotes, as above; neno writes the table that way too.
