@@ -352,7 +352,7 @@ fn commands_that_need_the_host_are_disabled_while_it_is_not_connected() {
         "{rows:?}"
     );
     assert!(
-        rows.contains(&"Open host picker (Ctrl+Shift+N)".to_owned()),
+        rows.contains(&"Open host picker (Ctrl+Shift+H)".to_owned()),
         "{rows:?}"
     );
     assert!(rows.contains(&"Theme…".to_owned()), "{rows:?}");

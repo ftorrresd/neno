@@ -12,7 +12,7 @@ use neno_vt::Mods;
 
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Next, Window, login, releases};
+use super::{Next, Window, releases};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
@@ -65,6 +65,9 @@ impl Window {
 
     /// Does what the widgets ask.
     fn ui_action(&mut self, action: UiAction, surface: &mut dyn Surface) -> Next {
+        if self.host_picker_action(&action, surface) {
+            return Next::Open;
+        }
         match action {
             UiAction::StartMove => surface.drag_window(),
             UiAction::StartResize(direction) => surface.drag_resize_window(direction),
@@ -79,6 +82,12 @@ impl Window {
             UiAction::CloseTab(id) => return self.close_tab(id, surface),
             UiAction::RenameTab(id) => self.start_rename(id, surface),
             UiAction::NewTab => self.open_new_tab(surface),
+            UiAction::NewTabIn(group) => {
+                let host = self.shown_hosts.iter().find(|h| h.group == group);
+                if let Some(connection) = host.map(|h| h.connection.clone()) {
+                    self.open_tab_on(connection, surface);
+                }
+            }
             UiAction::OpenNewTabMenu(below) => self.open_new_tab_menu(below, surface),
             UiAction::DialogPressed(button) => {
                 self.dialog_pressed(button, surface);
@@ -111,12 +120,10 @@ impl Window {
                 id: releases::LOGOUT_BANNER,
                 action: releases::DETAILS,
             } => self.show_lost_sessions(surface),
-            UiAction::BannerAction {
-                id: login::CONNECTION_BANNER,
-                action,
-            } => self.connection_banner_action(action, surface),
             UiAction::BannerAction { id, action } => {
-                self.drop_banner_action(id, action, surface);
+                if !self.host_banner_action(id, action, surface) {
+                    self.drop_banner_action(id, action, surface);
+                }
             }
             UiAction::ToastAction { id, action } => {
                 self.transfer_toast_action(id, action);

@@ -1,6 +1,15 @@
 //! neno's own title bar (ADR 0015) with the Tabs in it: the Tabs on the
-//! left, the new-tab button and its menu, a drag area showing the Host
-//! and its Connection state, and the window buttons on the right.
+//! left, the new-tab button and its menu, a drag area, and the window
+//! buttons on the right.
+//!
+//! A Window holds Tabs of many Hosts (ADR 0020): each Host's Tabs are a
+//! group ([`TabGroup`]) that follows a header with the Host's name, its
+//! Connection state, an Alert mark when any of its Tabs has one, and a
+//! "+" for a new Tab on that Host. A header is shown before the first
+//! visible Tab of each group, also when one Host's Tabs are all there is.
+//! Until the first Tab, the drag area shows the Host and its state
+//! instead ([`TitleBar::new`], [`TitleBar::set_status`]), as it does in a
+//! bar without groups.
 //!
 //! Layout is arithmetic on the window width and scale factor alone (Tabs
 //! share the width equally; text never decides a size), so hit-testing
@@ -33,6 +42,12 @@ const WINDOW_BUTTON: f64 = 40.0;
 /// The close box inside a Tab, and its distance from the Tab's right end.
 const TAB_CLOSE: f64 = 18.0;
 const TAB_CLOSE_INSET: f64 = 6.0;
+/// A Host group's header, before its Tabs: this wide when there is room,
+/// down to `HEADER_MIN` before the Tabs overflow.
+const HEADER: f64 = 184.0;
+const HEADER_MIN: f64 = 72.0;
+/// The header's "+" at its right end.
+const HEADER_NEW_TAB: f64 = 24.0;
 
 /// One Tab as the title bar shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +60,8 @@ pub struct TabItem {
     pub alert: bool,
     /// Another Client holds Control: this Tab is read-only.
     pub read_only: bool,
+    /// The Host group it belongs to ([`TabGroup::id`]); `None`: none.
+    pub group: Option<GroupId>,
 }
 
 impl TabItem {
@@ -55,7 +72,14 @@ impl TabItem {
             title: title.into(),
             alert: false,
             read_only: false,
+            group: None,
         }
+    }
+
+    /// The same Tab in the Host group `group`.
+    pub fn in_group(mut self, group: impl Into<GroupId>) -> TabItem {
+        self.group = Some(group.into());
+        self
     }
 
     /// The same Tab with or without an Alert marker.
@@ -71,6 +95,61 @@ impl TabItem {
     }
 }
 
+/// The Client's identifier for a Host group of the Tab row
+/// ([`TabGroup`]), which its Tabs name and hits hand back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(pub u64);
+
+impl From<u64> for GroupId {
+    fn from(id: u64) -> GroupId {
+        GroupId(id)
+    }
+}
+
+/// One Host's Tabs as the title bar heads them: the Host's name and its
+/// Connection state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabGroup {
+    /// The Client's identifier for the group, which its Tabs name
+    /// ([`TabItem::in_group`]) and hits hand back.
+    pub id: GroupId,
+    /// The Host's name as the user sees it.
+    pub name: String,
+    /// Its Connection state ("connecting"), or nothing while connected.
+    pub status: Option<String>,
+}
+
+impl TabGroup {
+    /// A group headed by `name`, connected.
+    pub fn new(id: impl Into<GroupId>, name: impl Into<String>) -> TabGroup {
+        TabGroup {
+            id: id.into(),
+            name: name.into(),
+            status: None,
+        }
+    }
+
+    /// The same group with this Connection state, or none.
+    pub fn with_status(mut self, status: Option<String>) -> TabGroup {
+        self.status = status;
+        self
+    }
+
+    /// What its header says after the name: "· connecting", or nothing
+    /// while connected.
+    pub fn status_text(&self) -> Option<String> {
+        self.status.as_ref().map(|status| format!("· {status}"))
+    }
+
+    /// Its header as one line: the name, then the status.
+    pub fn header(&self) -> String {
+        match self.status_text() {
+            Some(status) => format!("{} {status}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
 /// A part of the title bar under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TitleBarHit {
@@ -82,6 +161,10 @@ pub enum TitleBarHit {
     NewTab,
     /// The new-tab menu button (detached and Interrupted Sessions).
     NewTabMenu,
+    /// A Host group's header (by group id): drags the window.
+    GroupHeader(GroupId),
+    /// A Host group's "+": a new Tab on that Host.
+    GroupNewTab(GroupId),
     /// Shows Tabs hidden on the left.
     ScrollLeft,
     /// Shows Tabs hidden on the right.
@@ -102,6 +185,7 @@ pub enum TitleBarHit {
 pub struct TitleBar {
     host: String,
     status: Option<String>,
+    groups: Vec<TabGroup>,
     tabs: Vec<TabItem>,
     active: Option<u64>,
     scroll: usize,
@@ -118,6 +202,7 @@ impl TitleBar {
         TitleBar {
             host: host.into(),
             status: None,
+            groups: Vec::new(),
             tabs: Vec::new(),
             active: None,
             scroll: 0,
@@ -148,6 +233,22 @@ impl TitleBar {
     /// or nothing.
     pub fn set_status(&mut self, status: Option<String>) {
         self.status = status;
+    }
+
+    /// The Host groups the Tabs belong to.
+    pub fn groups(&self) -> &[TabGroup] {
+        &self.groups
+    }
+
+    /// Replaces the Host groups. Tabs name theirs
+    /// ([`TabItem::in_group`]); a group without Tabs isn't shown.
+    pub fn set_groups(&mut self, groups: Vec<TabGroup>) {
+        self.groups = groups;
+    }
+
+    /// Whether any Tab of group `id` has an Alert: its header is marked.
+    pub fn group_alert(&self, id: GroupId) -> bool {
+        self.tabs.iter().any(|t| t.group == Some(id) && t.alert)
     }
 
     /// The Tabs, left to right.
@@ -241,38 +342,80 @@ impl TitleBar {
         let maximize = Rect::new(buttons_x + button_w, 0, button_w, height);
         let close = Rect::new(buttons_x + 2 * button_w, 0, button_w, height);
 
-        // Tabs from the left.
+        // Tabs from the left, each group's after its header.
         let n = self.tabs.len();
         let left = p(LEFT_PAD);
         let reserved = p(LEFT_PAD) + p(NEW_TAB) + p(NEW_TAB_MENU) + p(DRAG_MIN);
         let avail = buttons_x.saturating_sub(reserved);
-        let (tab_w, visible, overflow) = if n == 0 {
-            (0, 0, false)
-        } else if n as u32 * p(TAB_MIN) <= avail {
-            let w = (avail / n as u32).clamp(p(TAB_MIN), p(TAB_MAX));
-            (w, n, false)
-        } else {
-            let inner = avail.saturating_sub(2 * p(SCROLL_BUTTON));
-            let k = (inner / p(TAB_MIN)).max(1) as usize;
-            let w = if k == 1 {
-                inner.max(p(TAB_SQUEEZED))
-            } else {
-                inner / k as u32
-            };
-            (w, k.min(n), true)
+        // Whether Tab `i` gets a header before it, shown from Tab `first`.
+        let heads = |i: usize, first: usize| {
+            self.headed(i) && (i == first || self.tabs[i].group != self.tabs[i - 1].group)
         };
-
-        let max_first = n - visible;
-        let mut first = self.scroll.min(max_first);
-        if self.follow_active
-            && let Some(a) = self.active_index()
-        {
-            if a < first {
-                first = a;
-            } else if a >= first + visible {
-                first = a + 1 - visible;
+        let headers = |range: std::ops::Range<usize>| {
+            let first = range.start;
+            range.filter(|&i| heads(i, first)).count() as u32
+        };
+        let all_headers = headers(0..n);
+        // Headers narrow before Tabs overflow.
+        let header_w = match all_headers {
+            0 => p(HEADER),
+            k => (avail.saturating_sub(n as u32 * p(TAB_MIN)) / k).clamp(p(HEADER_MIN), p(HEADER)),
+        };
+        let inner = avail.saturating_sub(2 * p(SCROLL_BUTTON));
+        // How many Tabs fit from Tab `first` on, at least one.
+        let fits = |first: usize| {
+            let mut used = 0;
+            let mut count = 0;
+            for i in first..n {
+                let cost = p(TAB_MIN) + if heads(i, first) { header_w } else { 0 };
+                if count > 0 && used + cost > inner {
+                    break;
+                }
+                used += cost;
+                count += 1;
             }
-        }
+            count
+        };
+        let overflow = n > 0 && all_headers * header_w + n as u32 * p(TAB_MIN) > avail;
+        let first = if overflow {
+            // The latest start from which the last Tab is still shown.
+            let mut max_first = n - 1;
+            while max_first > 0 && max_first - 1 + fits(max_first - 1) >= n {
+                max_first -= 1;
+            }
+            let mut first = self.scroll.min(max_first);
+            if self.follow_active
+                && let Some(a) = self.active_index()
+            {
+                if a < first {
+                    first = a;
+                } else if a >= first + fits(first) {
+                    first = a;
+                    while first > 0 && first - 1 + fits(first - 1) > a {
+                        first -= 1;
+                    }
+                }
+            }
+            first
+        } else {
+            0
+        };
+        let (tab_w, visible) = if n == 0 {
+            (0, 0)
+        } else if !overflow {
+            let w = (avail.saturating_sub(all_headers * header_w) / n as u32)
+                .clamp(p(TAB_MIN), p(TAB_MAX));
+            (w, n)
+        } else {
+            let k = fits(first);
+            let room = inner.saturating_sub(headers(first..first + k) * header_w);
+            let w = if k == 1 {
+                room.max(p(TAB_SQUEEZED))
+            } else {
+                room / k as u32
+            };
+            (w, k)
+        };
 
         let mut x = left;
         let mut scroll_left = None;
@@ -283,7 +426,22 @@ impl TitleBar {
         }
         let close_size = p(TAB_CLOSE);
         let mut tabs = Vec::with_capacity(visible);
-        for tab in &self.tabs[first..first + visible] {
+        let mut groups = Vec::new();
+        for (i, tab) in self.tabs.iter().enumerate().skip(first).take(visible) {
+            if heads(i, first)
+                && let Some(id) = tab.group
+            {
+                let rect = Rect::new(x, tab_top, header_w, tab_h);
+                let plus_w = p(HEADER_NEW_TAB);
+                let new_tab = Rect::new(
+                    (x + header_w).saturating_sub(plus_w + p(4.0)),
+                    tab_top,
+                    plus_w,
+                    tab_h,
+                );
+                groups.push(GroupSlot { id, rect, new_tab });
+                x += header_w;
+            }
             let rect = Rect::new(x, tab_top, tab_w, tab_h);
             let close = Rect::new(
                 (x + tab_w).saturating_sub(p(TAB_CLOSE_INSET) + close_size),
@@ -314,6 +472,7 @@ impl TitleBar {
             height,
             scale,
             tabs,
+            groups,
             first,
             scroll_left,
             scroll_right,
@@ -326,6 +485,17 @@ impl TitleBar {
             alert_left: hidden_alert(&self.tabs[..first]),
             alert_right: hidden_alert(&self.tabs[first + visible..]),
         }
+    }
+
+    /// Whether Tab `i` belongs to one of the groups (so headers apply).
+    fn headed(&self, i: usize) -> bool {
+        self.tabs[i]
+            .group
+            .is_some_and(|group| self.groups.iter().any(|g| g.id == group))
+    }
+
+    fn group(&self, id: GroupId) -> Option<&TabGroup> {
+        self.groups.iter().find(|g| g.id == id)
     }
 
     fn active_index(&self) -> Option<usize> {
@@ -349,6 +519,17 @@ pub struct TabSlot {
     pub close: Rect,
 }
 
+/// A visible Host group header's place in the bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSlot {
+    /// The group's id.
+    pub id: GroupId,
+    /// The whole header.
+    pub rect: Rect,
+    /// Its "+".
+    pub new_tab: Rect,
+}
+
 /// Where the title bar's parts are, in physical pixels.
 #[derive(Clone, Debug)]
 pub struct TitleBarLayout {
@@ -356,6 +537,7 @@ pub struct TitleBarLayout {
     height: u32,
     pub(crate) scale: f64,
     tabs: Vec<TabSlot>,
+    groups: Vec<GroupSlot>,
     first: usize,
     scroll_left: Option<Rect>,
     scroll_right: Option<Rect>,
@@ -383,6 +565,12 @@ impl TitleBarLayout {
     /// The visible Tabs, left to right.
     pub fn tabs(&self) -> &[TabSlot] {
         &self.tabs
+    }
+
+    /// The visible Host groups' headers, left to right (a group's header
+    /// shows again when its Tabs are scrolled to).
+    pub fn groups(&self) -> &[GroupSlot] {
+        &self.groups
     }
 
     /// The button that shows Tabs hidden on the left (only when Tabs
@@ -440,6 +628,14 @@ impl TitleBarLayout {
                 return Some(hit);
             }
         }
+        for group in &self.groups {
+            if group.new_tab.contains(x, y) {
+                return Some(TitleBarHit::GroupNewTab(group.id));
+            }
+            if group.rect.contains(x, y) {
+                return Some(TitleBarHit::GroupHeader(group.id));
+            }
+        }
         for tab in &self.tabs {
             if tab.rect.contains(x, y) {
                 if tab.rect.width >= px(TAB_MIN / 2.0, self.scale) && tab.close.contains(x, y) {
@@ -464,6 +660,8 @@ impl TitleBarLayout {
         match hit {
             TitleBarHit::Tab(id) => self.tabs.iter().find(|t| t.id == id).map(|t| t.rect),
             TitleBarHit::TabClose(id) => self.tabs.iter().find(|t| t.id == id).map(|t| t.close),
+            TitleBarHit::GroupHeader(id) => self.group_slot(id).map(|g| g.rect),
+            TitleBarHit::GroupNewTab(id) => self.group_slot(id).map(|g| g.new_tab),
             TitleBarHit::NewTab => Some(self.new_tab),
             TitleBarHit::NewTabMenu => Some(self.new_tab_menu),
             TitleBarHit::ScrollLeft => self.scroll_left,
@@ -473,6 +671,12 @@ impl TitleBarLayout {
             TitleBarHit::Close => Some(self.close),
             TitleBarHit::DragArea => Some(self.drag),
         }
+    }
+}
+
+impl TitleBarLayout {
+    fn group_slot(&self, id: GroupId) -> Option<&GroupSlot> {
+        self.groups.iter().find(|g| g.id == id)
     }
 }
 
@@ -646,6 +850,64 @@ impl TitleBar {
                 );
             }
         }
+        for slot in &layout.groups {
+            let Some(group) = self.group(slot.id) else {
+                continue;
+            };
+            // A divider before a header that follows Tabs.
+            if slot.rect.x > layout.tabs.first().map_or(0, |t| t.rect.x) {
+                let h = slot.rect.height * 2 / 3;
+                let y = slot.rect.y + (slot.rect.height - h) / 2;
+                paint::fill(frame, Rect::new(slot.rect.x, y, t, h), c.tab_divider, clip);
+            }
+            let mut x = slot.rect.x + p(10.0);
+            let (_, cy) = centre(slot.rect);
+            if self.group_alert(slot.id) {
+                alert_dot(
+                    painter,
+                    frame,
+                    x as f32 + 3.5 * painter.scale() as f32,
+                    cy,
+                    c,
+                    clip,
+                );
+                x += p(13.0);
+            }
+            let end = slot.new_tab.x.saturating_sub(p(2.0));
+            let room = Rect::new(x, slot.rect.y, end.saturating_sub(x), slot.rect.height);
+            let used = painter.text_in(
+                frame,
+                room,
+                &group.name,
+                TextStyle::bold(text(c.title_bar_text)),
+                clip.intersect(room),
+            );
+            if let Some(status) = group.status_text() {
+                let gap = p(6.0);
+                let rest = Rect::new(
+                    room.x + used + gap,
+                    room.y,
+                    room.width.saturating_sub(used + gap),
+                    room.height,
+                );
+                if rest.width > p(24.0) {
+                    painter.text_in(
+                        frame,
+                        rest,
+                        &status,
+                        TextStyle::plain(c.title_bar_dim),
+                        clip.intersect(rest),
+                    );
+                }
+            }
+            button_bg(
+                frame,
+                TitleBarHit::GroupNewTab(slot.id),
+                slot.new_tab,
+                false,
+            );
+            plus(painter, frame, slot.new_tab, 9.0, icon, clip);
+        }
         button_bg(frame, TitleBarHit::NewTab, layout.new_tab, false);
         plus(painter, frame, layout.new_tab, 11.0, icon, clip);
         button_bg(frame, TitleBarHit::NewTabMenu, layout.new_tab_menu, false);
@@ -659,7 +921,8 @@ impl TitleBar {
             clip,
         );
 
-        // The Host and its Connection state in the drag area.
+        // The Host and its Connection state in the drag area, unless the
+        // headers show them.
         let pad = p(12.0);
         let drag = layout.drag;
         let room = Rect::new(
@@ -668,7 +931,7 @@ impl TitleBar {
             drag.width.saturating_sub(2 * pad),
             layout.height - tab_top,
         );
-        if room.width > 0 {
+        if room.width > 0 && layout.groups.is_empty() {
             let host_style = TextStyle::bold(text(c.title_bar_text));
             let used = painter.text_in(frame, room, &self.host, host_style, clip);
             if let Some(status) = &self.status {

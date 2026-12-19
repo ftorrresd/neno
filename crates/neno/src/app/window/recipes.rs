@@ -1,8 +1,9 @@
-//! A Recipe's part on this window's Host (ADR 0017): the Client hands each
-//! Host window its Tabs ([`Window::open_recipe`]); the window finds or
-//! creates their Sessions once its Host is connected, then opens a Tab for
-//! each, in Recipe order after the Tabs already open, and shows the Tab to
-//! focus.
+//! A Recipe's parts in this window (ADR 0017): the Client hands a window
+//! showing each Host the Recipe uses (else a new one) that Host's Tabs
+//! ([`Window::open_recipe`]), with the Host's Connection; the window finds
+//! or creates their Sessions once that Host is connected, then opens a Tab
+//! for each, in Recipe order after the Host's Tabs already open, and shows
+//! the Tab to focus.
 //!
 //! - **Waiting.** A part handed over while the Host isn't connected yet
 //!   waits for it (the window shows its connection state meanwhile), and
@@ -46,7 +47,10 @@ use tokio::task::AbortHandle;
 
 use super::super::approvals::RecipeApprovals;
 
+use std::rc::Rc;
+
 use super::super::core::{HostLink, Message};
+use super::super::host_connection::{HostConnection, HostName};
 use super::super::surface::Surface;
 use super::dialogs::OpenDialog;
 use super::tabs::Start;
@@ -70,10 +74,12 @@ pub enum RecipeAnswer {
     Cancel,
 }
 
-/// A Recipe's part on the window's Host: waiting for the Host, for the
-/// user's approval, or under way.
+/// A Recipe's part on one Host in the window: waiting for the Host, for
+/// the user's approval, or under way.
 pub(super) struct RecipePart {
     number: u64,
+    /// The Host's Connection.
+    host: Rc<HostConnection>,
     /// The app's opening of the Recipe this part belongs to: one answer
     /// covers every part of it.
     opening: u64,
@@ -167,23 +173,32 @@ async fn open_session(link: &HostLink, new: &NewSession) -> Result<RecipeSession
 }
 
 impl Window {
-    /// Opens `recipe`'s Tabs on this window's Host (`tabs`, from
+    /// Opens `recipe`'s Tabs on `host`'s Host (`tabs`, from
     /// [`neno_client_core::recipes::RecipePlan`]), once the Host is
     /// connected, and shows `focus` (the Tab named so, if it is on this
-    /// Host), else the first of them. Sessions created now run their
+    /// Host), else the first of them. The window shows the Host from now
+    /// on. Sessions created now run their
     /// commands only with the user's approval. `opening` numbers the app's
     /// opening of the Recipe, whose parts share one answer.
-    pub fn open_recipe(
+    pub(crate) fn open_recipe(
         &mut self,
         opening: u64,
         recipe: &Arc<Recipe>,
         tabs: &HostTabs,
         focus: Option<&str>,
+        host: Rc<HostConnection>,
     ) {
         let number = self.next_part;
         self.next_part += 1;
+        if self.shown_host(host.name()).is_none() {
+            self.window_host(&host);
+            // Its group's header and banner catch up.
+            self.inbox.post(Message::Joined);
+        }
+        let reached = host.reached();
         self.recipe_parts.push(RecipePart {
             number,
+            host,
             opening,
             recipe: recipe.clone(),
             hash: approval_hash(recipe, &self.recipe_hosts),
@@ -192,7 +207,7 @@ impl Window {
             answer: None,
             stage: Stage::Waiting,
         });
-        if self.connection.reached() {
+        if reached {
             self.start_recipe_parts();
         }
     }
@@ -224,25 +239,26 @@ impl Window {
             .collect()
     }
 
-    /// Whether a Recipe's part waits for the Host, so that connecting
-    /// opens its Tabs instead of a new Session.
-    pub(super) fn has_recipe_parts(&self) -> bool {
-        !self.recipe_parts.is_empty()
+    /// Whether a Recipe's part waits for or works on the Host called
+    /// `host`, so that reaching it opens the part's Tabs instead of a new
+    /// Session.
+    pub(super) fn has_recipe_part_on(&self, host: &HostName) -> bool {
+        (self.recipe_parts.iter()).any(|part| part.host.name() == host)
     }
 
-    /// Starts every part that waited for the Host: it is connected.
+    /// Starts every part that waited for its Host, if it is connected.
     pub(super) fn start_recipe_parts(&mut self) {
-        let Some(link) = self.connection.link() else {
-            return;
-        };
         let waiting: Vec<u64> = self
             .recipe_parts
             .iter()
-            .filter(|part| matches!(part.stage, Stage::Waiting))
+            .filter(|part| matches!(part.stage, Stage::Waiting) && part.host.reached())
             .map(|part| part.number)
             .collect();
         for number in waiting {
             let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
+                continue;
+            };
+            let Some(link) = part.host.link() else {
                 continue;
             };
             let run = match part.answer {
@@ -260,7 +276,6 @@ impl Window {
             let inbox = self.inbox.clone();
             let recipe = part.recipe.name.clone();
             let tabs = part.tabs.clone();
-            let link = link.clone();
             let task = self.core.runtime.spawn(async move {
                 let result = link.list_sessions().await.map(|sessions| {
                     let created = tabs
@@ -304,10 +319,10 @@ impl Window {
 
     /// Finds or creates the part's Sessions, with their commands if `run`.
     fn open_part(&mut self, number: u64, run: bool) {
-        let Some(link) = self.connection.link() else {
+        let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
             return;
         };
-        let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
+        let Some(link) = part.host.link() else {
             return;
         };
         let inbox = self.inbox.clone();
@@ -433,13 +448,18 @@ impl Window {
             surface,
         );
         if answer == RecipeAnswer::Cancel {
+            let mut left = Vec::new();
             self.recipe_parts.retain(|part| {
                 let cancelled = part.opening == opening && !matches!(part.stage, Stage::Opening(_));
                 if cancelled {
                     part.stage.abort();
+                    left.push(part.host.name().clone());
                 }
                 !cancelled
             });
+            for host in left {
+                self.host_left(&host, surface);
+            }
         } else {
             for number in go {
                 self.open_part(number, answer == RecipeAnswer::Run);
@@ -473,14 +493,16 @@ impl Window {
         let part = self.recipe_parts.remove(index);
         let mut opened: Vec<(String, u64)> = Vec::new();
         for (tab, session) in part.tabs.iter().zip(&sessions) {
-            let shown = self
-                .tabs
-                .iter()
-                .find(|t| t.session_id() == Some(session.session_id.as_str()))
+            let shown = (self.tabs.iter())
+                .find(|t| {
+                    t.connection().name() == part.host.name()
+                        && t.session_id() == Some(session.session_id.as_str())
+                })
                 .map(|t| t.id);
             let id = match shown {
                 Some(id) => Some(id),
-                None => self.open_tab(
+                None => self.open_tab_with(
+                    part.host.clone(),
                     Start::Attach {
                         session_id: session.session_id.clone(),
                         name: session.name.clone(),
@@ -515,7 +537,7 @@ impl Window {
             let what = format!(
                 "Recipe {} couldn't open all its Tabs on {}",
                 part.recipe.name,
-                self.connection.display_name()
+                part.host.display_name()
             );
             if self.tabs.is_empty() {
                 self.show_failure(&what, &error, surface);
@@ -528,6 +550,8 @@ impl Window {
                 );
             }
         }
+        // A Host none of whose Tabs opened goes.
+        self.host_left(part.host.name(), surface);
     }
 
     /// Opens the Recipe called `name` (the app does: it may use other

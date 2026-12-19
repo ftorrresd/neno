@@ -163,7 +163,8 @@ impl Window {
         let Some(path) = self.config_path.clone() else {
             return Err("There is no config file to keep it in".to_owned());
         };
-        let host = for_host.then_some(self.connection.name());
+        let name = self.host().name.clone();
+        let host = for_host.then_some(name.as_str());
         write_theme(&path, host, theme.name())?;
         self.theme_pick = None;
         if for_host {
@@ -190,7 +191,7 @@ impl Window {
 
     /// The second question: for this Host or for all Hosts.
     fn where_to_keep(&self, step: &Step, theme: &str) -> (Step, ListPicker) {
-        let host = &self.connection.display_name();
+        let host = &self.host().display_name();
         let mut this_host = StepItem::new("This Host", THIS_HOST);
         this_host.detail = Some(host.to_owned());
         let mut all_hosts = StepItem::new("All Hosts", ALL_HOSTS);

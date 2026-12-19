@@ -137,6 +137,7 @@ impl Window {
         // It replaces any other dialog or menu.
         self.set_dialog_aside();
         self.menu = None;
+        self.host_picker = None;
         self.show_results("", None, surface);
     }
 
@@ -443,7 +444,7 @@ impl Window {
             // The palette just offers no Sessions.
             Err(error) => eprintln!(
                 "neno: {}: cannot list the Sessions: {error}",
-                self.connection.display_name()
+                self.current().display_name()
             ),
         }
     }
@@ -467,7 +468,7 @@ impl Window {
             return;
         }
         if !palette.listing
-            && let Some(link) = self.connection.link()
+            && let Some(link) = self.current().link()
         {
             let (inbox, number) = (self.inbox.clone(), palette.number);
             self.core.runtime.spawn(async move {
@@ -579,9 +580,11 @@ impl Window {
             })
             .collect();
 
-        let host = self.connection.name();
+        let current = self.current().clone();
+        let host = current.name();
         for tab in self.tabs.iter().filter(|tab| Some(tab.id) != self.active) {
             let label = tab.label();
+            let host = tab.connection().name();
             let key = match tab.session_id() {
                 Some(session) => format!("{host}/{session}"),
                 None => format!("{host}/tab-{}", tab.id),
@@ -602,7 +605,7 @@ impl Window {
             });
         }
 
-        if let (true, Some(sessions)) = (self.connection.reached(), sessions) {
+        if let (true, Some(sessions)) = (current.reached(), sessions) {
             for session in self.detached_sessions(sessions) {
                 let title = session_title(session);
                 let key = ItemKey::new(ItemKind::Session, format!("{host}/{}", session.session_id));

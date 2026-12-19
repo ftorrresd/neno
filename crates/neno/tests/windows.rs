@@ -1,7 +1,7 @@
-//! One window per Host, and the host picker, on a desktop
-//! without a display (Seam 2: what the app's windows show and do, from
-//! their keys), against a Host on this computer: `neno-server bridge`
-//! started directly, without SSH.
+//! Windows holding Tabs of several Hosts, and the host picker, on a
+//! desktop without a display (Seam 2: what the app's windows show and do,
+//! from their keys and the pointer), against Hosts on this computer:
+//! `neno-server bridge` started directly, without SSH.
 
 mod common;
 
@@ -20,6 +20,7 @@ use neno_client_core::config::{CheckContext, Config, Host, LOCAL_HOST, LiveConfi
 use neno_client_core::local;
 use neno_client_core::ssh::{LocalAccount, SshConfig};
 use neno_platform::{Event, WindowId, WindowOptions};
+use neno_render::ui::{PointerButton, PointerEvent};
 use neno_render::{Damage, Fonts, Frame};
 use neno_vt::Key;
 
@@ -163,6 +164,8 @@ struct App {
     /// channel per login, and one per attached Session.
     bridges: PathBuf,
     home: Home,
+    /// Clicks so far.
+    clicks: u64,
 }
 
 impl App {
@@ -234,6 +237,7 @@ impl App {
             host,
             bridges,
             home,
+            clicks: 0,
         };
         app.draw();
         app
@@ -328,6 +332,97 @@ impl App {
 
     fn surface(&self, id: WindowId) -> &Headless {
         &self.desktop.windows[&id.into_raw()]
+    }
+
+    /// The host picker's items over Window `id`.
+    fn overlay_items(&self, id: WindowId) -> Vec<String> {
+        let window = self.client.window(id).expect("a Window");
+        window.host_picker_items().expect("the host picker")
+    }
+
+    /// Window `id`'s Tab row: each Host's header and its Tabs' labels, as
+    /// `host: tab, tab | host: tab`.
+    fn tab_row(&self, id: WindowId) -> String {
+        let groups = self.client.window(id).unwrap().tab_row();
+        let groups: Vec<String> = groups
+            .iter()
+            .map(|(header, tabs)| format!("{header}: {}", tabs.join(", ")))
+            .collect();
+        groups.join(" | ")
+    }
+
+    /// Adds a Tab of `host` to Window `id` from its host picker, and
+    /// waits for its prompt.
+    fn add_host(&mut self, id: WindowId, host: &str) {
+        self.event(id, Event::Key(ctrl_shift('h')));
+        self.type_text(id, &format!("{host}\r"));
+        let header = format!("{host}: ");
+        self.wait_until(&format!("{host}'s Tab"), |app| {
+            app.tab_row(id).contains(&header)
+        });
+        self.wait_for_prompt(id);
+    }
+
+    /// Shows the Tab `step` places right (negative: left) of the active
+    /// one in Window `id` (Ctrl+PageDown, Ctrl+PageUp).
+    fn cycle_tabs(&mut self, id: WindowId, step: i32) {
+        let key = if step > 0 { Key::PageDown } else { Key::PageUp };
+        for _ in 0..step.abs() {
+            let mut key = press(key, "", None);
+            key.mods = neno_vt::Mods::CTRL;
+            self.event(id, Event::Key(key));
+        }
+    }
+
+    /// The names of the files in every Session's Drops folder.
+    fn dropped(&self) -> Vec<String> {
+        let machines = self.host.cache_home.join("neno/machines");
+        let mut names = Vec::new();
+        for machine in std::fs::read_dir(machines).into_iter().flatten().flatten() {
+            let drops = machine.path().join("drops");
+            for session in std::fs::read_dir(drops).into_iter().flatten().flatten() {
+                for file in std::fs::read_dir(session.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    names.push(file.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        names
+    }
+
+    /// Clicks the part of Window `id`'s title bar that `part` finds.
+    fn click_title_bar(
+        &mut self,
+        id: WindowId,
+        part: impl Fn(&neno_render::ui::TitleBarLayout) -> neno_render::Rect,
+    ) {
+        let layout = self.client.window_mut(id).unwrap().layout().title_bar;
+        let rect = part(&layout);
+        let (x, y) = (
+            f64::from(rect.x + rect.width / 2),
+            f64::from(rect.y + rect.height / 2),
+        );
+        let button = PointerButton::Left;
+        // Apart from any earlier click: never a double-click.
+        let time = Duration::from_secs(self.clicks * 10);
+        self.clicks += 1;
+        for event in [
+            PointerEvent::Moved { x, y },
+            PointerEvent::Pressed { x, y, button, time },
+            PointerEvent::Released { x, y, button },
+        ] {
+            self.event(
+                id,
+                Event::Pointer {
+                    event,
+                    mods: neno_vt::Mods::empty(),
+                    scroll: None,
+                },
+            );
+        }
     }
 }
 
@@ -437,7 +532,7 @@ fn a_host_chosen_in_the_picker_gets_the_pickers_window() {
 }
 
 #[test]
-fn opening_a_host_again_focuses_its_one_window_without_a_second_login() {
+fn opening_a_host_again_focuses_its_window_without_a_second_login() {
     let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
     let lab = app.client.host_window("lab").expect("lab's window");
     app.wait_for_prompt(lab);
@@ -456,33 +551,253 @@ fn opening_a_host_again_focuses_its_one_window_without_a_second_login() {
     assert_eq!(again, Some(lab));
     assert_eq!(app.surface(lab).focused, 1);
 
-    // The host picker, and lab chosen in it.
-    app.event(lab, Event::Key(ctrl_shift('n')));
-    assert_eq!(app.client.window_count(), 2);
-    let picker = app.picker();
-    assert_eq!(app.items()[2], "lab");
-    assert_eq!(
-        app.client
-            .picker_window()
-            .unwrap()
-            .1
-            .ui()
-            .picker()
-            .unwrap()
-            .items()[2]
-            .detail
-            .as_deref(),
-        Some("open")
-    );
-    app.type_text(picker, "lab\r");
-    assert!(app.client.picker_window().is_none(), "the picker closed");
-    assert_eq!(app.client.window_count(), 1);
-    assert_eq!(app.surface(lab).focused, 2);
-
     app.pump_for(Duration::from_millis(500));
     assert_eq!(app.bridges_started(), bridges, "no second login");
     assert_eq!(app.host.sessions().len(), 1, "no second Session");
-    assert_eq!(app.desktop.opened.len(), 2, "lab's window and the picker's");
+    assert_eq!(app.desktop.opened.len(), 1, "lab's window only");
+}
+
+#[test]
+fn ctrl_shift_h_opens_the_host_picker_inside_the_window() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(lab);
+
+    app.event(lab, Event::Key(ctrl_shift('h')));
+
+    // No window of its own: an overlay, listing lab as open.
+    assert_eq!(app.client.window_count(), 1);
+    assert!(app.client.picker_window().is_none());
+    let items = app.overlay_items(lab);
+    let local = local::display_name();
+    assert_eq!(items, [local.as_str(), "web", "lab", "db", "Add host…"]);
+    let window = app.client.window(lab).unwrap();
+    let picker = window.ui().picker().unwrap();
+    assert_eq!(picker.items()[2].detail.as_deref(), Some("open"));
+
+    // Escape closes it, and the terminal has the keys again.
+    app.key(lab, Key::Escape);
+    assert!(
+        app.client
+            .window(lab)
+            .unwrap()
+            .host_picker_items()
+            .is_none()
+    );
+    assert!(app.client.window(lab).unwrap().ui().overlay().is_none());
+}
+
+#[test]
+fn a_host_chosen_in_the_windows_picker_adds_a_tab_there() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(lab);
+    assert_eq!(app.tab_row(lab), "lab: Session");
+
+    app.event(lab, Event::Key(ctrl_shift('h')));
+    app.type_text(lab, "db\r");
+
+    // One Window, two Hosts: db's Tab in a group of its own, shown.
+    app.wait_until("db's Tab", |app| {
+        app.tab_row(lab) == "lab: Session | db: Session"
+    });
+    assert_eq!(app.client.window_count(), 1);
+    assert_eq!(app.desktop.opened.len(), 1);
+    assert!(app.client.is_connected_to("db"));
+    app.wait_for_prompt(lab);
+    assert_eq!(app.surface(lab).title, "db — neno");
+    assert_eq!(app.host.sessions().len(), 2);
+
+    // db's "+" adds a Tab to db's group; Ctrl+Shift+T on the first Tab
+    // adds one to lab's.
+    app.click_title_bar(lab, |layout| layout.groups()[1].new_tab);
+    app.wait_until("db's second Tab", |app| {
+        app.tab_row(lab) == "lab: Session | db: Session, Session"
+    });
+    app.event(lab, Event::Key(ctrl_shift('t')));
+    app.wait_until("db's third Tab", |app| {
+        app.tab_row(lab) == "lab: Session | db: Session, Session, Session"
+    });
+    // Next Tab from the last goes round to lab's.
+    let mut next = press(Key::PageDown, "", None);
+    next.mods = neno_vt::Mods::CTRL;
+    app.event(lab, Event::Key(next));
+    assert_eq!(app.surface(lab).title, "lab — neno");
+    app.event(lab, Event::Key(ctrl_shift('t')));
+    app.wait_until("lab's second Tab", |app| {
+        app.tab_row(lab) == "lab: Session, Session | db: Session, Session, Session"
+    });
+    app.wait_for_prompt(lab);
+    assert_eq!(app.surface(lab).title, "lab — neno");
+    assert_eq!(app.host.sessions().len(), 5);
+}
+
+#[test]
+fn a_hosts_connection_closes_once_no_window_shows_its_tabs() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(lab);
+    app.add_host(lab, "db");
+    // Another window adds db too: it shares the Connection, no second
+    // login.
+    let web = open(&mut app, "web");
+    app.wait_for_prompt(web);
+    let bridges = app.bridges_started();
+    app.add_host(web, "db");
+    assert_eq!(app.bridges_started(), bridges + 1, "only db's new Session");
+
+    // db's Tab in lab's window closes: web's window still shows db.
+    app.event(lab, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(lab), "lab: Session");
+    app.pump_for(Duration::from_millis(300));
+    assert!(app.client.is_connected_to("db"));
+
+    // Its last Tab closes: the Connection goes, its Sessions keep
+    // running, detached.
+    app.event(web, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(web), "web: Session");
+    assert!(!app.client.is_connected_to("db"));
+    assert!(app.client.is_connected_to("lab"));
+    app.wait_until("db's Sessions detached", |app| {
+        let sessions = app.host.sessions();
+        sessions.len() == 4 && sessions.iter().filter(|s| s["attachers"] == 0).count() == 2
+    });
+    assert!(!app.desktop.exited);
+}
+
+/// What `neno --connect host` asks of the running neno.
+fn open(app: &mut App, host: &str) -> WindowId {
+    let opening = Opening {
+        host: Some(host.to_owned()),
+        recipe: None,
+        activation_token: None,
+    };
+    app.client.request(&mut app.desktop, opening).unwrap()
+}
+
+#[test]
+fn a_window_lets_go_of_a_host_with_its_last_tab_and_can_take_it_back() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let window = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(window);
+    app.add_host(window, "db");
+
+    // lab's only Tab closes: the Window no longer shows lab, and lab's
+    // Connection closes. What is per Window follows db now.
+    app.cycle_tabs(window, -1);
+    app.event(window, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(window), "db: Session");
+    assert!(!app.client.is_connected_to("lab"));
+    assert_eq!(app.client.window(window).unwrap().host().name, "db");
+    assert_eq!(app.client.host_window("lab"), None);
+    let saved = app.client.window(window).unwrap().saved();
+    assert_eq!((saved.host.as_str(), saved.tabs.len()), ("db", 1));
+
+    // lab again, on a Connection of its own: its Tab takes Drops.
+    app.add_host(window, "lab");
+    assert_eq!(app.tab_row(window), "db: Session | lab: Session");
+    assert!(app.client.is_connected_to("lab"));
+    assert_eq!(app.client.host_window("lab"), Some(window));
+    let desk = tempfile::Builder::new()
+        .prefix("neno-desk")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let file = desk.path().join("notes.txt");
+    std::fs::write(&file, "hello").unwrap();
+    app.event(
+        window,
+        Event::FilesDropped {
+            x: 200.0,
+            y: 200.0,
+            paths: vec![file],
+            mods: neno_vt::Mods::empty(),
+        },
+    );
+    app.wait_until("the Drop", |app| app.dropped() == ["notes.txt"]);
+    let banners = app.client.window(window).unwrap().ui().banners().to_vec();
+    assert!(banners.is_empty(), "{banners:?}");
+
+    // The Workspace keeps the first group's Host's Tabs: db's, then
+    // lab's once db's last Tab closed.
+    let saved = app.client.window(window).unwrap().saved();
+    assert_eq!((saved.host.as_str(), saved.tabs.len()), ("db", 1));
+    app.cycle_tabs(window, -1);
+    app.event(window, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(window), "lab: Session");
+    let saved = app.client.window(window).unwrap().saved();
+    assert_eq!((saved.host.as_str(), saved.tabs.len()), ("lab", 1));
+    assert_eq!(app.client.window(window).unwrap().host().name, "lab");
+}
+
+#[test]
+fn neno_connect_opens_a_window_on_a_host_whose_tabs_all_closed() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let first = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(first);
+    app.add_host(first, "db");
+    app.cycle_tabs(first, -1);
+    app.event(first, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(first), "db: Session");
+
+    // No Window shows lab: it gets one of its own, with a new Session.
+    let lab = open(&mut app, "lab");
+    assert_ne!(lab, first);
+    app.wait_for_prompt(lab);
+    assert_eq!(app.tab_row(lab), "lab: Session");
+    assert_eq!(app.client.window_count(), 2);
+    // A Window shows db: it comes forward, and nothing opens.
+    let focused = app.surface(first).focused;
+    assert_eq!(open(&mut app, "db"), first);
+    assert_eq!(app.surface(first).focused, focused + 1);
+    assert_eq!(app.client.window_count(), 2);
+}
+
+#[test]
+fn a_connection_stays_open_while_any_window_shows_one_of_its_tabs() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let first = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(first);
+    app.add_host(first, "db");
+    let web = open(&mut app, "web");
+    app.wait_for_prompt(web);
+    app.add_host(web, "lab");
+
+    // lab's Tab in the first window closes; web's window still has one.
+    app.cycle_tabs(first, -1);
+    app.event(first, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(first), "db: Session");
+    app.pump_for(Duration::from_millis(300));
+    assert!(app.client.is_connected_to("lab"));
+    // The first window holds on to db's Connection only.
+    assert_eq!(app.client.window(first).unwrap().host().name, "db");
+    assert_eq!(app.client.host_window("lab"), Some(web));
+    // Typing in web's lab Tab still reaches lab.
+    app.type_text(web, "echo still-$((6*7))\r");
+    app.wait_until("lab's output", |app| app.shown(web).contains("still-42"));
+
+    // Closing the first window takes db's Connection, not lab's.
+    app.event(first, Event::CloseRequested);
+    assert!(!app.client.is_connected_to("db"));
+    assert!(app.client.is_connected_to("lab"));
+    // web's lab Tab closes: lab's Connection goes.
+    app.event(web, Event::Key(ctrl_shift('w')));
+    assert!(!app.client.is_connected_to("lab"));
+    assert!(app.client.is_connected_to("web"));
+}
+
+#[test]
+fn two_hosts_in_one_window_golden() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(lab);
+    app.event(lab, Event::Key(ctrl_shift('h')));
+    app.type_text(lab, "db\r");
+    app.wait_until("db's Tab", |app| app.tab_row(lab).contains("db"));
+    app.wait_for_prompt(lab);
+    app.pump_for(Duration::from_millis(300));
+    app.draw();
+
+    check_golden(&app, lab, "two_hosts_in_one_window");
 }
 
 #[test]
@@ -517,27 +832,23 @@ fn each_host_gets_a_window_of_its_own_in_the_one_process() {
 #[test]
 fn the_host_picker_is_one_window_that_comes_forward_again() {
     let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
-    let lab = app.client.host_window("lab").unwrap();
+    let neno = Opening {
+        host: None,
+        recipe: None,
+        activation_token: None,
+    };
 
-    app.event(lab, Event::Key(ctrl_shift('n')));
-    let picker = app.picker();
-    app.event(lab, Event::Key(ctrl_shift('n')));
-    let again = app.client.request(
-        &mut app.desktop,
-        Opening {
-            host: None,
-            recipe: None,
-            activation_token: None,
-        },
-    );
+    // `neno` alone from another process.
+    let picker = app.client.request(&mut app.desktop, neno.clone()).unwrap();
+    let again = app.client.request(&mut app.desktop, neno);
 
     assert_eq!(again, Some(picker));
     assert_eq!(app.client.window_count(), 2);
-    assert_eq!(app.surface(picker).focused, 2);
+    assert_eq!(app.surface(picker).focused, 1);
 }
 
 #[test]
-fn the_command_palette_opens_the_host_picker() {
+fn the_command_palette_opens_the_host_picker_in_the_window() {
     let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
     let lab = app.client.host_window("lab").unwrap();
 
@@ -545,9 +856,11 @@ fn the_command_palette_opens_the_host_picker() {
     app.type_text(lab, "host picker");
     app.key(lab, Key::Enter);
 
-    let picker = app.picker();
-    assert_ne!(picker, lab);
-    assert_eq!(app.client.window_count(), 2);
+    assert_eq!(app.client.window_count(), 1);
+    assert_eq!(
+        app.overlay_items(lab).last().map(String::as_str),
+        Some("Add host…")
+    );
 }
 
 /// Host window `id`'s palette rows of Hosts, as `title (detail)`.
@@ -798,11 +1111,54 @@ fn check_golden(app: &App, id: WindowId, name: &str) {
 fn the_host_picker_golden() {
     let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
     let lab = app.client.host_window("lab").unwrap();
-    app.event(lab, Event::Key(ctrl_shift('n')));
-    let id = app.picker();
-    app.type_text(id, "b");
+    app.wait_for_prompt(lab);
+    app.event(lab, Event::Key(ctrl_shift('h')));
+    app.type_text(lab, "b");
+    app.draw();
 
-    check_golden(&app, id, "host_picker");
+    check_golden(&app, lab, "host_picker");
+}
+
+#[test]
+fn the_add_host_form_in_a_window_adds_a_tab_of_the_new_host() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let lab = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(lab);
+    app.event(lab, Event::Key(ctrl_shift('h')));
+    app.type_text(lab, "newbox");
+    assert_eq!(app.overlay_items(lab), ["Connect to newbox", "Add host…"]);
+    app.key(lab, Key::ArrowDown);
+    app.key(lab, Key::Enter);
+    let dialog = app
+        .client
+        .window(lab)
+        .unwrap()
+        .ui()
+        .dialog()
+        .expect("the form");
+    assert_eq!(dialog.title(), "Add host");
+    assert_eq!(dialog.field_text(0), Some("newbox"));
+
+    // Escape goes back to the list, as it was.
+    app.key(lab, Key::Escape);
+    assert_eq!(app.overlay_items(lab), ["Connect to newbox", "Add host…"]);
+    app.key(lab, Key::ArrowDown);
+    app.key(lab, Key::Enter);
+    app.key(lab, Key::Tab);
+    app.type_text(lab, "2200");
+    app.key(lab, Key::Enter);
+
+    assert!(
+        app.home
+            .config_text()
+            .ends_with("[hosts.newbox]\nport = 2200\n"),
+        "{}",
+        app.home.config_text()
+    );
+    app.wait_until("newbox's Tab", |app| {
+        app.tab_row(lab) == "lab: Session | newbox: Session"
+    });
+    app.wait_for_prompt(lab);
 }
 
 #[test]

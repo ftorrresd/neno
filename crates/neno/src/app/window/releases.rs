@@ -16,6 +16,7 @@ use neno_client_core::releases::{MoveOffer, UpdateDecision};
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 
 use super::super::core::Message;
+use super::super::host_connection::HostName;
 use super::super::surface::Surface;
 use super::super::tab::Tab;
 use super::Window;
@@ -55,10 +56,11 @@ impl Window {
     /// Sessions wait for the answer, so they land on the Release the user
     /// chose); else asks the Host for Sessions lost while it kept running.
     pub(super) fn ask_about_update(&mut self, surface: &mut dyn Surface) -> bool {
-        let Some(link) = self.connection.link() else {
+        let connection = self.opening_connection().clone();
+        let Some(link) = connection.link() else {
             return false;
         };
-        let host = self.connection.display_name();
+        let host = connection.display_name();
         match link.decision() {
             UpdateDecision::Ask {
                 installed,
@@ -113,16 +115,16 @@ impl Window {
         true
     }
 
-    /// The "Update neno-server" command: Updates the Host whether or not
-    /// it was asked about.
+    /// The "Update neno-server" command: Updates the Host (the one the
+    /// window opened on while its first Tabs wait for the answer, else the
+    /// current Tab's) whether or not it was asked about.
     pub(super) fn update_release(&mut self, surface: &mut dyn Surface) {
-        let Some(link) = self.connection.link() else {
+        let connection = self.opening_connection().clone();
+        let Some(link) = connection.link() else {
             return;
         };
-        let text = format!(
-            "Updating neno-server on {}…",
-            self.connection.display_name()
-        );
+        let host = connection.name().clone();
+        let text = format!("Updating neno-server on {}…", connection.display_name());
         if self.tabs.is_empty() {
             self.notice = text.clone();
             self.show_notice();
@@ -131,13 +133,20 @@ impl Window {
         self.show_banner(Banner::new(UPDATE_BANNER, BannerKind::Info, text), surface);
         let inbox = self.inbox.clone();
         self.core.runtime.spawn(async move {
-            inbox.post(Message::Updated(link.update().await));
+            let result = link.update().await;
+            inbox.post(Message::Updated { host, result });
         });
     }
 
-    /// Updating the Host finished.
-    pub(super) fn updated(&mut self, result: Result<String, String>, surface: &mut dyn Surface) {
-        let host = self.connection.display_name();
+    /// Updating the Host called `name` finished.
+    pub(super) fn updated(
+        &mut self,
+        name: &HostName,
+        result: Result<String, String>,
+        surface: &mut dyn Surface,
+    ) {
+        let host = self.host_display_name(name);
+        let opening = self.opening.as_ref() == Some(name);
         match result {
             Ok(release) => {
                 let banner = Banner::new(
@@ -151,15 +160,16 @@ impl Window {
                 .dismissible();
                 self.show_banner(banner, surface);
                 // A Host that had to be Updated shows its first Tab now.
-                if self.tabs.is_empty() {
+                if opening {
                     self.report_lost_sessions();
                     self.start_sessions(surface);
                 }
             }
             Err(error) => {
                 let what = format!("Could not update neno-server on {host}");
-                if self.tabs.is_empty() {
-                    let required = self.connection.link().is_some_and(|link| {
+                if opening {
+                    let link = self.shown_host(name).and_then(|h| h.connection.link());
+                    let required = link.is_some_and(|link| {
                         matches!(link.decision(), UpdateDecision::Required { .. })
                     });
                     if required {
@@ -176,7 +186,7 @@ impl Window {
                 .dismissible();
                 self.show_banner(banner, surface);
                 // Asked at connect: new Sessions stay on the Host's Release.
-                if self.tabs.is_empty() {
+                if opening {
                     self.report_lost_sessions();
                     self.start_sessions(surface);
                 }
@@ -186,8 +196,9 @@ impl Window {
 
     /// The Update dialog's answer: `Some(never_ask)` declines it.
     fn decline_update(&mut self, never_ask: bool, surface: &mut dyn Surface) {
-        if let Some(link) = self.connection.link() {
-            let host = self.connection.display_name();
+        let connection = self.opening_connection().clone();
+        if let Some(link) = connection.link() {
+            let host = connection.display_name();
             self.core.runtime.spawn(async move {
                 if let Err(error) = link.decline_update(never_ask).await {
                     eprintln!("neno: {host}: could not remember the answer: {error}");
@@ -195,9 +206,7 @@ impl Window {
             });
         }
         self.report_lost_sessions();
-        if self.tabs.is_empty() {
-            self.start_sessions(surface);
-        }
+        self.start_sessions(surface);
     }
 
     // Moves ------------------------------------------------------------------
@@ -205,7 +214,7 @@ impl Window {
     /// The Move to offer for the Session the Tab `tab` shows, if it runs
     /// on an older Release than the one new Sessions use.
     pub(super) fn tab_move_offer(&self, tab: &Tab) -> Option<MoveOffer> {
-        let link = self.connection.link()?;
+        let link = tab.connection().link()?;
         tab.session()?;
         link.known_move_offer(tab.session_id()?)
     }
@@ -239,7 +248,9 @@ impl Window {
     /// Moves a Session, then shows it in its Tab (a new one if it came from
     /// the new-tab menu), attached on its new Release.
     fn move_session(&mut self, offer: MoveOffer, tab: Option<u64>, surface: &mut dyn Surface) {
-        let Some(link) = self.connection.link() else {
+        let existing = tab.and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let connection = existing.map_or(self.current(), |t| t.connection()).clone();
+        let Some(link) = connection.link() else {
             return;
         };
         let notice = format!(
@@ -252,7 +263,7 @@ impl Window {
                 let tab = self.tabs.iter_mut().find(|t| t.id == id).expect("the Tab");
                 tab.notice = notice;
                 if let Some(session) = tab.take_session() {
-                    self.detach_later(session);
+                    connection.detach_later(&self.core, session);
                 }
                 id
             }
@@ -261,7 +272,7 @@ impl Window {
                 self.next_tab += 1;
                 self.tabs.push(Tab::new(
                     id,
-                    self.connection.clone(),
+                    connection.clone(),
                     Some(offer.session_id.clone()),
                     None,
                     notice,
@@ -275,6 +286,7 @@ impl Window {
         surface.request_redraw();
         let options = self.attach_options();
         let inbox = self.inbox.clone();
+        let host = connection.name().clone();
         self.core.runtime.spawn(async move {
             let session_id = offer.session_id.clone();
             if let Err(error) = link.move_session(offer.clone().confirm()).await {
@@ -282,7 +294,11 @@ impl Window {
             }
             // Moved or not, the Tab shows the Session where it runs now.
             let result = link.attach(&session_id, options).await.map(Box::new);
-            inbox.post(Message::Attached { tab: id, result });
+            inbox.post(Message::Attached {
+                tab: id,
+                host,
+                result,
+            });
         });
     }
 
@@ -302,25 +318,31 @@ impl Window {
 
     // Sessions lost at a logout ---------------------------------------------
 
-    /// Asks the Host which Sessions were lost while it kept running.
+    /// Asks the Host the window opened on which Sessions were lost while
+    /// it kept running.
     pub(super) fn report_lost_sessions(&mut self) {
-        let Some(link) = self.connection.link() else {
+        let connection = self.opening_connection().clone();
+        let Some(link) = connection.link() else {
             return;
         };
         let inbox = self.inbox.clone();
-        let host = self.connection.display_name();
+        let host = connection.display_name();
         self.core.runtime.spawn(async move {
             match link.logout_report().await {
-                Ok(Some(report)) => inbox.post(Message::LogoutReport(report)),
+                Ok(Some(report)) => inbox.post(Message::LogoutReport { host, report }),
                 Ok(None) => {}
                 Err(error) => eprintln!("neno: {host}: could not check for lost Sessions: {error}"),
             }
         });
     }
 
-    /// Shows that Sessions were lost while the Host kept running.
-    pub(super) fn lost_sessions(&mut self, report: LogoutReport, surface: &mut dyn Surface) {
-        let host = &self.connection.display_name();
+    /// Shows that Sessions on `host` were lost while it kept running.
+    pub(super) fn lost_sessions(
+        &mut self,
+        host: String,
+        report: LogoutReport,
+        surface: &mut dyn Surface,
+    ) {
         let lost = match report.sessions.len() {
             1 => format!("A Session on {host} stopped while the Host kept running"),
             n => format!("{n} Sessions on {host} stopped while the Host kept running"),
@@ -332,16 +354,15 @@ impl Window {
         let banner = Banner::new(LOGOUT_BANNER, BannerKind::Warning, format!("{lost}{why}"))
             .with_action(DETAILS, "Details")
             .dismissible();
-        self.logout_report = Some(report);
+        self.logout_report = Some((host, report));
         self.show_banner(banner, surface);
     }
 
     /// The details of the Sessions lost while the Host kept running.
     pub(super) fn show_lost_sessions(&mut self, surface: &mut dyn Surface) {
-        let Some(report) = &self.logout_report else {
+        let Some((host, report)) = &self.logout_report else {
             return;
         };
-        let host = &self.connection.display_name();
         let names: Vec<String> = report
             .sessions
             .iter()

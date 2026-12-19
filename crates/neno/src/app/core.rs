@@ -21,6 +21,7 @@ use neno_client_core::releases::{
 };
 use neno_client_core::ssh::{ChangedHostKey, KnownHosts, Passwords, Prompter, SshConfig};
 
+use super::host_connection::HostName;
 use super::prompts::Prompt;
 
 use super::notify::{NoNotifier, Notifier};
@@ -379,19 +380,27 @@ pub(crate) enum Message {
     /// The Window just opened: it starts from its Connection's state as it
     /// is now.
     Joined,
-    /// Trusting a changed host key finished.
-    Trusted(Result<(), String>),
-    /// Starting or attaching the Session of a Tab finished.
+    /// Trusting a changed host key of the Host called `host` finished.
+    Trusted {
+        host: HostName,
+        result: Result<(), String>,
+    },
+    /// Starting or attaching the Session of a Tab on the Host called
+    /// `host` finished.
     Attached {
         tab: u64,
+        host: HostName,
         result: Result<Box<AttachedSession>, String>,
     },
     /// Updating the Host finished: the Release new Sessions use now.
-    Updated(Result<String, String>),
+    Updated {
+        host: HostName,
+        result: Result<String, String>,
+    },
     /// A Move didn't happen (the Tab attaches the Session where it is).
     MoveFailed { offer: MoveOffer, error: String },
     /// Sessions were lost while the Host kept running.
-    LogoutReport(LogoutReport),
+    LogoutReport { host: String, report: LogoutReport },
     /// A Recipe's part on this Host found out whether opening it would
     /// create a Session with commands to run.
     RecipeChecked { part: u64, runs_commands: bool },

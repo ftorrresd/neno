@@ -8,9 +8,9 @@ use std::path::Path;
 
 use neno_commands::{Key, Modifiers, NamedKey, fuzzy_match};
 use neno_render::ui::{
-    Banner, BannerKind, Dialog, DialogButton, DialogField, KeyInput, ListPicker, NoticeHit,
-    PickerItem, PickerPlacement, TabItem, TextField, TitleBar, TitleBarHit, Toast, Toasts,
-    UiPainter, WidgetColours,
+    Banner, BannerKind, Dialog, DialogButton, DialogField, GroupId, KeyInput, ListPicker,
+    NoticeHit, PickerItem, PickerPlacement, TabGroup, TabItem, TextField, TitleBar, TitleBarHit,
+    Toast, Toasts, UiPainter, WidgetColours,
 };
 use neno_render::ui::{PointerEvent, WindowUi};
 use neno_render::{FontSettings, Fonts, Frame, Rect, TerminalRenderer, UiState, golden};
@@ -158,6 +158,73 @@ fn title_bar_states() {
             y += part.height();
         }
         check(&format!("ui_title_bar_states_{}", file_name(name)), &frame);
+    }
+}
+
+/// Tabs of several Hosts in one Window, stacked: three Hosts (one
+/// connecting with an Alert in a Tab, the "+" of another hovered), then a
+/// lone Host's group, then overflowing groups.
+#[test]
+fn title_bar_with_host_groups() {
+    for name in [DARK, LIGHT] {
+        let theme = theme(name);
+        let mut bars = Vec::new();
+
+        let mut bar = TitleBar::new("desk (local)");
+        bar.set_groups(vec![
+            TabGroup::new(1, "desk (local)"),
+            TabGroup::new(2, "lxplus").with_status(Some("logging in".to_owned())),
+            TabGroup::new(3, "aite2"),
+        ]);
+        bar.set_tabs(vec![
+            TabItem::new(1, "~/src/neno").in_group(1),
+            TabItem::new(2, "build").in_group(1),
+            TabItem::new(3, "Session").in_group(2).with_alert(true),
+            TabItem::new(4, "logs").in_group(3).with_read_only(true),
+        ]);
+        bar.set_active(Some(2));
+        bar.set_hovered(Some(TitleBarHit::GroupNewTab(GroupId(3))));
+        bars.push(bar);
+
+        let mut bar = TitleBar::new("devbox");
+        bar.set_groups(vec![TabGroup::new(1, "devbox")]);
+        bar.set_tabs(vec![
+            TabItem::new(1, "~/src/neno").in_group(1),
+            TabItem::new(2, "release notes").in_group(1),
+        ]);
+        bar.set_active(Some(1));
+        bars.push(bar);
+
+        let mut bar = TitleBar::new("devbox");
+        bar.set_groups(vec![
+            TabGroup::new(1, "devbox"),
+            TabGroup::new(2, "build-server-with-a-long-name.example.com")
+                .with_status(Some("reconnecting".to_owned())),
+        ]);
+        bar.set_tabs(
+            (0..12)
+                .map(|i| {
+                    TabItem::new(i, format!("session {i}"))
+                        .in_group(if i < 5 { 1 } else { 2 })
+                        .with_alert(i == 11)
+                })
+                .collect(),
+        );
+        bar.set_active(Some(5));
+        bars.push(bar);
+
+        let frames: Vec<Frame> = bars
+            .iter()
+            .map(|bar| title_bar_frame(&theme, bar, 1400, 1.0))
+            .collect();
+        let height = frames.iter().map(Frame::height).sum();
+        let mut frame = canvas(&theme, 1400, height);
+        let mut y = 0;
+        for part in &frames {
+            frame.blit(part, 0, y);
+            y += part.height();
+        }
+        check(&format!("ui_title_bar_groups_{}", file_name(name)), &frame);
     }
 }
 

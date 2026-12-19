@@ -2,7 +2,7 @@
 //! width and scale factor, so pointer events can be routed without fonts
 //! or a display.
 
-use neno_render::ui::{TabItem, TitleBar, TitleBarHit};
+use neno_render::ui::{GroupId, TabGroup, TabItem, TitleBar, TitleBarHit};
 
 fn bar(tabs: usize) -> TitleBar {
     let mut bar = TitleBar::new("devbox");
@@ -165,4 +165,128 @@ fn each_part_can_be_found_by_what_hits_it() {
         None,
         "scrolled out of sight"
     );
+}
+
+/// Two Hosts' Tabs: devbox's 1 and 2, then lab's 3.
+fn grouped() -> TitleBar {
+    let mut bar = TitleBar::new("devbox");
+    bar.set_groups(vec![
+        TabGroup::new(1, "devbox"),
+        TabGroup::new(2, "lab").with_status(Some("connecting".to_owned())),
+    ]);
+    bar.set_tabs(vec![
+        TabItem::new(1, "build").in_group(1),
+        TabItem::new(2, "logs").in_group(1),
+        TabItem::new(3, "vim").in_group(2).with_alert(true),
+    ]);
+    bar.set_active(Some(1));
+    bar
+}
+
+#[test]
+fn each_hosts_tabs_follow_a_header_with_its_own_new_tab_button() {
+    let layout = grouped().layout(1600, 1.0);
+    let groups = layout.groups();
+    assert_eq!(
+        groups.iter().map(|g| g.id).collect::<Vec<_>>(),
+        [GroupId(1), GroupId(2)]
+    );
+    let tabs = layout.tabs();
+    // devbox's header, its two Tabs, lab's header, its Tab.
+    assert_eq!(groups[0].rect.x, 6);
+    assert_eq!(tabs[0].rect.x, groups[0].rect.x + groups[0].rect.width);
+    assert_eq!(groups[1].rect.x, tabs[1].rect.x + tabs[1].rect.width);
+    assert_eq!(tabs[2].rect.x, groups[1].rect.x + groups[1].rect.width);
+    assert!(tabs.iter().all(|t| t.rect.width == 220), "{tabs:?}");
+    for group in groups {
+        let header = group.rect;
+        assert_eq!(
+            layout.hit(f64::from(header.x + 10), 30.0),
+            Some(TitleBarHit::GroupHeader(group.id))
+        );
+        let plus = group.new_tab;
+        assert!(header.x + header.width >= plus.x + plus.width);
+        assert_eq!(
+            layout.hit(f64::from(plus.x + plus.width / 2), 30.0),
+            Some(TitleBarHit::GroupNewTab(group.id))
+        );
+        assert_eq!(layout.part(TitleBarHit::GroupNewTab(group.id)), Some(plus));
+    }
+    // The window's own new-tab buttons still follow the last Tab.
+    let end = tabs[2].rect.x + tabs[2].rect.width;
+    assert_eq!(
+        layout.hit(f64::from(end + 15), 20.0),
+        Some(TitleBarHit::NewTab)
+    );
+}
+
+#[test]
+fn a_header_shows_whether_any_of_its_tabs_has_an_alert() {
+    let bar = grouped();
+    assert!(!bar.group_alert(GroupId(1)));
+    assert!(bar.group_alert(GroupId(2)));
+}
+
+#[test]
+fn a_bar_without_groups_has_no_headers() {
+    let layout = bar(3).layout(1000, 1.0);
+    assert!(layout.groups().is_empty());
+    assert_eq!(layout.tabs()[0].rect.x, 6);
+}
+
+#[test]
+fn grouped_tabs_overflow_with_the_active_tab_and_its_header_in_view() {
+    let mut bar = TitleBar::new("devbox");
+    bar.set_groups(vec![TabGroup::new(1, "devbox"), TabGroup::new(2, "lab")]);
+    bar.set_tabs(
+        (0..20u64)
+            .map(|id| TabItem::new(id, format!("tab {id}")).in_group(if id < 10 { 1 } else { 2 }))
+            .collect(),
+    );
+    bar.set_active(Some(15));
+    let layout = bar.layout(1000, 1.0);
+    assert!(layout.scroll_left().is_some() && layout.scroll_right().is_some());
+    let tabs = layout.tabs();
+    assert!(tabs.iter().any(|t| t.id == 15));
+    assert!(tabs.iter().all(|t| t.rect.width >= 100), "{tabs:?}");
+    // The first visible Tab has its Host's header before it, whichever
+    // Tab of its group it is.
+    let first_group = if tabs[0].id < 10 {
+        GroupId(1)
+    } else {
+        GroupId(2)
+    };
+    assert_eq!(layout.groups()[0].id, first_group);
+    assert_eq!(
+        layout.groups()[0].rect.x + layout.groups()[0].rect.width,
+        tabs[0].rect.x
+    );
+    // Everything fits before the new-tab buttons.
+    let last = tabs.last().unwrap().rect;
+    let right = layout.scroll_right().unwrap();
+    assert!(last.x + last.width <= right.x);
+}
+
+#[test]
+fn headers_narrow_before_the_tabs_overflow() {
+    let mut bar = TitleBar::new("devbox");
+    bar.set_groups(vec![TabGroup::new(1, "devbox")]);
+    bar.set_tabs(vec![TabItem::new(1, "build").in_group(1)]);
+    bar.set_active(Some(1));
+    // As narrow as a window gets with room for one Tab and its header.
+    let layout = bar.layout(480, 1.0);
+    assert!(layout.scroll_left().is_none(), "no overflow");
+    let header = layout.groups()[0].rect;
+    assert!((72..184).contains(&header.width), "{header:?}");
+    assert!(layout.tabs()[0].rect.width >= 100);
+    // With room, the header is as wide as it gets.
+    let layout = bar.layout(1000, 1.0);
+    assert_eq!(layout.groups()[0].rect.width, 184);
+}
+
+#[test]
+fn a_header_reads_as_the_name_then_the_state() {
+    assert_eq!(TabGroup::new(1, "lab").header(), "lab");
+    let connecting = TabGroup::new(2, "db").with_status(Some("connecting".to_owned()));
+    assert_eq!(connecting.header(), "db · connecting");
 }

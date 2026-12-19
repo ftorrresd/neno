@@ -17,13 +17,13 @@ impl Window {
         if self.focused && self.active == Some(id) {
             return false;
         }
-        let (host, shown) = (
-            self.connection.name().to_owned(),
-            self.connection.display_name(),
-        );
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return false;
         };
+        let (host, shown) = (
+            tab.connection().name().to_owned(),
+            tab.connection().display_name(),
+        );
         let summary = format!("{} on {shown}", tab.label());
         let key = format!("{host}/{}", tab.session_id().unwrap_or_default());
         for alert in alerts {

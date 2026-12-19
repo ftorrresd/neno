@@ -1,8 +1,19 @@
 //! A window's Tabs: opening one on a new Session or on a Session from the
 //! new-tab menu, switching, closing (which Detaches), Tabs closing when
 //! their Session Ends, and renaming a Tab's Session on the Host.
+//!
+//! Each Host's Tabs stay together in the Tab row, in the order the Hosts
+//! first appeared, under a header with the Host's name and its
+//! Connection's state ([`Window::show_tabs`]); a new Tab joins its Host's
+//! group. A Tab opened on a Host that isn't reached yet (chosen in the
+//! host picker while it connects or logs in) shows where its Connection
+//! is, and starts its Session once the Host is reached
+//! ([`Window::host_reached`]).
 
 use std::collections::HashSet;
+use std::rc::Rc;
+
+use neno_client_core::connection::ConnectionState;
 
 use neno_client_core::bridge::SessionSummary;
 use neno_client_core::bridge::{AttachOptions, AttachedSession, NewSession, SessionState};
@@ -11,21 +22,24 @@ use neno_commands::ids;
 use neno_proto::MAX_SESSION_NAME_LEN;
 use neno_render::Rect;
 use neno_render::ui::{
-    Banner, BannerKind, Dialog, DialogButton, DialogField, ListPicker, PickerItem, PickerOutcome,
-    PickerPlacement, TabItem, TextField,
+    Banner, BannerKind, Dialog, DialogButton, DialogField, GroupId, ListPicker, PickerItem,
+    PickerOutcome, PickerPlacement, TabGroup, TabItem, TextField,
 };
 
 use super::super::core::Message;
+use super::super::host_connection::{DETACH_TIMEOUT, HostConnection, HostName};
 use super::super::surface::Surface;
 use super::super::tab::Tab;
 use super::dialogs::OpenDialog;
-use super::{Next, Window};
+use super::login::status;
+use super::{DropQueue, Next, Window, WindowHost};
 
 /// The rename dialog's buttons.
 const RENAME: &str = "rename";
 const CANCEL: &str = "cancel";
 
 /// How a Tab gets its Session.
+#[derive(Clone)]
 pub(super) enum Start {
     /// A new Session.
     New,
@@ -35,6 +49,16 @@ pub(super) enum Start {
         session_id: String,
         name: Option<String>,
     },
+}
+
+impl Start {
+    /// What a Tab says while its Session starts or attaches on `host`.
+    fn notice(&self, host: &str) -> String {
+        match self {
+            Start::New => format!("Starting a new Session on {host}…"),
+            Start::Attach { .. } => format!("Attaching the Session on {host}…"),
+        }
+    }
 }
 
 /// The open new-tab menu: the Host's detached and Interrupted Sessions,
@@ -68,40 +92,85 @@ enum Entry {
 }
 
 impl Window {
-    /// Opens a Tab on a new Session and shows it.
+    /// Opens a Tab on a new Session of the current Tab's Host and shows
+    /// it.
     pub(super) fn open_new_tab(&mut self, surface: &mut dyn Surface) {
-        let _ = self.open_tab(Start::New, surface);
+        let connection = self.current().clone();
+        let _ = self.open_tab_with(connection, Start::New, surface);
     }
 
-    /// Opens a Tab, at the end of the strip, and shows it. Its Session
-    /// starts or attaches on the client core. `None` while the Host isn't
-    /// connected.
+    /// Opens a Tab on a new Session of `connection`'s Host and shows it,
+    /// in that Host's group (a new one, after the others, for a Host the
+    /// Window doesn't show yet). While the Host isn't reached, the Tab
+    /// says where its Connection is and starts its Session once it is.
+    pub(crate) fn open_tab_on(
+        &mut self,
+        connection: Rc<HostConnection>,
+        surface: &mut dyn Surface,
+    ) {
+        if connection.link().is_some() {
+            let _ = self.open_tab_with(connection, Start::New, surface);
+            return;
+        }
+        let id = self.add_tab(&connection, None, None, String::new(), surface);
+        self.unstarted.push((id, Start::New));
+        self.host_state(&connection, connection.state(), surface);
+    }
+
+    /// Opens a Tab on the current Tab's Host, at the end of its group,
+    /// and shows it. Its Session starts or attaches on the client core.
+    /// `None` while the Host isn't connected.
     pub(super) fn open_tab(&mut self, start: Start, surface: &mut dyn Surface) -> Option<u64> {
-        // The Tab's Host: the Window's own, for now.
-        let connection = self.connection.clone();
-        let link = connection.link()?;
+        let connection = self.current().clone();
+        self.open_tab_with(connection, start, surface)
+    }
+
+    /// Opens a Tab on `connection`'s Host as [`Window::open_tab`] does.
+    pub(super) fn open_tab_with(
+        &mut self,
+        connection: Rc<HostConnection>,
+        start: Start,
+        surface: &mut dyn Surface,
+    ) -> Option<u64> {
+        connection.link()?;
+        let notice = start.notice(&connection.display_name());
+        let (session_id, name) = match &start {
+            Start::New => (None, None),
+            Start::Attach { session_id, name } => (Some(session_id.clone()), name.clone()),
+        };
+        let id = self.add_tab(&connection, session_id, name, notice, surface);
+        self.start_tab(id, &connection, start);
+        Some(id)
+    }
+
+    /// Puts a Tab on `connection`'s Host at the end of the Host's group
+    /// and shows it.
+    fn add_tab(
+        &mut self,
+        connection: &Rc<HostConnection>,
+        session_id: Option<String>,
+        name: Option<String>,
+        notice: String,
+        surface: &mut dyn Surface,
+    ) -> u64 {
+        self.window_host(connection);
         let id = self.next_tab;
         self.next_tab += 1;
-        let host = &connection.display_name();
-        let tab = match &start {
-            Start::New => Tab::new(
-                id,
-                connection.clone(),
-                None,
-                None,
-                format!("Starting a new Session on {host}…"),
-            ),
-            Start::Attach { session_id, name } => Tab::new(
-                id,
-                connection.clone(),
-                Some(session_id.clone()),
-                name.clone(),
-                format!("Attaching the Session on {host}…"),
-            ),
-        };
-        self.tabs.push(tab);
+        let tab = Tab::new(id, connection.clone(), session_id, name, notice);
+        let after = (self.tabs.iter())
+            .rposition(|t| t.connection().name() == connection.name())
+            .map_or(self.tabs.len(), |last| last + 1);
+        self.tabs.insert(after, tab);
         self.activate(id, surface);
+        id
+    }
 
+    /// Starts or attaches Tab `id`'s Session on the client core.
+    fn start_tab(&mut self, id: u64, connection: &Rc<HostConnection>, start: Start) {
+        let Some(link) = connection.link() else {
+            return;
+        };
+        let host = connection.name().clone();
         let grid = self.grid;
         let options = self.attach_options();
         let inbox = self.inbox.clone();
@@ -122,9 +191,64 @@ impl Window {
             }
             .await
             .map(Box::new);
-            inbox.post(Message::Attached { tab: id, result });
+            inbox.post(Message::Attached {
+                tab: id,
+                host,
+                result,
+            });
         });
-        Some(id)
+    }
+
+    /// The Window's entry for `connection`'s Host: a new group after the
+    /// others if it had none, which starts from where the Connection is.
+    pub(super) fn window_host(&mut self, connection: &Rc<HostConnection>) -> &mut WindowHost {
+        let index = match (self.shown_hosts.iter())
+            .position(|h| h.connection.name() == connection.name())
+        {
+            Some(index) => index,
+            None => {
+                let group = GroupId(self.next_group);
+                self.next_group += 1;
+                let banner = self.next_banner_id();
+                let warnings_banner = self.next_banner_id();
+                self.shown_hosts.push(WindowHost {
+                    group,
+                    connection: connection.clone(),
+                    state: connection.state(),
+                    banner,
+                    warnings_banner,
+                    reached: false,
+                    queue: DropQueue::default(),
+                });
+                self.shown_hosts.len() - 1
+            }
+        };
+        &mut self.shown_hosts[index]
+    }
+
+    /// Where `connection`'s Connection is, as the Window last heard.
+    pub(super) fn state_of(&self, connection: &Rc<HostConnection>) -> ConnectionState {
+        self.shown_host(connection.name())
+            .map_or_else(|| connection.state(), |h| h.state.clone())
+    }
+
+    /// `connection`'s Host is reached: its Tabs waiting for it start their
+    /// Sessions.
+    pub(super) fn host_reached(&mut self, connection: &Rc<HostConnection>) {
+        let name = connection.name();
+        let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unstarted)
+            .into_iter()
+            .partition(|(id, _)| {
+                (self.tabs.iter()).any(|t| t.id == *id && t.connection().name() == name)
+            });
+        self.unstarted = waiting;
+        let host = connection.display_name();
+        for (id, start) in ready {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                tab.notice = start.notice(&host);
+            }
+            self.start_tab(id, connection, start);
+        }
     }
 
     /// How the window's Tabs attach their Sessions: at the window's grid,
@@ -142,7 +266,8 @@ impl Window {
     pub(super) fn attached(
         &mut self,
         tab: u64,
-        session: Box<AttachedSession>,
+        host: &HostName,
+        mut session: Box<AttachedSession>,
         surface: &mut dyn Surface,
     ) {
         let (grid, colors) = (self.grid, self.colors.clone());
@@ -155,8 +280,16 @@ impl Window {
                 self.show_tabs();
                 surface.request_redraw();
             }
-            // Its Tab is gone: leave the Session detached.
-            None => self.detach_later(session),
+            // Its Tab is gone: leave the Session detached, through its
+            // Host's Connection while the Window shows the Host.
+            None => match self.shown_host(host) {
+                Some(entry) => entry.connection.detach_later(&self.core, session),
+                None => {
+                    self.core.runtime.spawn(async move {
+                        let _ = session.detach(DETACH_TIMEOUT).await;
+                    });
+                }
+            },
         }
     }
 
@@ -166,16 +299,10 @@ impl Window {
         let Some(index) = self.tabs.iter().position(|t| t.id == tab) else {
             return;
         };
+        let host = self.tabs[index].connection().display_name();
         let what = match self.tabs[index].session_id() {
-            Some(_) => format!(
-                "Could not attach {} on {}",
-                self.tabs[index].label(),
-                self.connection.display_name()
-            ),
-            None => format!(
-                "Could not start a Session on {}",
-                self.connection.display_name()
-            ),
+            Some(_) => format!("Could not attach {} on {host}", self.tabs[index].label()),
+            None => format!("Could not start a Session on {host}"),
         };
         self.tabs.remove(index);
         if self.tabs.is_empty() {
@@ -204,6 +331,7 @@ impl Window {
             self.active = Some(id);
             self.view.invalidate();
             self.show_notice();
+            self.show_title(surface);
         }
         self.show_tabs();
         surface.request_redraw();
@@ -228,7 +356,7 @@ impl Window {
             return Next::Open;
         };
         if let Some(session) = tab.take_session() {
-            self.detach_later(session);
+            tab.connection().detach_later(&self.core, session);
         }
         self.remove_tab(id, surface)
     }
@@ -240,11 +368,13 @@ impl Window {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return Next::Open;
         };
-        self.tabs.remove(index);
+        let tab = self.tabs.remove(index);
+        self.unstarted.retain(|(waiting, _)| *waiting != id);
         self.close_dialog_if(
             |open| matches!(open, OpenDialog::Rename(tab) if *tab == id),
             surface,
         );
+        self.host_left(tab.connection().name(), surface);
         if self.tabs.is_empty() {
             self.active = None;
             return Next::Close;
@@ -259,21 +389,66 @@ impl Window {
         Next::Open
     }
 
-    /// Puts the Tabs in the title bar: their labels, Alert markers, and
-    /// the active one. The Tab the user is looking at loses its marker.
+    /// A Tab of the Host called `name` went: with no other Tab of it
+    /// left, nor a Recipe's part or first Tabs to open on it, the Window
+    /// no longer shows the Host, unless it is the last one it shows (for
+    /// its notice). Its group and banners go, and its Connection may close
+    /// (the app's doing). A new first group's Host gives the Window its
+    /// Theme and status.
+    pub(super) fn host_left(&mut self, name: &HostName, surface: &mut dyn Surface) {
+        let kept = (self.tabs.iter()).any(|t| t.connection().name() == name)
+            || self.opening.as_ref() == Some(name)
+            || self.restore.as_ref().is_some_and(|r| r.host == *name)
+            || self.has_recipe_part_on(name)
+            || self.shown_hosts.len() == 1;
+        let Some(index) = (self.shown_hosts.iter()).position(|h| h.connection.name() == name)
+        else {
+            return;
+        };
+        if kept {
+            return;
+        }
+        let host = self.shown_hosts.remove(index);
+        self.remove_banner(host.banner, surface);
+        self.remove_banner(host.warnings_banner, surface);
+        if index == 0 {
+            let status = status(&self.first_host().state).map(str::to_owned);
+            self.view.ui_mut().title_bar_mut().set_status(status);
+            self.follow_host_look(surface);
+        }
+    }
+
+    /// Puts the Tabs in the title bar under their Hosts' headers: their
+    /// labels, Alert markers, and the active one. The Tab the user is
+    /// looking at loses its marker.
     pub(super) fn show_tabs(&mut self) {
         self.clear_seen_alert();
+        let group_of =
+            |connection: &Rc<HostConnection>| self.shown_host(connection.name()).map(|h| h.group);
         let items: Vec<TabItem> = self
             .tabs
             .iter()
             .map(|tab| {
-                TabItem::new(tab.id, tab.label())
+                let item = TabItem::new(tab.id, tab.label())
                     .with_alert(tab.alert)
-                    .with_read_only(tab.read_only())
+                    .with_read_only(tab.read_only());
+                match group_of(tab.connection()) {
+                    Some(group) => item.in_group(group),
+                    None => item,
+                }
+            })
+            .collect();
+        let groups: Vec<TabGroup> = (self.shown_hosts.iter())
+            .map(|host| {
+                TabGroup::new(host.group, host.connection.display_name())
+                    .with_status(status(&host.state).map(str::to_owned))
             })
             .collect();
         let bar = self.view.ui().title_bar();
         let (same_tabs, same_active) = (bar.tabs() == items, bar.active() == self.active);
+        if bar.groups() != groups {
+            self.view.ui_mut().title_bar_mut().set_groups(groups);
+        }
         if !same_tabs {
             self.view.ui_mut().title_bar_mut().set_tabs(items);
         }
@@ -301,7 +476,7 @@ impl Window {
             .with_body(format!(
                 "The name is kept on {}, so every computer shows it. Leave it empty to \
                  show the terminal's title instead.",
-                self.connection.display_name()
+                tab.connection().display_name()
             ))
             .with_field(DialogField::new("Name:", field))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
@@ -387,7 +562,7 @@ impl Window {
         self.menus += 1;
         let number = self.menus;
         let mut entries = Vec::new();
-        if let Some(link) = self.connection.link() {
+        if let Some(link) = self.current().link() {
             entries.push(Entry::Note);
             let inbox = self.inbox.clone();
             self.core.runtime.spawn(async move {
@@ -403,6 +578,7 @@ impl Window {
         picker.set_items(self.menu_items(&entries, Some("Looking for detached sessions…")));
         picker.set_selected(entries.len() - 1);
         self.close_palette(surface);
+        self.host_picker = None;
         self.set_dialog_aside();
         self.menu = Some(NewTabMenu { number, entries });
         self.view
@@ -446,7 +622,7 @@ impl Window {
     /// say why (their Release is too new, or too old) and can't be picked;
     /// one on an older Release is followed by its Move.
     fn detached(&self, sessions: &[SessionSummary]) -> Vec<Entry> {
-        let link = self.connection.link();
+        let link = self.current().link();
         let link = link.as_ref();
         self.detached_sessions(sessions)
             .into_iter()

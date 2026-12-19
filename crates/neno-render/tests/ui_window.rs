@@ -10,9 +10,10 @@ use neno_commands::{
 };
 use neno_render::Fonts;
 use neno_render::ui::{
-    Banner, BannerKind, CursorShape, Dialog, DialogButton, DialogField, ImeRequest, KeyInput,
-    KeyResult, ListPicker, PickerItem, PickerOutcome, PickerPlacement, PointerButton, PointerEvent,
-    PointerResult, ResizeDirection, TabItem, TextField, TextPurpose, Toast, UiAction, WindowUi,
+    Banner, BannerKind, CursorShape, Dialog, DialogButton, DialogField, GroupId, ImeRequest,
+    KeyInput, KeyResult, ListPicker, PickerItem, PickerOutcome, PickerPlacement, PointerButton,
+    PointerEvent, PointerResult, ResizeDirection, TabGroup, TabItem, TextField, TextPurpose, Toast,
+    UiAction, WindowUi,
 };
 use neno_theme::default_theme;
 
@@ -318,6 +319,34 @@ fn the_right_button_opens_the_window_menu_and_the_menu_button_the_new_tab_menu()
     let new_tab = layout.tabs().last().unwrap().rect;
     let nx = f64::from(new_tab.x + new_tab.width + 10);
     assert_eq!(click(&mut ui, nx, my, 2000)[1], handled(UiAction::NewTab));
+}
+
+#[test]
+fn a_host_groups_plus_opens_a_new_tab_on_that_host() {
+    let mut ui = window();
+    ui.title_bar_mut()
+        .set_groups(vec![TabGroup::new(7, "devbox"), TabGroup::new(8, "lab")]);
+    ui.title_bar_mut().set_tabs(vec![
+        TabItem::new(10, "build").in_group(7),
+        TabItem::new(11, "logs").in_group(8),
+    ]);
+    let layout = ui.layout().title_bar;
+    let plus = layout.groups()[1].new_tab;
+    let (x, y) = (f64::from(plus.x + 3), f64::from(plus.y + 5));
+    assert_eq!(
+        click(&mut ui, x, y, 1000)[1],
+        handled(UiAction::NewTabIn(GroupId(8)))
+    );
+    // The header itself is for dragging the window, as the space beside
+    // the Tabs is.
+    let header = layout.groups()[0].rect;
+    let (x, y) = (f64::from(header.x + 5), f64::from(header.y + 5));
+    press(&mut ui, x, y, 5000);
+    assert_eq!(
+        ui.pointer(PointerEvent::Moved { x: x + 30.0, y }),
+        handled(UiAction::StartMove)
+    );
+    release(&mut ui, x + 30.0, y);
 }
 
 #[test]

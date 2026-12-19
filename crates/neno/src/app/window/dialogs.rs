@@ -63,6 +63,7 @@ impl Window {
         }
         self.set_dialog_aside();
         self.menu = None;
+        self.host_picker = None;
         self.close_palette(surface);
         self.view.ui_mut().close_overlay();
         self.view.ui_mut().open_dialog(dialog);
@@ -92,7 +93,7 @@ impl Window {
             (
                 OpenDialog::Approval(_)
                 | OpenDialog::Rename(_)
-                | OpenDialog::Login(Asking::ChangedKey(_)),
+                | OpenDialog::Login(Asking::ChangedKey(..)),
                 _,
             ) => {}
             (purpose, Some(dialog)) => self.deferred.push_back((purpose, dialog)),
