@@ -8,7 +8,8 @@
 # With no GitHub release for the tag yet, it creates one from the tag's
 # message, as a pre-release when the version has a `-`. A release already
 # there (made by hand, or by a run that failed halfway) only gets the
-# published files it lacks: a file already published is never replaced.
+# published files it lacks, and is published if it is still a draft: a
+# file already published is never replaced.
 #
 # A pushed tag runs this file as it is in the tagged commit. Run it by
 # hand with a tag to finish a publish that failed.
@@ -49,7 +50,7 @@ jobs:
       # characters safe for the paths and the environment below.
       - name: Read the tag
         run: |
-          if ! [[ $TAG =~ ^v[0-9A-Za-z.+-]+$ ]]; then
+          if ! [[ $TAG =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
             echo "::error::$TAG isn't a release tag (v<version>)"
             exit 1
           fi
@@ -63,6 +64,9 @@ jobs:
         run: |
           published=target/package/$RELEASE_ID.published
           version=${RELEASE_ID%%+*}
+          # The checkout left the tag lightweight; the notes come from the
+          # annotated tag's message.
+          git fetch --force --depth=1 origin "refs/tags/$TAG:refs/tags/$TAG"
           if gh release view "$TAG" > /dev/null 2>&1; then
             attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
             for file in "$published"/*; do
@@ -73,6 +77,9 @@ jobs:
                 gh release upload "$TAG" "$file"
               fi
             done
+            if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]; then
+              gh release edit "$TAG" --draft=false
+            fi
           else
             prerelease=()
             if [[ $version == *-* ]]; then prerelease=(--prerelease); fi
