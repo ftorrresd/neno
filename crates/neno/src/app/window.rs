@@ -155,6 +155,9 @@ pub struct Window {
     /// The Connection of the Host whose Tabs the Window shows (one Host
     /// per Window for now; each Tab refers to it too).
     connection: Rc<HostConnection>,
+    /// What the window calls its Host, if not its name: the Local Host
+    /// goes by this computer's name.
+    label: Option<String>,
     core: CoreHandle,
     inbox: Arc<Inbox>,
     /// Whether the Window's first Tabs opened (or started to): once its
@@ -339,6 +342,7 @@ impl Window {
             recipe_book: Vec::new(),
             recipe_hosts: Default::default(),
             transfers: transfers::TransferView::new(downloads),
+            label: None,
         };
         window
             .view
@@ -389,6 +393,13 @@ impl Window {
     /// The Connection of the Host whose Tabs the Window shows.
     pub(crate) fn connection(&self) -> &Rc<HostConnection> {
         &self.connection
+    }
+
+    /// Calls the Host `label` in the window's title instead of its name
+    /// (the Local Host: "<this computer> (local)").
+    pub fn set_label(&mut self, label: String, surface: &mut dyn Surface) {
+        self.label = Some(label);
+        self.show_title(surface);
     }
 
     /// What the window asked of the app since the last call: the app
@@ -853,7 +864,8 @@ impl Window {
     /// The window title (for the taskbar; neno draws its own title bar):
     /// the Host, and whether the config file has a problem.
     fn show_title(&self, surface: &mut dyn Surface) {
-        let mut title = format!("{} — neno", self.connection.name());
+        let name = self.label.as_deref().unwrap_or(self.connection.name());
+        let mut title = format!("{name} — neno");
         if self.config_problem.is_some() {
             title.push_str(" — config file error (`neno config check` shows it)");
         } else if self.theme_problem.is_some() {

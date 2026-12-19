@@ -1,10 +1,12 @@
 //! `neno`: the neno Client.
 //!
 //! `neno --connect <host>` opens a window on a Host, showing a new Session
-//! there, or brings that Host's window forward; `neno --recipe <name>`
-//! opens a Recipe's Tabs in each Host's window; `neno --new-window` and
-//! `neno` alone show the host picker (the desktop app is the library's
-//! [`neno::app`]). A `neno` already running on this display does it: this
+//! there, or brings that Host's window forward (`local` is the Local Host,
+//! this computer, reached without SSH); `neno --recipe <name>` opens a
+//! Recipe's Tabs in each Host's window; `neno --new-window` shows the host
+//! picker, and so does `neno` alone when a neno is running already; else
+//! `neno` alone restores the Workspace, or opens the Local Host when there
+//! is nothing to restore (the desktop app is the library's [`neno::app`]). A `neno` already running on this display does it: this
 //! process only asks it ([`neno::instance`]).
 //!
 //! `neno config path|check|schema|fonts` work without a display, so that
@@ -41,20 +43,21 @@ use sha2::Digest;
 #[derive(Parser)]
 #[command(
     name = "neno",
-    about = "A terminal whose shells live on remote Hosts",
+    about = "A terminal whose shells outlive it, on this computer and on remote Hosts",
     version = neno_client_core::RELEASE_ID,
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
     /// Open a window on HOST, showing a new Session there, or bring HOST's
-    /// window forward if it has one. HOST is a Host from the config file,
-    /// or an ssh_config alias or address as `ssh` takes it. Logs in with
-    /// key files and the ssh-agent. A neno already running does it.
+    /// window forward if it has one. HOST is `local` (this computer,
+    /// without SSH), a Host from the config file, or an ssh_config alias
+    /// or address as `ssh` takes it. Logs in with key files and the
+    /// ssh-agent. A neno already running does it.
     #[arg(long, value_name = "HOST")]
     connect: Option<String>,
-    /// Open the host picker, to open a Host's window from it (what `neno`
-    /// alone does when there is nothing to restore). A neno already
-    /// running does it.
+    /// Open the host picker, to open a Host's window from it (`neno` alone
+    /// opens this computer's window when there is nothing to restore). A
+    /// neno already running does it.
     #[arg(long, conflicts_with = "connect")]
     new_window: bool,
     /// Open the Recipe NAME from the config file: each Host it uses gets
@@ -157,17 +160,18 @@ fn main() -> ExitCode {
         }
         Some(Command::EmbeddedServer { extract }) => embedded_server(extract),
         None if cli.doctor => doctor::run(),
-        // `--new-window` and `neno` alone: the host picker.
-        None => run(cli.connect, cli.recipe),
+        None => run(cli.connect, cli.recipe, cli.new_window),
     }
 }
 
 /// `neno --connect HOST` (`host`), `neno --recipe NAME` (`recipe`), or
 /// the host picker (neither): hands it to the neno already running on
 /// this display, else checks what it can without a display and runs the
-/// desktop app until its last window closes. An unknown Recipe is an
-/// error that lists the config file's Recipes.
-fn run(host: Option<String>, recipe: Option<String>) -> ExitCode {
+/// desktop app until its last window closes, starting with the Workspace,
+/// else the Local Host, else (`neno --new-window`, `picker`) the host
+/// picker. An unknown Recipe is an error that lists the config file's
+/// Recipes.
+fn run(host: Option<String>, recipe: Option<String>, picker: bool) -> ExitCode {
     if let Some(name) = &recipe {
         let path = match default_config_path() {
             Ok(path) => path,
@@ -267,6 +271,9 @@ fn run(host: Option<String>, recipe: Option<String>) -> ExitCode {
     }
     if let Some(name) = recipe {
         app = app.with_recipe(name);
+    }
+    if picker {
+        app = app.with_host_picker();
     }
     if let Some(path) = Workspace::default_path() {
         app = app.with_workspace(path);

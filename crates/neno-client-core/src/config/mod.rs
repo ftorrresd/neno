@@ -61,7 +61,7 @@ pub use context::CheckContext;
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use edit::{ConfigEdit, EditError, EditValue};
 pub use font::Font;
-pub use host::Host;
+pub use host::{Host, LOCAL_HOST, this_computer};
 pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use recipe::{Recipe, RecipeTab};
 pub use schema::schema;

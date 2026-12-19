@@ -163,7 +163,10 @@ impl App {
             .with_fonts(Fonts::embedded)
             .with_config(AppConfig::new(live))
             .with_recent_list(RecentList::in_memory())
-            .with_recipe_approvals(RecipeApprovals::load(home.path().join("workspace.json")));
+            .with_recipe_approvals(RecipeApprovals::load(home.path().join("workspace.json")))
+            // Started as `neno --new-window`: the Local Host's window would
+            // share these Hosts' sandbox.
+            .with_host_picker();
         let mut client = setup(client);
         let (tx, wakes) = channel();
         let mut desktop = Headlesses::default();

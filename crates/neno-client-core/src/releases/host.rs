@@ -13,6 +13,7 @@ use crate::bridge::{
     RecipeSession, SessionState, SessionSummary,
 };
 use crate::channel::HostChannels;
+use crate::config::LOCAL_HOST;
 use crate::diagnostics::LogoutReport;
 use crate::install::{
     InstallError, InstallOptions, InstalledRelease, ensure_installed, ensure_installed_after, probe,
@@ -178,6 +179,8 @@ impl ConfirmedMove {
 pub struct HostSessions {
     channels: Arc<dyn HostChannels>,
     host: String,
+    /// Whether an Update is ever asked about: not on the Local Host.
+    asks: bool,
     options: HostSessionsOptions,
     root: String,
     state: Mutex<State>,
@@ -205,11 +208,27 @@ impl HostSessions {
         host: &str,
         options: HostSessionsOptions,
     ) -> Result<HostSessions, ReleaseError> {
-        let answers = options
-            .answers
-            .as_deref()
-            .and_then(|path| UpdateAnswers::load(path).ok())
-            .unwrap_or_default();
+        HostSessions::start(channels, host, options, true).await
+    }
+
+    /// Sets up the Local Host ([`LOCAL_HOST`]) behind `channels`, local
+    /// processes: as [`HostSessions::open`], except that there is never an
+    /// Update question. The Client's Release is installed if it is missing
+    /// and new Sessions use it at once; running Sessions stay on theirs
+    /// (ADR 0019).
+    pub async fn open_local(
+        channels: Arc<dyn HostChannels>,
+        options: HostSessionsOptions,
+    ) -> Result<HostSessions, ReleaseError> {
+        HostSessions::start(channels, LOCAL_HOST, options, false).await
+    }
+
+    async fn start(
+        channels: Arc<dyn HostChannels>,
+        host: &str,
+        options: HostSessionsOptions,
+        asks: bool,
+    ) -> Result<HostSessions, ReleaseError> {
         let client = &options.client;
         let probe = probe(&*channels, client.release_id(), &options.install).await?;
         let root = probe.root.clone();
@@ -217,7 +236,16 @@ impl HostSessions {
             decision,
             install_own,
             release_for_new_sessions,
-        } = client.plan(&probe.installed, answers.get(host));
+        } = if asks {
+            let answers = options
+                .answers
+                .as_deref()
+                .and_then(|path| UpdateAnswers::load(path).ok())
+                .unwrap_or_default();
+            client.plan(&probe.installed, answers.get(host))
+        } else {
+            client.plan_without_asking()
+        };
         let mut installed = probe.installed.clone();
         if install_own {
             installed =
@@ -228,6 +256,7 @@ impl HostSessions {
         let sessions = HostSessions {
             channels,
             host: host.to_owned(),
+            asks,
             options,
             root,
             state: Mutex::new(State {
@@ -290,7 +319,7 @@ impl HostSessions {
             state.decision = UpdateDecision::UpToDate;
             state.release_for_new_sessions = Some(client.release_id().to_owned());
         }
-        if let Some(path) = &self.options.answers {
+        if let Some(path) = self.options.answers.as_ref().filter(|_| self.asks) {
             UpdateAnswers::update(path, |answers| answers.forget(&self.host))?;
         }
         self.bridge().await?;

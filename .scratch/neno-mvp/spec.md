@@ -342,7 +342,7 @@ The earlier "session manager RSS" budget is gone along with the daemon. A failed
 - Attaching live across Releases: a Session from a Release the Client can't serve must be Moved or opened with an older Client.
 - Kerberos/GSSAPI, and hardware security keys used without an agent.
 - ProxyJump, ProxyCommand and host certificates (`@cert-authority`): P1.
-- Settings screen, integrated remote file browser, terminal search, Kitty inline graphics, local (non-remote) Sessions, an unmanaged plain-SSH mode, a programmatic session CLI, and Fish shell support: P1 or later.
+- Settings screen, integrated remote file browser, terminal search, Kitty inline graphics, an unmanaged plain-SSH mode, a programmatic session CLI, and Fish shell support: P1 or later. (Local Sessions were here too; the `local-host` spec and ADR 0019 brought them in as the Local Host's Sessions.)
 - Native image-paste protocols and agent-specific integrations. Drops are the generic mechanism.
 - A GPU renderer (a later, optional path; see ADR 0014), screen-reader support (later, through AccessKit), and ARM64 builds.
 - A self-updater for the Client, telemetry, accounts and cloud services.

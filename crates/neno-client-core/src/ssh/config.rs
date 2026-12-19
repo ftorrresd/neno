@@ -103,9 +103,7 @@ impl LocalAccount {
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .or_else(|| entry.map(|(_, home)| PathBuf::from(home)))?;
-        let host_name = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|name| name.trim().to_owned())
-            .unwrap_or_default();
+        let host_name = crate::config::this_computer();
         Some(LocalAccount {
             user,
             home,

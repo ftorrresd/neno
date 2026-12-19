@@ -512,12 +512,46 @@ fn saving_the_workspace_keeps_the_palettes_recent_items() {
 }
 
 #[test]
-fn with_nothing_to_restore_neno_starts_with_the_host_picker() {
+fn with_nothing_to_restore_neno_starts_on_a_local_host_window_that_the_workspace_restores() {
     let host = LocalHost::new();
     let state = State::new();
-    let app = App::start(&host, &state.file(), &[]);
-    assert!(app.client.picker_window().is_some());
+    let mut app = App::start(&host, &state.file(), &[]);
+    assert!(app.client.picker_window().is_none(), "no host picker");
     assert_eq!(app.client.window_count(), 1);
+    let local = app.window("local");
+    // A new Session there.
+    app.wait_for_tabs("local", 1);
+    app.wait_for_prompt(local);
+    let sessions = host.sessions();
+    assert_eq!(sessions.len(), 1);
+    let session = sessions[0]["session_id"].as_str().unwrap().to_owned();
+    assert_eq!(app.saved("local"), saved("local", &[&session], 0));
+    app.quit();
+
+    // The Session outlived neno, and comes back in its Tab.
+    let mut app = App::start(&host, &state.file(), &[]);
+    app.wait_for_tabs("local", 1);
+    assert_eq!(app.saved("local"), saved("local", &[&session], 0));
+    assert_eq!(host.sessions().len(), 1, "no second Session");
+    app.quit();
+}
+
+#[test]
+fn neno_new_window_starts_with_the_host_picker() {
+    let host = LocalHost::new();
+    let state = State::new();
+    let connector = Connector::Local {
+        launcher: host.launcher(),
+        options: BridgeOptions::default(),
+    };
+    let mut client = Client::new(connector, Vec::new())
+        .with_fonts(Fonts::embedded)
+        .with_workspace(state.file())
+        .with_host_picker();
+    let mut desktop = Headlesses::default();
+    client.start(&mut desktop, Arc::new(|| {}));
+    assert!(client.picker_window().is_some());
+    assert_eq!(client.window_count(), 1);
 }
 
 #[test]

@@ -33,7 +33,29 @@ pub struct Host {
     pub theme: Option<String>,
 }
 
+/// The Local Host's name (ADR 0019): this computer's own account, reached
+/// without SSH. Reserved: it names the Local Host in the config file,
+/// Recipes, the Workspace and `neno --connect`.
+pub const LOCAL_HOST: &str = "local";
+
+/// This computer's host name, as the kernel has it; empty if unknown.
+pub fn this_computer() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_owned())
+        .unwrap_or_default()
+}
+
 impl Host {
+    /// The Local Host ([`LOCAL_HOST`]).
+    pub fn local() -> Host {
+        Host::alias(LOCAL_HOST)
+    }
+
+    /// Whether this is the Local Host, reached without SSH.
+    pub fn is_local(&self) -> bool {
+        self.name == LOCAL_HOST
+    }
+
     /// A Host that is just a name: an alias from `~/.ssh/config`, or a host
     /// name, with everything else from ssh_config.
     pub fn alias(name: impl Into<String>) -> Host {
