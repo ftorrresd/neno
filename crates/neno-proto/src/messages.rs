@@ -66,6 +66,12 @@
 //!     SendToClient send_to_client = 161;
 //!     SentToClient sent_to_client = 162;
 //!     DownloadRequest download_request = 163;
+//!     MuxHello mux_hello = 170;
+//!     MuxOpen mux_open = 171;
+//!     MuxData mux_data = 172;
+//!     MuxEof mux_eof = 173;
+//!     MuxClose mux_close = 174;
+//!     MuxExit mux_exit = 175;
 //!   }
 //! }
 //! message Error { ErrorCode code = 1; string message = 2; }
@@ -214,6 +220,26 @@
 //! message SendToClient { repeated bytes paths = 1; }
 //! message SentToClient { string client_name = 1; }
 //! message DownloadRequest { repeated bytes paths = 1; }
+//! // The mux (`neno-server mux --stdio`, see `crate::mux`).
+//! message MuxHello {
+//!   string release_id = 1; uint32 mux_revision = 2;
+//!   repeated string capabilities = 3; string install_root = 4;
+//!   repeated string installed = 5;
+//! }
+//! message MuxOpen {
+//!   uint32 channel = 1; string release_id = 2; MuxProgram program = 3;
+//!   uint64 storage_quota = 4;
+//! }
+//! enum MuxProgram {
+//!   MUX_PROGRAM_UNSPECIFIED = 0; MUX_PROGRAM_BRIDGE = 1; MUX_PROGRAM_TRANSFER = 2;
+//! }
+//! message MuxData { uint32 channel = 1; bytes data = 2; bool stderr = 3; }
+//! message MuxEof { uint32 channel = 1; }
+//! message MuxClose { uint32 channel = 1; }
+//! message MuxExit {
+//!   uint32 channel = 1; optional uint32 exit_status = 2; string signal = 3;
+//!   string refused = 4;
+//! }
 //! ```
 //!
 //! # Events and sync
@@ -371,6 +397,12 @@
 //! [`ErrorCode::NoClient`]. The Client then downloads them over its own
 //! transfer channel.
 //!
+//! # The mux
+//!
+//! `neno-server mux --stdio` carries many channels, each running a bridge
+//! or a transfer channel, over the one stream of a Client's `ssh` run
+//! (ADR 0018), with the `Mux*` messages: see [`crate::mux`].
+//!
 //! Field numbers are never reused. New messages and fields only add numbers
 //! (ADR 0009).
 
@@ -389,7 +421,7 @@ pub struct Envelope {
     /// this Release doesn't know.
     #[prost(
         oneof = "Body",
-        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140, 141, 142, 143, 144, 160, 161, 162, 163"
+        tags = "3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 50, 51, 60, 61, 62, 63, 64, 65, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 100, 101, 110, 111, 120, 121, 130, 131, 140, 141, 142, 143, 144, 160, 161, 162, 163, 170, 171, 172, 173, 174, 175"
     )]
     pub body: Option<Body>,
 }
@@ -612,6 +644,27 @@ pub enum Body {
     /// get`) asks for these files to be downloaded.
     #[prost(message, tag = "163")]
     DownloadRequest(DownloadRequest),
+
+    /// Mux to Client, first: what the mux is (see [`crate::mux`]).
+    #[prost(message, tag = "170")]
+    MuxHello(MuxHello),
+    /// Client to mux: start a program on a new channel.
+    #[prost(message, tag = "171")]
+    MuxOpen(MuxOpen),
+    /// Either way: bytes of a channel's stdin (Client to mux) or of its
+    /// stdout or stderr (mux to Client).
+    #[prost(message, tag = "172")]
+    MuxData(MuxData),
+    /// Client to mux: the channel's stdin ends.
+    #[prost(message, tag = "173")]
+    MuxEof(MuxEof),
+    /// Client to mux: the Client is done with the channel.
+    #[prost(message, tag = "174")]
+    MuxClose(MuxClose),
+    /// Mux to Client: the channel's program ended, or never started;
+    /// nothing more of the channel follows.
+    #[prost(message, tag = "175")]
+    MuxExit(MuxExit),
 }
 
 /// A failure, with a numeric code a program can act on.
@@ -1789,3 +1842,104 @@ pub struct DownloadRequest {
 
 /// The most files one [`SendToClient`] may ask for.
 pub const MAX_SEND_PATHS: usize = 256;
+
+/// What a mux is: the first frame it sends (see [`crate::mux`]).
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct MuxHello {
+    /// The mux's own Release ID: the Release a channel runs when its
+    /// [`MuxOpen`] names none.
+    #[prost(string, tag = "1")]
+    pub release_id: String,
+    /// The mux protocol revision ([`crate::mux::MUX_REVISION`]).
+    #[prost(uint32, tag = "2")]
+    pub mux_revision: u32,
+    /// Optional features of the mux.
+    #[prost(string, repeated, tag = "3")]
+    pub capabilities: Vec<String>,
+    /// The install directory its Releases are in (such as
+    /// `/home/me/.local/share/neno`), or empty if it can't tell.
+    #[prost(string, tag = "4")]
+    pub install_root: String,
+    /// The Releases installed there, its own included, sorted.
+    #[prost(string, repeated, tag = "5")]
+    pub installed: Vec<String>,
+}
+
+/// Start a program of an installed Release on a new channel.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct MuxOpen {
+    /// The channel's ID, chosen by the Client: nonzero, and never one that
+    /// is still open.
+    #[prost(uint32, tag = "1")]
+    pub channel: u32,
+    /// The Release whose `neno-server` runs; empty for the mux's own.
+    #[prost(string, tag = "2")]
+    pub release_id: String,
+    /// What it runs.
+    #[prost(enumeration = "MuxProgram", tag = "3")]
+    pub program: i32,
+    /// Its `--storage-quota`, in bytes.
+    #[prost(uint64, tag = "4")]
+    pub storage_quota: u64,
+}
+
+/// Which `neno-server` program a mux channel runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum MuxProgram {
+    /// Not set: refused.
+    Unspecified = 0,
+    /// `bridge --stdio`.
+    Bridge = 1,
+    /// `transfer --stdio`.
+    Transfer = 2,
+}
+
+/// Bytes on a channel.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct MuxData {
+    /// The channel.
+    #[prost(uint32, tag = "1")]
+    pub channel: u32,
+    /// The bytes, at most [`crate::mux::MAX_MUX_DATA`].
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: Vec<u8>,
+    /// From the mux: whether they came from the program's stderr rather
+    /// than its stdout.
+    #[prost(bool, tag = "3")]
+    pub stderr: bool,
+}
+
+/// The channel's stdin ends, once what was sent before is written.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct MuxEof {
+    /// The channel.
+    #[prost(uint32, tag = "1")]
+    pub channel: u32,
+}
+
+/// The Client is done with a channel: its stdin ends, and its output is
+/// dropped. A [`MuxExit`] still follows.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct MuxClose {
+    /// The channel.
+    #[prost(uint32, tag = "1")]
+    pub channel: u32,
+}
+
+/// How a channel's program ended. Its last [`MuxData`] came before this.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct MuxExit {
+    /// The channel.
+    #[prost(uint32, tag = "1")]
+    pub channel: u32,
+    /// Its exit status, if it exited.
+    #[prost(uint32, optional, tag = "2")]
+    pub exit_status: Option<u32>,
+    /// The signal that ended it, without `SIG` (`KILL`), if one did.
+    #[prost(string, tag = "3")]
+    pub signal: String,
+    /// Why the mux didn't start it, if it didn't.
+    #[prost(string, tag = "4")]
+    pub refused: String,
+}

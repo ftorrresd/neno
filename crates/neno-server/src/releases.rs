@@ -108,14 +108,34 @@ pub fn installed_binary(release: &str) -> Option<PathBuf> {
     if !is_release_id(release) {
         return None;
     }
-    let root = match Install::current() {
-        Ok(install) => install.root,
-        Err(_) => install_root_from_env()?,
-    };
-    let binary = root.join("releases").join(release).join(BINARY);
+    let binary = install_root()?.join("releases").join(release).join(BINARY);
     rustix::fs::access(&binary, rustix::fs::Access::EXEC_OK)
         .is_ok()
         .then_some(binary)
+}
+
+/// The install directory: the one this Release runs from, else the one
+/// the environment names (a development build).
+pub fn install_root() -> Option<PathBuf> {
+    match Install::current() {
+        Ok(install) => Some(install.root),
+        Err(_) => install_root_from_env(),
+    }
+}
+
+/// The Releases installed in `root`, sorted oldest first; none if it can't
+/// be read.
+pub fn installed_in(root: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = read_dir_or_empty(&root.join("releases"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|dir| {
+            let id = dir.file_name()?.to_str()?.to_owned();
+            (is_release_id(&id) && dir.join(BINARY).is_file()).then_some(id)
+        })
+        .collect();
+    ids.sort_by(|a, b| neno_proto::release::compare(a, b));
+    ids
 }
 
 /// `${XDG_DATA_HOME:-$HOME/.local/share}/neno`, where Clients install

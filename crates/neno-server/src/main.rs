@@ -13,6 +13,7 @@ mod in_session;
 mod layout;
 mod licenses;
 mod moving;
+mod mux;
 mod query_filter;
 mod recipe;
 mod record;
@@ -137,6 +138,14 @@ enum Command {
         /// take: a Drop that would go over it is refused.
         #[arg(long, default_value_t = storage::DEFAULT_TOTAL_QUOTA)]
         storage_quota: u64,
+    },
+    /// Carry every channel a Client needs (bridges and Transfers, of any
+    /// installed Release) over stdin and stdout. Clients run it as the
+    /// remote command of their one `ssh` per Host.
+    Mux {
+        /// Speak the mux protocol on stdin and stdout (the only way today).
+        #[arg(long, required = true)]
+        stdio: bool,
     },
     /// The `neno` command inside Sessions (run by the shell integration's
     /// `neno` function).
@@ -329,6 +338,7 @@ fn main() -> ExitCode {
             stdio: _,
             storage_quota,
         } => transfer::run(transfer::TransferArgs { storage_quota }),
+        Command::Mux { stdio: _ } => mux::run(),
         Command::Neno { args } => in_session::run(args),
         Command::ExecShell { shell, args } => worker::shell::exec_login_shell(&shell, &args),
     }

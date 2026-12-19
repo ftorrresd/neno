@@ -129,7 +129,7 @@ pub fn run(args: BridgeArgs) -> ExitCode {
 
 /// The channel's two ends as files of our own, with fd 1 pointed at
 /// `/dev/null` so only frames reach the channel.
-fn take_stdio() -> io::Result<(File, File)> {
+pub(crate) fn take_stdio() -> io::Result<(File, File)> {
     let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     rustix::stdio::dup2_stdout(File::open("/dev/null")?)?;

@@ -36,6 +36,7 @@ pub mod capability;
 pub mod control;
 mod frame;
 mod messages;
+pub mod mux;
 pub mod release;
 mod snapshot;
 
@@ -58,6 +59,7 @@ pub use messages::{
     SyncMethod, TakeControl, Terminate, TransferCancelled,
 };
 pub use messages::{DownloadRequest, MAX_SEND_PATHS, SendToClient, SentToClient, WorkingDirectory};
+pub use messages::{MuxClose, MuxData, MuxEof, MuxExit, MuxHello, MuxOpen, MuxProgram};
 pub use snapshot::{
     MAX_SNAPSHOT_LEN, SNAPSHOT_CHUNK_LEN, SnapshotError, SnapshotReceiver, encode_snapshot,
 };

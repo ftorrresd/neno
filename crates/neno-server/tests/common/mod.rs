@@ -621,3 +621,31 @@ pub fn copy_executable(from: &Path, to: &Path) {
         .expect("run cp");
     assert!(status.success(), "copying {from:?} to {to:?} failed");
 }
+
+/// Waits (up to [`TIMEOUT`]) until no bridge, transfer channel or mux of
+/// the sandbox whose home is `home` runs: a mux's channels outlive it for
+/// a moment, and would write into the sandbox after it was deleted.
+#[allow(dead_code)]
+pub fn wait_for_channels_to_end(home: &Path) {
+    let marker = format!("HOME={}\0", home.display());
+    let running = || -> bool {
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return false;
+        };
+        entries.filter_map(Result::ok).any(|entry| {
+            let path = entry.path();
+            let Ok(cmdline) = fs::read(path.join("cmdline")) else {
+                return false;
+            };
+            let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+            let channel = matches!(args.get(1), Some(&(b"bridge" | b"transfer" | b"mux")));
+            channel
+                && fs::read(path.join("environ"))
+                    .is_ok_and(|env| env.windows(marker.len()).any(|w| w == marker.as_bytes()))
+        })
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    while running() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+}

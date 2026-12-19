@@ -33,6 +33,7 @@ mod config;
 mod frames;
 mod input;
 mod journal;
+mod mux_frames;
 mod repair;
 mod saved_dir;
 mod scratch;
@@ -61,6 +62,12 @@ pub const TARGETS: &[Target] = &[
         about: "a byte stream of protocol frames, read like a Client reads the bridge, fed to a replica",
         run: frames::run,
         seeds: frames::seeds,
+    },
+    Target {
+        name: "mux_frames",
+        about: "a byte stream of a Client's mux frames, read and checked like neno-server mux reads them",
+        run: mux_frames::run,
+        seeds: mux_frames::seeds,
     },
     Target {
         name: "journal",
