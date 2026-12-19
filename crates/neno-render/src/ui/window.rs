@@ -88,6 +88,8 @@ pub enum UiAction {
     RenameTab(u64),
     /// Open a new Tab.
     NewTab,
+    /// Open a new Tab on the Host of this group (its header's "+").
+    NewTabIn(u64),
     /// Open the new-tab menu below this button
     /// (`PickerPlacement::Below`).
     OpenNewTabMenu(Rect),
@@ -802,6 +804,7 @@ impl WindowUi {
                 TitleBarHit::Maximize => Some(UiAction::ToggleMaximize),
                 TitleBarHit::Close => Some(UiAction::CloseWindow),
                 TitleBarHit::NewTab => Some(UiAction::NewTab),
+                TitleBarHit::GroupNewTab(group) => Some(UiAction::NewTabIn(group)),
                 TitleBarHit::NewTabMenu => {
                     Some(UiAction::OpenNewTabMenu(layout.title_bar.new_tab_menu()))
                 }
@@ -816,7 +819,7 @@ impl WindowUi {
                     self.dirty = true;
                     None
                 }
-                TitleBarHit::Tab(_) | TitleBarHit::DragArea => None,
+                TitleBarHit::Tab(_) | TitleBarHit::DragArea | TitleBarHit::GroupHeader(_) => None,
             },
             (PointerButton::Left, Target::Dialog(DialogHit::Button(i))) => match &self.overlay {
                 Some(Overlay::Dialog(d)) => d
@@ -904,7 +907,12 @@ impl WindowUi {
         {
             return d;
         }
-        let bar = layout.title_bar.hit(x, y);
+        // A Host group's header drags the window, as the space beside the
+        // Tabs does.
+        let bar = layout.title_bar.hit(x, y).map(|hit| match hit {
+            TitleBarHit::GroupHeader(_) => TitleBarHit::DragArea,
+            hit => hit,
+        });
         match &layout.overlay {
             Some(OverlayLayout::Dialog(d)) => {
                 return match d.hit(x, y) {

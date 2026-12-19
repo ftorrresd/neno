@@ -32,7 +32,7 @@ pub use picker::{
     ListPicker, PickerHit, PickerItem, PickerLayout, PickerOutcome, PickerPlacement, PickerRow,
 };
 pub use text_field::{FieldOutcome, TextField, TextPurpose};
-pub use title_bar::{TabItem, TabSlot, TitleBar, TitleBarHit, TitleBarLayout};
+pub use title_bar::{GroupSlot, TabGroup, TabItem, TabSlot, TitleBar, TitleBarHit, TitleBarLayout};
 pub use window::{
     CursorShape, ImeRequest, KeyResult, Overlay, OverlayLayout, PointerResult, ResizeDirection,
     UiAction, WindowLayout, WindowUi,
