@@ -1,9 +1,9 @@
 //! The window's dialog: one owner for what the dialog on screen asks.
 //!
-//! [`Connection::dialog`] holds the purpose of the dialog on screen, and
+//! [`Window::dialog`] holds the purpose of the dialog on screen, and
 //! nothing else does: every dialog opens through
-//! [`Connection::open_dialog`], and its buttons, Escape and closing all go
-//! through [`Connection::dialog_answered`], which hands the answer to the
+//! [`Window::open_dialog`], and its buttons, Escape and closing all go
+//! through [`Window::dialog_answered`], which hands the answer to the
 //! purpose's own handler. So a dialog's purpose can't outlive it and
 //! answer a later dialog's buttons.
 //!
@@ -14,14 +14,14 @@
 //! is open, not lost and not answered: the login's questions go back to
 //! the front of their queue, an overwrite question to the Transfers',
 //! a Recipe's approval is asked again while its part waits, and the
-//! others wait in [`Connection::deferred`]. A rename dialog isn't kept:
+//! others wait in [`Window::deferred`]. A rename dialog isn't kept:
 //! the user can start it again. A changed host key's dialog isn't either:
 //! its banner opens it again.
 
 use neno_render::ui::Dialog;
 
 use super::super::surface::Surface;
-use super::Connection;
+use super::Window;
 use super::drops::DropQuestion;
 use super::login::Asking;
 use super::run_again::RunAgain;
@@ -44,7 +44,7 @@ pub(super) enum OpenDialog {
     RunAgain(RunAgain),
 }
 
-impl Connection {
+impl Window {
     /// Opens `dialog`, which asks `purpose`, in place of any menu or the
     /// palette and of any dialog, which is asked again later (see the
     /// module docs). While the login asks something, `dialog` waits
@@ -148,7 +148,7 @@ impl Connection {
     /// Closes the dialog on screen if `gone` says its purpose went (its
     /// Tab closed, its question was given up). The next dialog shows when
     /// the window has handled what it was doing
-    /// ([`Connection::show_next_dialog`]).
+    /// ([`Window::show_next_dialog`]).
     pub(super) fn close_dialog_if(
         &mut self,
         gone: impl FnOnce(&OpenDialog) -> bool,

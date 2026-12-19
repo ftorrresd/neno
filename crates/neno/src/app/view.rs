@@ -255,7 +255,7 @@ impl View {
         self.covered = covering;
         surface.present(&self.frame, &damage)?;
         // A dialog's or menu's text field has the input method while it is
-        // open ([`super::Connection`] points it there).
+        // open ([`super::Window`] points it there).
         let cursor = self.cursor_cell().filter(|_| self.ui.ime().is_none());
         if cursor.is_some() && cursor != self.ime_cursor {
             self.ime_cursor = cursor;

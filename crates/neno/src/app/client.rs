@@ -2,13 +2,18 @@
 //! loop.
 //!
 //! One process holds every window (the `neno` command line reaches it
-//! through [`crate::instance`]), and each Host has at most one window, its
-//! Connection (ADR 0003): opening a Host that has one brings it forward,
-//! so a second window never logs in to the same Host again. The host
-//! picker is a window of its own ([`PickerWindow`]), at most one; a Host
-//! chosen there takes over its window.
+//! through [`crate::instance`]). The Client owns the [`Window`]s and,
+//! apart from them, one `HostConnection` per Host a Window shows
+//! (`connections`, by the Host's name): a Connection opens with the first
+//! Window on its Host, its events go to the Windows that show the Host
+//! (`connection_events`), and it is disconnected once the last of them
+//! has closed and its Sessions detached. Each Window still shows a single
+//! Host and each Host has at most one Window: opening a Host that has one
+//! brings it forward. The host picker is a window of its own
+//! ([`PickerWindow`]), at most one; a Host chosen there takes over its
+//! window.
 //!
-//! The Workspace (the Host windows and the Sessions their Tabs show) is
+//! The Workspace (the Windows and the Sessions their Tabs show) is
 //! saved in its state file whenever it changes, and restored when the
 //! Client starts. Closing a window takes it out of the Workspace, except
 //! the last one: closing that quits neno, and it comes back next time
@@ -19,6 +24,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use neno_client_core::config::{Config, Host, Reload};
@@ -31,13 +37,14 @@ use neno_render::Fonts;
 use super::approvals::RecipeApprovals;
 use super::commands::Commands;
 use super::config::AppConfig;
-use super::connection::{Closing, Connection, Next, PaletteHost, RecipeAnswer, WindowRequest};
-use super::core::{Connector, Core, Wake};
+use super::core::{ConnectionEvent, Connector, Core, Wake};
+use super::host_connection::HostConnection;
 use super::host_picker::{HostChoices, PickerNext, PickerWindow};
 use super::look::Look;
 use super::notify::{DesktopNotifications, Notifier};
 use super::recent::RecentList;
 use super::surface::Surface;
+use super::window::{Closing, Next, PaletteHost, RecipeAnswer, Window, WindowRequest};
 use crate::instance::{Listener, Opening};
 
 /// The desktop the app's windows live on: the platform's event loop in the
@@ -73,16 +80,17 @@ impl Desktop for Platform<'_> {
 
 /// One of the app's windows.
 enum AppWindow {
-    /// A Host's window.
-    Host(Box<Connection>),
+    /// A Window, showing a Host's Tabs.
+    Host(Box<Window>),
     /// The host picker.
     Picker(Box<PickerWindow>),
 }
 
-/// The desktop app: one window (Connection) per Host, the host picker,
-/// the client core's runtime, the config file, and the windows still
-/// detaching after they closed. Run it with [`neno_platform::run`]; the
-/// loop ends once the last window has closed and detached.
+/// The desktop app: the Windows, a Connection per Host they show, the
+/// host picker, the client core's runtime, the config file, and the
+/// windows still detaching after they closed. Run it with
+/// [`neno_platform::run`]; the loop ends once the last window has closed
+/// and detached.
 pub struct Client {
     connector: Option<Connector>,
     /// The config file, reloaded when it is saved; `None`: the defaults.
@@ -104,6 +112,8 @@ pub struct Client {
     recipe_at_start: Option<String>,
     core: Option<Core>,
     windows: HashMap<WindowId, AppWindow>,
+    /// The Connection of each Host a Window shows, by the Host's name.
+    connections: HashMap<String, Rc<HostConnection>>,
     /// Each Host's window, by the Host's name.
     hosts: HashMap<String, WindowId>,
     /// The host picker's window.
@@ -144,6 +154,7 @@ impl Client {
             recipe_at_start: None,
             core: None,
             windows: HashMap::new(),
+            connections: HashMap::new(),
             hosts: HashMap::new(),
             picker: None,
             closing: Vec::new(),
@@ -325,7 +336,7 @@ impl Client {
             .opened
             .iter()
             .filter_map(|id| match self.windows.get(id) {
-                Some(AppWindow::Host(connection)) => Some(connection.saved()),
+                Some(AppWindow::Host(host_window)) => Some(host_window.saved()),
                 _ => None,
             })
             .collect();
@@ -461,8 +472,8 @@ impl Client {
             let Some(id) = self.open_host(desktop, host, token) else {
                 continue;
             };
-            if let Some(AppWindow::Host(connection)) = self.windows.get_mut(&id) {
-                connection.open_recipe(opening, &recipe, part, focus);
+            if let Some(AppWindow::Host(host_window)) = self.windows.get_mut(&id) {
+                host_window.open_recipe(opening, &recipe, part, focus);
             }
             if focus.is_some() {
                 focused = Some(id);
@@ -507,26 +518,26 @@ impl Client {
         Some(id)
     }
 
-    /// A Host window's Connection.
-    pub fn connection(&self, window: WindowId) -> Option<&Connection> {
+    /// A Host's Window.
+    pub fn connection(&self, window: WindowId) -> Option<&Window> {
         match self.windows.get(&window) {
-            Some(AppWindow::Host(connection)) => Some(connection),
+            Some(AppWindow::Host(host_window)) => Some(host_window),
             _ => None,
         }
     }
 
-    /// A Host window's Connection, to drive it (tests).
-    pub fn connection_mut(&mut self, window: WindowId) -> Option<&mut Connection> {
+    /// A Host's Window, to drive it (tests).
+    pub fn connection_mut(&mut self, window: WindowId) -> Option<&mut Window> {
         match self.windows.get_mut(&window) {
-            Some(AppWindow::Host(connection)) => Some(connection),
+            Some(AppWindow::Host(host_window)) => Some(host_window),
             _ => None,
         }
     }
 
     /// Every Host's window.
-    pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Connection)> {
+    pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Window)> {
         self.windows.iter().filter_map(|(id, window)| match window {
-            AppWindow::Host(connection) => Some((*id, &**connection)),
+            AppWindow::Host(host_window) => Some((*id, &**host_window)),
             AppWindow::Picker(_) => None,
         })
     }
@@ -562,9 +573,9 @@ impl Client {
             return;
         };
         match self.windows.get_mut(&id) {
-            Some(AppWindow::Host(connection)) => {
-                let next = connection.event(event, window);
-                let requests = connection.take_requests();
+            Some(AppWindow::Host(host_window)) => {
+                let next = host_window.event(event, window);
+                let requests = host_window.take_requests();
                 if next == Next::Close {
                     self.close(desktop, id);
                 }
@@ -594,15 +605,16 @@ impl Client {
         for opening in openings {
             self.request(desktop, opening);
         }
+        self.connection_events(desktop);
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for id in ids {
-            let (Some(AppWindow::Host(connection)), Some(window)) =
+            let (Some(AppWindow::Host(host_window)), Some(window)) =
                 (self.windows.get_mut(&id), desktop.window(id))
             else {
                 continue;
             };
-            let next = connection.woken(window);
-            let requests = connection.take_requests();
+            let next = host_window.woken(window);
+            let requests = host_window.take_requests();
             if next == Next::Close {
                 self.close(desktop, id);
             }
@@ -612,7 +624,56 @@ impl Client {
         self.exit_when_done(desktop);
     }
 
-    /// Puts `host`'s Connection in window `id` (a new one, or the host
+    /// Hands what each Host's Connection said to the Windows that show
+    /// the Host: its state to each of them, the login's questions to the
+    /// one that opened first.
+    fn connection_events(&mut self, desktop: &mut dyn Desktop) {
+        for connection in self.connections.values() {
+            let mut events = connection.take_events();
+            if events.is_empty() {
+                continue;
+            }
+            let showing: Vec<WindowId> = (self.opened.iter())
+                .filter(|id| match self.windows.get(id) {
+                    Some(AppWindow::Host(window)) => Rc::ptr_eq(window.connection(), connection),
+                    _ => false,
+                })
+                .copied()
+                .collect();
+            // Every Window hears the states; the first one also gets the
+            // questions.
+            let states: Vec<_> = (events.iter())
+                .filter_map(|event| match event {
+                    ConnectionEvent::State(state) => Some(state.clone()),
+                    ConnectionEvent::Prompt(_) => None,
+                })
+                .collect();
+            for (n, id) in showing.iter().enumerate() {
+                let (Some(AppWindow::Host(window)), Some(surface)) =
+                    (self.windows.get_mut(id), desktop.window(*id))
+                else {
+                    continue;
+                };
+                let mine = match n {
+                    0 => std::mem::take(&mut events),
+                    _ => states.iter().cloned().map(ConnectionEvent::State).collect(),
+                };
+                window.connection_events(mine, surface);
+            }
+        }
+    }
+
+    /// The Connection to `host`: the one open, else a new one.
+    fn connection_to(&mut self, host: Host) -> Rc<HostConnection> {
+        // The core exists once the Client has started.
+        let core = self.core.as_ref().expect("the Client has started");
+        self.connections
+            .entry(host.name.clone())
+            .or_insert_with(|| HostConnection::open(&core.handle(), host))
+            .clone()
+    }
+
+    /// Puts a Window on `host` in window `id` (a new one, or the host
     /// picker's).
     fn show_host(
         &mut self,
@@ -621,36 +682,37 @@ impl Client {
         host: Host,
         saved: Option<&SavedConnection>,
     ) {
-        // The core exists once the Client has started.
-        let core = self.core.as_ref().expect("the Client has started");
-        let Some(window) = desktop.window(id) else {
+        if desktop.window(id).is_none() {
             return;
-        };
+        }
         let name = host.name.clone();
+        let connection = self.connection_to(host);
+        let core = self.core.as_ref().expect("the Client has started");
+        let window = desktop.window(id).expect("checked above");
         // Drawn in the Host's own Theme from its first frame.
         let look = match &self.config {
             Some(config) => Look::for_host(config.config(), config.themes(), &name),
             None => self.look.clone(),
         };
-        let mut connection = match saved {
-            Some(saved) => Connection::restore(core, host, saved, (self.fonts)(), &look, window),
-            None => Connection::open(core, host, (self.fonts)(), &look, window),
+        let mut host_window = match saved {
+            Some(saved) => Window::restore(core, connection, saved, (self.fonts)(), &look, window),
+            None => Window::open(core, connection, (self.fonts)(), &look, window),
         };
         if let Some(config) = &self.config {
-            connection.configure(config, window);
+            host_window.configure(config, window);
         }
-        connection.use_recent_list(
+        host_window.use_recent_list(
             self.recent
                 .get_or_insert_with(RecentList::at_default_path)
                 .clone(),
         );
-        connection.use_recipe_approvals(
+        host_window.use_recipe_approvals(
             self.approvals
                 .get_or_insert_with(RecipeApprovals::at_default_path)
                 .clone(),
         );
         self.windows
-            .insert(id, AppWindow::Host(Box::new(connection)));
+            .insert(id, AppWindow::Host(Box::new(host_window)));
         self.hosts.insert(name, id);
         self.opened.push(id);
         self.kept = None;
@@ -720,10 +782,10 @@ impl Client {
     fn recipe_answered(&mut self, desktop: &mut dyn Desktop, opening: u64, answer: RecipeAnswer) {
         let mut empty = Vec::new();
         for (&id, window) in &mut self.windows {
-            let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(id)) else {
+            let (AppWindow::Host(host_window), Some(surface)) = (window, desktop.window(id)) else {
                 continue;
             };
-            if connection.recipe_answered(opening, answer, surface) {
+            if host_window.recipe_answered(opening, answer, surface) {
                 empty.push(id);
             }
         }
@@ -772,7 +834,7 @@ impl Client {
         let choices = self.host_choices();
         let mut others: Vec<Host> = self
             .windows()
-            .map(|(_, connection)| connection.host().clone())
+            .map(|(_, host_window)| host_window.host().clone())
             .collect();
         others.sort_by(|a, b| a.name.cmp(&b.name));
         let mut hosts: Vec<PaletteHost> = Vec::new();
@@ -802,8 +864,8 @@ impl Client {
     fn picker_choices_changed(&mut self, desktop: &mut dyn Desktop) {
         let hosts = self.palette_hosts();
         for window in self.windows.values_mut() {
-            if let AppWindow::Host(connection) = window {
-                connection.set_hosts(hosts.clone());
+            if let AppWindow::Host(host_window) = window {
+                host_window.set_hosts(hosts.clone());
             }
         }
         let Some(id) = self.picker else {
@@ -837,16 +899,32 @@ impl Client {
         };
         desktop.close_window(id);
         match window {
-            AppWindow::Host(connection) => {
+            AppWindow::Host(host_window) => {
                 self.hosts.retain(|_, window| *window != id);
                 self.opened.retain(|window| *window != id);
                 if self.opened.is_empty() {
                     // Closing the last window quits neno: it comes back
                     // next time, unless its last Tab was closed.
-                    let saved = connection.saved();
+                    let saved = host_window.saved();
                     self.kept = (!saved.tabs.is_empty()).then_some(saved);
                 }
-                self.closing.push(connection.close());
+                // The Host's Connection goes with the last Window that
+                // shows it, once its Sessions have detached.
+                let host = host_window.host().name.clone();
+                let shown_elsewhere = self.windows.values().any(|window| match window {
+                    AppWindow::Host(other) => {
+                        Rc::ptr_eq(other.connection(), host_window.connection())
+                    }
+                    AppWindow::Picker(_) => false,
+                });
+                let disconnect = match shown_elsewhere {
+                    true => None,
+                    false => self
+                        .connections
+                        .remove(&host)
+                        .map(|connection| connection.core_connection()),
+                };
+                self.closing.push(host_window.close(disconnect));
                 self.picker_choices_changed(desktop);
             }
             AppWindow::Picker(_) => self.picker = None,
@@ -883,8 +961,8 @@ impl Client {
             eprintln!("neno: the Theme file isn't applied: {problem}");
         }
         for (id, window) in &mut self.windows {
-            if let (AppWindow::Host(connection), Some(surface)) = (window, desktop.window(*id)) {
-                connection.configure(config, surface);
+            if let (AppWindow::Host(host_window), Some(surface)) = (window, desktop.window(*id)) {
+                host_window.configure(config, surface);
             }
         }
         self.picker_choices_changed(desktop);

@@ -28,7 +28,7 @@ use neno_proto::{ClipboardLocation, ClipboardWrite};
 use neno_render::ui::{PointerButton, PointerEvent};
 use neno_vt::{ClickSettings, Mods, PointerAt, SelectionLayout, Terminal, encode_paste};
 
-use super::{Connection, active_session};
+use super::{Window, active_session};
 use crate::app::input::{Input, Wheeled};
 use crate::app::surface::Surface;
 use crate::app::tab::Tab;
@@ -61,7 +61,7 @@ pub(super) struct Paste {
     pub clipboard: Clipboard,
 }
 
-impl Connection {
+impl Window {
     /// A key or text went to the active Tab's program: the selection goes.
     pub(super) fn typed(&mut self, surface: &mut dyn Surface) {
         if let Some(terminal) = self.active_terminal()
@@ -93,7 +93,7 @@ impl Connection {
             x,
             y,
         };
-        let Connection {
+        let Window {
             tabs,
             active,
             clipboard: state,
@@ -246,7 +246,7 @@ impl Connection {
         writes: Vec<ClipboardWrite>,
         surface: &mut dyn Surface,
     ) {
-        if writes.is_empty() || !self.host.clipboard_write {
+        if writes.is_empty() || !self.connection.host.clipboard_write {
             return;
         }
         let in_control = self

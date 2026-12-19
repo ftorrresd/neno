@@ -16,8 +16,8 @@ use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton};
 
 use super::super::core::Message;
 use super::super::surface::Surface;
+use super::Window;
 use super::dialogs::OpenDialog;
-use super::{Connection, Link};
 
 /// The confirmation's buttons.
 const TERMINATE: &str = "terminate";
@@ -39,24 +39,22 @@ pub(super) enum WindowDialog {
     Overwrite(neno_client_core::transfer::TransferId),
 }
 
-impl Connection {
+impl Window {
     /// "Terminate session" for Tab `id`: ends its Session at once when its
     /// shell waits at its prompt, else after asking.
     pub(super) fn terminate(&mut self, id: u64) {
-        let Some(session_id) = self
+        let Some((session_id, link)) = self
             .tabs
             .iter()
             .find(|tab| tab.id == id)
-            .and_then(|tab| tab.session_id())
-            .map(str::to_owned)
+            .and_then(|tab| Some((tab.session_id()?.to_owned(), tab.connection().link())))
         else {
             // Its Session hasn't started yet.
             return;
         };
-        let Link::Connected(link) = &self.link else {
+        let Some(link) = link else {
             return;
         };
-        let link = link.clone();
         let inbox = self.inbox.clone();
         self.core.runtime.spawn(async move {
             let result = link.list_sessions().await.map(|sessions| {
@@ -98,7 +96,7 @@ impl Connection {
             Ok(false) => format!("A program is still running in “{label}”, or neno can't tell."),
             Err(error) => format!(
                 "neno couldn't ask {} whether a program is still running in “{label}”: {error}",
-                self.host.name
+                self.connection.host.name
             ),
         };
         let dialog = Dialog::new("Terminate session?")
@@ -106,7 +104,7 @@ impl Connection {
                 "{doubt}\nTerminating the Session ends every program in it and its shell; its \
                  screen and scrollback are gone for good. Closing the Tab instead keeps it \
                  running on {}.",
-                self.host.name
+                self.connection.host.name
             ))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
             .with_button(DialogButton::new(TERMINATE, "Terminate").as_default());
@@ -116,10 +114,14 @@ impl Connection {
     /// Terminates Tab `tab`'s Session on the Host. Its Tab closes when the
     /// Session Ends.
     fn end_session(&mut self, tab: u64, session_id: String) {
-        let Link::Connected(link) = &self.link else {
+        // The Tab's Host; the Session goes even if its Tab closed while
+        // the question was open.
+        let connection = (self.tabs.iter())
+            .find(|t| t.id == tab)
+            .map_or(&self.connection, |t| t.connection());
+        let Some(link) = connection.link() else {
             return;
         };
-        let link = link.clone();
         let inbox = self.inbox.clone();
         self.core.runtime.spawn(async move {
             let result = link.terminate_session(&session_id).await;
@@ -142,7 +144,10 @@ impl Connection {
             .iter()
             .find(|t| t.id == tab)
             .map_or_else(|| "the Session".to_owned(), |t| format!("“{}”", t.label()));
-        let what = format!("Could not terminate {label} on {}", self.host.name);
+        let what = format!(
+            "Could not terminate {label} on {}",
+            self.connection.host.name
+        );
         eprintln!("neno: {what}: {error}");
         let id = self.next_banner_id();
         self.show_banner(

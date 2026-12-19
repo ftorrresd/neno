@@ -1,11 +1,19 @@
-//! A Connection: the one window open to a Host, and its Tabs.
+//! A Window: one desktop window, its Tabs and what it draws.
+//!
+//! A Window owns its Tabs, its [`WindowUi`] and the state of its widgets;
+//! the app hands it the surface to draw on with every call. It doesn't own
+//! the Host's Connection: it and each of its Tabs refer to it
+//! ([`HostConnection`], held by the app), and the app hands it the
+//! Connection's state and login questions
+//! ([`Window::connection_events`]). A Window shows one Host's Tabs for
+//! now.
 //!
 //! The window draws its own title bar (ADRs 0014, 0015) with the Tabs in
 //! it, and banners below it ([`neno_render::ui::WindowUi`], owned by the
 //! [`View`]). The Tabs are `tabs`, left to right, each showing one
 //! Session; `active` is the one shown. The title bar's Tab strip is
 //! rebuilt from them whenever a Tab opens, closes, switches or changes its
-//! label ([`Connection::show_tabs`]).
+//! label ([`Window::show_tabs`]).
 //!
 //! - `tabs.rs`: opening, switching and closing Tabs (closing Detaches),
 //!   renaming a Tab's Session, and the new-tab menu.
@@ -21,7 +29,7 @@
 //!   lost while the Host kept running.
 //! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
 //!   coming back when neno starts.
-//! - `login.rs`: the Connection's state as the window shows it, and the
+//! - `login.rs`: the Host's Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
 //! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
@@ -59,13 +67,14 @@ pub(crate) use transfers::Queued;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::AttachedSession;
 use neno_client_core::config::{Host, Recipe};
-use neno_client_core::connection::ConnectionState;
+use neno_client_core::connection::{Connection as CoreConnection, ConnectionState};
 use neno_client_core::ssh::Prompter;
 use neno_client_core::workspace::SavedConnection;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
@@ -79,10 +88,10 @@ use neno_vt::DefaultColors;
 use super::approvals::RecipeApprovals;
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
-use super::core::{Core, CoreHandle, HostLink, Inbox, Message};
+use super::core::{ConnectionEvent, Core, CoreHandle, Inbox, Message};
+use super::host_connection::HostConnection;
 use super::input::{Input, Sent};
 use super::look::{Look, theme_colors};
-use super::prompts::WindowPrompter;
 use super::recent::RecentList;
 use super::surface::Surface;
 use super::tab::Tab;
@@ -110,13 +119,13 @@ const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum Next {
     /// Keep it open.
     Open,
-    /// Close it ([`Connection::close`]): the user asked, or its last
+    /// Close it ([`Window::close`]): the user asked, or its last
     /// Tab closed.
     Close,
 }
 
 /// What a window asks of the app, beyond itself
-/// ([`Connection::take_requests`]).
+/// ([`Window::take_requests`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowRequest {
     /// Show the host picker (`host.choose`): another Host's window opens
@@ -135,34 +144,24 @@ pub enum WindowRequest {
     OpenRecipe(String),
     /// The user answered the approval of the Recipe opened `opening`th
     /// ([`Client`](super::Client) numbers them): the other windows' parts
-    /// of it go on by the same answer ([`Connection::recipe_answered`]).
+    /// of it go on by the same answer ([`Window::recipe_answered`]).
     RecipeAnswered { opening: u64, answer: RecipeAnswer },
 }
 
-/// How far the window got in reaching its Host: `Connected` from the
-/// first time it was, through reconnects (the Connection's state says
-/// whether it is connected now).
-enum Link {
-    Connecting,
-    Connected(Arc<HostLink>),
-    Failed,
-}
-
-/// One Host's window: its link to the Host, its Tabs, and what it draws.
-/// Event-loop side only; the client core's work for it runs on the
-/// [`Core`] and comes back through its inbox ([`Connection::woken`]).
-pub struct Connection {
-    host: Host,
+/// A Window: its Tabs, and what it draws. Event-loop side only; the
+/// client core's work for it runs on the [`Core`] and comes back through
+/// its inbox ([`Window::woken`]).
+pub struct Window {
+    /// The Connection of the Host whose Tabs the Window shows (one Host
+    /// per Window for now; each Tab refers to it too).
+    connection: Rc<HostConnection>,
     core: CoreHandle,
     inbox: Arc<Inbox>,
-    link: Link,
-    /// The client core's Connection to the Host: it logs in, reconnects
-    /// and brings the Sessions back by itself.
-    remote: Arc<HostLink>,
-    /// Where it is, as last heard.
+    /// Whether the Window has seen its Host reached: its first Tabs
+    /// opened then.
+    reached: bool,
+    /// Where the Connection is, as the Window last heard.
     state: ConnectionState,
-    /// Asks the login's questions in this window.
-    prompter: Arc<WindowPrompter>,
     /// What the dialog on screen asks: its one owner (`dialogs.rs`).
     dialog: Option<OpenDialog>,
     /// Dialogs pushed aside, to show again once nothing is open.
@@ -263,24 +262,19 @@ pub struct Connection {
     transfers: transfers::TransferView,
 }
 
-impl Connection {
+impl Window {
     /// Opens `host`'s window on `surface`: it shows that it is connecting
     /// at once, and a new Session as soon as it is attached.
-    pub fn open(
+    pub(crate) fn open(
         core: &Core,
-        host: Host,
+        connection: Rc<HostConnection>,
         fonts: Fonts,
         look: &Look,
         surface: &mut dyn Surface,
-    ) -> Connection {
+    ) -> Window {
         let core = core.handle();
         let inbox = Inbox::new(core.wake.clone());
-        let prompter = Arc::new(WindowPrompter::new(inbox.clone()));
-        let remote = {
-            // The client core's Connection runs its tasks on the runtime.
-            let _runtime = core.runtime.enter();
-            Arc::new(core.connector.open(&host, prompter.clone(), &core.link))
-        };
+        let host = connection.host.clone();
         let downloads = core.downloads.clone();
         let mut view = View::new(
             fonts,
@@ -291,13 +285,12 @@ impl Connection {
         );
         let grid = view.fit(surface.size());
         let cell = view.cell_size();
-        let mut connection = Connection {
+        let mut window = Window {
             inbox,
             core,
-            link: Link::Connecting,
-            remote,
+            connection,
+            reached: false,
             state: ConnectionState::Connecting,
-            prompter,
             dialog: None,
             deferred: VecDeque::new(),
             waiting: Waiting::new(),
@@ -345,37 +338,35 @@ impl Connection {
             recipe_book: Vec::new(),
             recipe_hosts: Default::default(),
             transfers: transfers::TransferView::new(downloads),
-            host,
         };
-        connection
+        window
             .view
             .ui_mut()
             .title_bar_mut()
             .set_status(Some("connecting".to_owned()));
-        connection.view.fit_notice(grid);
-        connection.show_notice();
-        connection.show_title(surface);
-        surface.enable_ime(connection.view.first_cell());
+        window.view.fit_notice(grid);
+        window.show_notice();
+        window.show_title(surface);
+        surface.enable_ime(window.view.first_cell());
         surface.request_redraw();
-        connection.watch_state();
-        connection
+        window
     }
 
     /// Opens `host`'s window as the Workspace saved it (`saved`): once
     /// the Host is reached, its Tabs attach their Sessions again (an
     /// Interrupted one Recovers), and the Tab that was shown is shown.
-    /// Without Tabs to restore, it opens as [`Connection::open`] does.
-    pub fn restore(
+    /// Without Tabs to restore, it opens as [`Window::open`] does.
+    pub(crate) fn restore(
         core: &Core,
-        host: Host,
+        connection: Rc<HostConnection>,
         saved: &SavedConnection,
         fonts: Fonts,
         look: &Look,
         surface: &mut dyn Surface,
-    ) -> Connection {
-        let mut connection = Connection::open(core, host, fonts, look, surface);
-        connection.restore = Restore::of(saved);
-        connection
+    ) -> Window {
+        let mut window = Window::open(core, connection, fonts, look, surface);
+        window.restore = Restore::of(saved);
+        window
     }
 
     /// The window's Prompter: what the SSH layer asks while logging in to
@@ -383,12 +374,17 @@ impl Connection {
     /// codes) comes to this window's dialogs, and the user's answer goes
     /// back.
     pub fn prompter(&self) -> Arc<dyn Prompter> {
-        self.prompter.clone()
+        self.connection.prompter()
     }
 
     /// The Host.
     pub fn host(&self) -> &Host {
-        &self.host
+        &self.connection.host
+    }
+
+    /// The Connection of the Host whose Tabs the Window shows.
+    pub(crate) fn connection(&self) -> &Rc<HostConnection> {
+        &self.connection
     }
 
     /// What the window asked of the app since the last call: the app
@@ -409,7 +405,7 @@ impl Connection {
         }
         self.host_theme = config
             .config()
-            .host(&self.host.name)
+            .host(&self.connection.host.name)
             .and_then(|host| host.theme.clone());
         self.recipes = recipes::recipe_items(config.config());
         self.config_path = Some(config.live().path().to_owned());
@@ -419,7 +415,7 @@ impl Connection {
             config.live().ssh_config(),
         );
         self.set_look(
-            &Look::for_host(config.config(), config.themes(), &self.host.name),
+            &Look::for_host(config.config(), config.themes(), &self.connection.host.name),
             surface,
         );
         let problem = config.problem();
@@ -520,7 +516,7 @@ impl Connection {
             Event::ImeCommit(text) => {
                 if !self.view.ui_mut().text(&text) {
                     self.view.set_preedit("", None);
-                    let Connection {
+                    let Window {
                         tabs,
                         active,
                         input,
@@ -559,7 +555,7 @@ impl Connection {
                 if !focused {
                     self.input.focus_lost();
                 }
-                let Connection {
+                let Window {
                     tabs,
                     active,
                     input,
@@ -597,7 +593,7 @@ impl Connection {
     /// each replica's defaults, so colours programs set stay on top, and
     /// the Sessions' workers get them as presentation facts (the Theme is
     /// kept, not previewed). A new font refits the window
-    /// ([`Connection::set_font`]).
+    /// ([`Window::set_font`]).
     pub fn set_look(&mut self, look: &Look, surface: &mut dyn Surface) {
         self.set_font(&look.font, surface);
         if look.bold_is_bright != self.look.bold_is_bright {
@@ -620,7 +616,7 @@ impl Connection {
 
     /// Draws every Tab, scrollback included, and the window's chrome in
     /// `theme`'s colours. Only the window changes: the Sessions' workers
-    /// aren't told ([`Connection::set_look`] tells them).
+    /// aren't told ([`Window::set_look`] tells them).
     fn show_theme(&mut self, theme: &Theme, surface: &mut dyn Surface) {
         self.colors = theme_colors(theme);
         for tab in &mut self.tabs {
@@ -656,8 +652,6 @@ impl Connection {
     pub fn woken(&mut self, surface: &mut dyn Surface) -> Next {
         for message in self.inbox.take() {
             match message {
-                Message::State(state) => self.link_state(state, surface),
-                Message::Prompt(prompt) => self.prompt(prompt, surface),
                 Message::Trusted(result) => self.trusted(result, surface),
                 Message::Attached {
                     tab,
@@ -708,16 +702,33 @@ impl Connection {
         next
     }
 
+    /// What the Window's Host's Connection said, taken by the app
+    /// ([`HostConnection::take_events`]): its state, and a question of the
+    /// login's for this Window to ask. [`Window::woken`] follows.
+    pub(crate) fn connection_events(
+        &mut self,
+        events: Vec<ConnectionEvent>,
+        surface: &mut dyn Surface,
+    ) {
+        for event in events {
+            match event {
+                ConnectionEvent::State(state) => self.link_state(state, surface),
+                ConnectionEvent::Prompt(prompt) => self.prompt(prompt, surface),
+            }
+        }
+    }
+
     /// Closes the window: every Session is detached and keeps running on
-    /// the Host. The work finishes on the client core.
-    pub fn close(mut self) -> Closing {
+    /// the Host. The work finishes on the client core, which then
+    /// disconnects `disconnect`: the Host's Connection, when no other
+    /// Window shows the Host.
+    pub(crate) fn close(mut self, disconnect: Option<CoreConnection>) -> Closing {
         self.cancel_recipe_parts();
         let sessions: Vec<_> = self.tabs.iter_mut().filter_map(Tab::take_session).collect();
         // Questions still open are declined.
         self.dialog = None;
         self.deferred.clear();
         self.waiting.clear();
-        let link = self.remote.connection().clone();
         let done = Arc::new(AtomicBool::new(false));
         let finished = done.clone();
         let wake = self.inbox.wake();
@@ -733,7 +744,9 @@ impl Connection {
             for detach in detaches {
                 let _ = detach.await;
             }
-            link.disconnect().await;
+            if let Some(link) = disconnect {
+                link.disconnect().await;
+            }
             finished.store(true, Ordering::Release);
             wake();
         });
@@ -749,7 +762,7 @@ impl Connection {
             KeyTarget::Command(id) => return self.run_command(&id, surface),
             KeyTarget::Taken => {}
             KeyTarget::Terminal => {
-                let Connection {
+                let Window {
                     tabs,
                     active,
                     input,
@@ -832,29 +845,13 @@ impl Connection {
     /// The window title (for the taskbar; neno draws its own title bar):
     /// the Host, and whether the config file has a problem.
     fn show_title(&self, surface: &mut dyn Surface) {
-        let mut title = format!("{} — neno", self.host.name);
+        let mut title = format!("{} — neno", self.connection.host.name);
         if self.config_problem.is_some() {
             title.push_str(" — config file error (`neno config check` shows it)");
         } else if self.theme_problem.is_some() {
             title.push_str(" — Theme file error (`neno config check` shows it)");
         }
         surface.set_title(&title);
-    }
-
-    /// Tells the window whenever the Connection to the Host is somewhere
-    /// new.
-    fn watch_state(&self) {
-        let mut states = self.remote.connection().states();
-        let inbox = self.inbox.clone();
-        self.core.runtime.spawn(async move {
-            loop {
-                let state = states.borrow_and_update().clone();
-                inbox.post(Message::State(state));
-                if states.changed().await.is_err() {
-                    break;
-                }
-            }
-        });
     }
 
     fn detach_later(&self, mut session: Box<neno_client_core::bridge::AttachedSession>) {
@@ -891,7 +888,7 @@ impl Connection {
 
     fn draw(&mut self, surface: &mut dyn Surface) {
         self.show_notice();
-        let Connection {
+        let Window {
             view, tabs, active, ..
         } = self;
         let terminal = tabs
@@ -966,11 +963,11 @@ impl Connection {
             (self.inbox.wake())();
         }
         for (tab, reason) in lost {
-            let what = format!("The connection to {} was lost", self.host.name);
+            let what = format!("The connection to {} was lost", self.connection.host.name);
             let detail = format!(
                 "{reason}\n\nThe Session keeps running on {}: open it again from the \
                  new-tab menu.",
-                self.host.name
+                self.connection.host.name
             );
             eprintln!("neno: {what}: {detail}");
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab) {

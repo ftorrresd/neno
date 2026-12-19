@@ -35,8 +35,8 @@ use tokio::sync::OnceCell;
 
 use super::super::core::{HostLink, Message, Wake};
 use super::super::surface::Surface;
+use super::Window;
 use super::dialogs::OpenDialog;
-use super::{Connection, Link};
 
 /// Files bigger than this are asked about before they are Dropped.
 pub(crate) const LARGE_DROP: u64 = 100 * 1024 * 1024;
@@ -159,7 +159,7 @@ impl DropQueue {
     }
 }
 
-impl Connection {
+impl Window {
     /// Files let go over the window at `(x, y)`.
     pub(super) fn files_dropped(
         &mut self,
@@ -183,7 +183,7 @@ impl Connection {
                     generation: session.generation(),
                 })
             });
-        let Some(target) = target.filter(|_| matches!(self.link, Link::Connected(_))) else {
+        let Some(target) = target.filter(|_| self.connection.reached()) else {
             self.drop_banner(
                 BannerKind::Warning,
                 "Nothing was Dropped: the Tab has no Session attached".to_owned(),
@@ -341,7 +341,7 @@ impl Connection {
                 "{}\n\nIt is copied to {}, into the Session's Drops folder, which is \
                  deleted when the Session ends.",
                 lines.join("\n"),
-                self.host.name
+                self.connection.host.name
             ))
             .with_button(DialogButton::new(DONT_DROP, "Don't Drop").as_cancel())
             .with_button(DialogButton::new(DROP, "Drop").as_default());
@@ -358,10 +358,9 @@ impl Connection {
         if items.is_empty() {
             return;
         }
-        let Link::Connected(link) = &self.link else {
+        let Some(link) = self.connection.link() else {
             return;
         };
-        let link = link.clone();
         let queue = self.drops.queue.clone();
         let inbox = self.inbox.clone();
         let wake = self.inbox.wake();
@@ -400,7 +399,7 @@ impl Connection {
         surface: &mut dyn Surface,
     ) {
         let id = self.next_banner_id();
-        eprintln!("neno: {}: {text}", self.host.name);
+        eprintln!("neno: {}: {text}", self.connection.host.name);
         let mut banner = Banner::new(id, kind, text).dismissible();
         if let Some(path) = path {
             banner = banner.with_action(COPY_PATH, "Copy path");

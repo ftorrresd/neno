@@ -11,7 +11,7 @@ use neno_client_core::bridge::{
 };
 use neno_client_core::config::Host;
 use neno_client_core::connection::{
-    Connection as HostConnection, ConnectionOptions, ConnectionState, ReconnectPolicy,
+    Connection as CoreConnection, ConnectionOptions, ConnectionState, ReconnectPolicy,
 };
 use neno_client_core::diagnostics::LogoutReport;
 use neno_client_core::releases::{
@@ -55,12 +55,12 @@ pub enum Connector {
 /// reconnects by itself after the network drops. Its Sessions attach
 /// again by themselves too.
 pub(crate) struct HostLink {
-    connection: HostConnection,
+    connection: CoreConnection,
 }
 
 impl HostLink {
     /// The client core's Connection.
-    pub fn connection(&self) -> &HostConnection {
+    pub fn connection(&self) -> &CoreConnection {
         &self.connection
     }
 
@@ -199,7 +199,7 @@ impl Connector {
             Connector::Ssh {
                 ssh_config,
                 options,
-            } => HostConnection::open(
+            } => CoreConnection::open(
                 host.clone(),
                 prompter,
                 ConnectionOptions {
@@ -209,7 +209,7 @@ impl Connector {
                     passwords: settings.passwords.clone(),
                 },
             ),
-            Connector::Local { launcher, options } => HostConnection::over(
+            Connector::Local { launcher, options } => CoreConnection::over(
                 launcher.clone(),
                 options.clone(),
                 settings.reconnect.clone(),
@@ -250,7 +250,7 @@ pub(crate) struct LinkSettings {
 
 /// What the user is told when a Host is reached: ssh_config directives
 /// neno doesn't honour (an Update is the window's to ask about).
-pub(crate) fn connected_warnings(connection: &HostConnection) -> Vec<String> {
+pub(crate) fn connected_warnings(connection: &CoreConnection) -> Vec<String> {
     connection
         .warnings()
         .iter()
@@ -270,7 +270,7 @@ pub struct Core {
 
 impl Core {
     /// Starts the runtime. `wake` is called from its threads whenever a
-    /// window has something to look at ([`super::Connection::woken`]).
+    /// window has something to look at ([`super::Window::woken`]).
     pub fn new(connector: Connector, wake: Wake) -> std::io::Result<Core> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -344,13 +344,19 @@ pub(crate) struct CoreHandle {
     pub downloads: Option<PathBuf>,
 }
 
-/// What the client core sends a window.
-pub(crate) enum Message {
+/// What the client core sends a Host's Connection: what the Windows
+/// showing its Tabs hear of it ([`super::host_connection`]).
+pub(crate) enum ConnectionEvent {
     /// The Connection to the Host is somewhere new (connecting, logging
     /// in, installing, connected, reconnecting, …).
     State(ConnectionState),
-    /// The SSH layer asks the user something: a dialog answers it.
+    /// The SSH layer asks the user something: a Window's dialog answers it.
     Prompt(Prompt),
+}
+
+/// What the client core sends a Window: the results of the work it
+/// started.
+pub(crate) enum Message {
     /// Trusting a changed host key finished.
     Trusted(Result<(), String>),
     /// Starting or attaching the Session of a Tab finished.
@@ -392,7 +398,7 @@ pub(crate) enum Message {
     },
     /// A Drop finished copying (or failed): its path on the Host goes to
     /// the Session it was dropped on, if that is still safe.
-    Dropped(super::connection::DropDone),
+    Dropped(super::window::DropDone),
     /// Whether Tab `tab`'s Session waits at its shell's prompt, asked
     /// before terminating it.
     TerminateChecked {
@@ -407,25 +413,25 @@ pub(crate) enum Message {
     },
     /// A Transfer was queued, or the Host's Transfer queue couldn't be
     /// made.
-    TransferQueued(Result<super::connection::Queued, String>),
+    TransferQueued(Result<super::window::Queued, String>),
 }
 
-/// One window's messages from the client core. Posting wakes the event
-/// loop.
-pub(crate) struct Inbox {
-    messages: Mutex<Vec<Message>>,
+/// A Window's messages from the client core (or a Connection's events).
+/// Posting wakes the event loop.
+pub(crate) struct Inbox<M = Message> {
+    messages: Mutex<Vec<M>>,
     wake: Wake,
 }
 
-impl Inbox {
-    pub fn new(wake: Wake) -> Arc<Inbox> {
+impl<M> Inbox<M> {
+    pub fn new(wake: Wake) -> Arc<Inbox<M>> {
         Arc::new(Inbox {
             messages: Mutex::new(Vec::new()),
             wake,
         })
     }
 
-    pub fn post(&self, message: Message) {
+    pub fn post(&self, message: M) {
         self.messages
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -433,7 +439,7 @@ impl Inbox {
         (self.wake)();
     }
 
-    pub fn take(&self) -> Vec<Message> {
+    pub fn take(&self) -> Vec<M> {
         std::mem::take(
             &mut *self
                 .messages

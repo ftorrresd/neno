@@ -5,10 +5,10 @@
 //!
 //! It is the window neno shows when it starts with nothing to restore, and
 //! the one `neno --new-window` and Ctrl+Shift+N (`host.choose`) open. A
-//! Host chosen in it gets this very window ([`super::Client`] puts the
-//! Host's Connection in it), unless the Host has a window already: then
-//! that window comes forward and the picker closes, so that each Host
-//! keeps exactly one window (ADR 0003).
+//! Host chosen in it gets this very window ([`super::Client`] puts a
+//! Window on the Host in it), unless the Host has a Window already: then
+//! that Window comes forward and the picker closes, so that each Host
+//! keeps exactly one Window (until Windows hold many Hosts, ADR 0020).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

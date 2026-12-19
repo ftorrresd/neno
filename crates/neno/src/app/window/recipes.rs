@@ -1,5 +1,5 @@
 //! A Recipe's part on this window's Host (ADR 0017): the Client hands each
-//! Host window its Tabs ([`Connection::open_recipe`]); the window finds or
+//! Host window its Tabs ([`Window::open_recipe`]); the window finds or
 //! creates their Sessions once its Host is connected, then opens a Tab for
 //! each, in Recipe order after the Tabs already open, and shows the Tab to
 //! focus.
@@ -51,7 +51,7 @@ use super::super::surface::Surface;
 use super::dialogs::OpenDialog;
 use super::tabs::Start;
 use super::value_step::StepItem;
-use super::{Connection, Link, WindowRequest};
+use super::{Window, WindowRequest};
 
 /// The approval dialog's buttons.
 const RUN: &str = "recipe-run";
@@ -166,7 +166,7 @@ async fn open_session(link: &HostLink, new: &NewSession) -> Result<RecipeSession
     }
 }
 
-impl Connection {
+impl Window {
     /// Opens `recipe`'s Tabs on this window's Host (`tabs`, from
     /// [`neno_client_core::recipes::RecipePlan`]), once the Host is
     /// connected, and shows `focus` (the Tab named so, if it is on this
@@ -192,7 +192,7 @@ impl Connection {
             answer: None,
             stage: Stage::Waiting,
         });
-        if matches!(self.link, Link::Connected(_)) {
+        if self.connection.reached() {
             self.start_recipe_parts();
         }
     }
@@ -232,10 +232,9 @@ impl Connection {
 
     /// Starts every part that waited for the Host: it is connected.
     pub(super) fn start_recipe_parts(&mut self) {
-        let Link::Connected(link) = &self.link else {
+        let Some(link) = self.connection.link() else {
             return;
         };
-        let link = link.clone();
         let waiting: Vec<u64> = self
             .recipe_parts
             .iter()
@@ -305,10 +304,9 @@ impl Connection {
 
     /// Finds or creates the part's Sessions, with their commands if `run`.
     fn open_part(&mut self, number: u64, run: bool) {
-        let Link::Connected(link) = &self.link else {
+        let Some(link) = self.connection.link() else {
             return;
         };
-        let link = link.clone();
         let Some(part) = self.recipe_parts.iter_mut().find(|p| p.number == number) else {
             return;
         };
@@ -516,7 +514,7 @@ impl Connection {
         if let Some(error) = error {
             let what = format!(
                 "Recipe {} couldn't open all its Tabs on {}",
-                part.recipe.name, self.host.name
+                part.recipe.name, self.connection.host.name
             );
             if self.tabs.is_empty() {
                 self.show_failure(&what, &error, surface);
