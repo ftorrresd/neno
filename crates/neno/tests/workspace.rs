@@ -17,6 +17,9 @@ use common::local::LocalHost;
 use neno::app::{Client, Connector, Desktop, RecentList, Surface};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::Host;
+use neno_client_core::install::InstallOptions;
+use neno_client_core::releases::{ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER};
+use neno_client_core::ssh::{LocalAccount, SshConfig};
 use neno_client_core::workspace::{SavedConnection, SavedTab, Workspace};
 use neno_commands::{ItemKey, RecentItems};
 use neno_platform::{Event, WindowId, WindowOptions};
@@ -111,6 +114,10 @@ impl App {
                 ..BridgeOptions::default()
             },
         };
+        App::start_connector(connector, file, hosts)
+    }
+
+    fn start_connector(connector: Connector, file: &Path, hosts: &[&str]) -> App {
         let hosts = hosts.iter().map(|name| Host::alias(*name)).collect();
         let mut client = Client::new(connector, hosts)
             .with_fonts(Fonts::embedded)
@@ -533,6 +540,57 @@ fn with_nothing_to_restore_neno_starts_on_a_local_host_window_that_the_workspace
     app.wait_for_tabs("local", 1);
     assert_eq!(app.saved("local"), saved("local", &[&session], 0));
     assert_eq!(host.sessions().len(), 1, "no second Session");
+    app.quit();
+}
+
+#[test]
+fn an_empty_workspace_starts_on_the_local_host_installed_in_its_releases_directory() {
+    let host = LocalHost::new();
+    let state = State::new();
+    let release = host.release();
+    // What `neno` does: the Local Host through local processes of the
+    // Client's Release, which it installs; neno's environment is the
+    // sandbox's.
+    let connector = Connector::Hosts {
+        ssh_config: SshConfig {
+            path: host.home.join(".ssh/config"),
+            local: LocalAccount {
+                user: "me".to_owned(),
+                home: host.home.clone(),
+                uid: 1000,
+                host_name: "desk".to_owned(),
+            },
+            neno_known_hosts: host.home.join(".config/neno/known_hosts"),
+        },
+        options: Box::new(HostSessionsOptions {
+            client: ClientRelease::new(release.clone(), OLDEST_SUPPORTED_SERVER).unwrap(),
+            install: InstallOptions::default(),
+            bridge: BridgeOptions {
+                client: ClientIdentity::new("desk"),
+                request_timeout: TIMEOUT,
+                ..BridgeOptions::default()
+            },
+            answers: None,
+        }),
+        local_env: host.env(),
+    };
+    let mut app = App::start_connector(connector, &state.file(), &[]);
+    let local = app.window("local");
+    app.wait_for_tabs("local", 1);
+    app.wait_for_prompt(local);
+
+    let installed = host
+        .data_home
+        .join("neno/releases")
+        .join(release.release_id())
+        .join("neno-server");
+    assert_eq!(
+        std::fs::read(&installed).expect("the Release installed"),
+        release.binary()
+    );
+    let sessions = host.sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["release_id"], release.release_id());
     app.quit();
 }
 

@@ -118,7 +118,9 @@ impl Lab {
 
     /// A window on `lab`, as a Client of `client`'s Release would open.
     fn window(&self, client: ClientRelease) -> Window {
-        let connector = Connector::Ssh {
+        let connector = Connector::Hosts {
+            // The Local Host isn't used here.
+            local_env: Vec::new(),
             ssh_config: SshConfig {
                 path: self.home.path().join(".ssh/config"),
                 local: LocalAccount {

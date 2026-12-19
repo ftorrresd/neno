@@ -16,10 +16,11 @@
 //! - **The Local Host.** [`Connection::open_local`] reaches this
 //!   computer's own account (ADR 0019) through local `neno-server`
 //!   processes ([`LocalChannels`]) instead of SSH: it goes from Connecting
-//!   through Installing (the Client's Release, into this account's
-//!   releases directory, as on any Host) to Connected, never logs in, and
-//!   never asks about an Update ([`HostSessions::open_local`]). A bridge
-//!   that dies is started again by the next heartbeat.
+//!   to Connected, through Installing only while the Client's Release is
+//!   installed into this account's releases directory (as on any Host),
+//!   never logs in, and never asks about an Update
+//!   ([`HostSessions::open_local`]). A bridge that dies is started again
+//!   by the next heartbeat.
 //! - **State.** [`Connection::state`] and [`Connection::states`] (a watch a
 //!   GUI awaits to redraw its window) say where the Connection is. Every
 //!   connect and reconnect reads ssh_config afresh, logs in, and opens the
@@ -77,7 +78,7 @@ use crate::bridge::{
 };
 use crate::channel::{HostChannels, LocalChannels};
 use crate::config::Host;
-use crate::install::{InstallError, InstallOptions};
+use crate::install::{InstallError, InstallEvent, InstallOptions};
 use crate::releases::{
     ClientRelease, HostSessions, HostSessionsOptions, ReleaseError, UpdateAnswers,
 };
@@ -832,7 +833,7 @@ async fn supervise(
 
 /// Connects once, answering commands meanwhile.
 async fn dial_phase(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     dial: &Dial,
     commands: &mut mpsc::UnboundedReceiver<Command>,
 ) -> Result<Up, Outcome> {
@@ -850,7 +851,7 @@ async fn dial_phase(
     }
 }
 
-async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
+async fn dial_once(shared: &Arc<Shared>, dial: &Dial) -> Result<Up, ConnectError> {
     match dial {
         Dial::Ssh(dial) => {
             let SshDial {
@@ -875,10 +876,31 @@ async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
             releases_up(sessions, channels, resolved.warnings).await
         }
         Dial::Local { env, releases } => {
-            shared.set_state(ConnectionState::Installing);
+            // Installing only once the Release turns out to be missing:
+            // otherwise connecting is only starting a bridge.
+            let mut releases = (**releases).clone();
+            let on_event = releases.install.on_event.take();
+            let installing = shared.clone();
+            releases.install.on_event = Some(Arc::new(move |event: &InstallEvent| {
+                if matches!(
+                    event,
+                    InstallEvent::WaitingForLock(_) | InstallEvent::Uploading { .. }
+                ) {
+                    installing.state.send_if_modified(|state| {
+                        let connecting = matches!(state, ConnectionState::Connecting);
+                        if connecting {
+                            *state = ConnectionState::Installing;
+                        }
+                        connecting
+                    });
+                }
+                if let Some(on_event) = &on_event {
+                    on_event(event);
+                }
+            }));
             // Fresh channels each time: shutting them down is for good.
             let channels: Arc<dyn HostChannels> = Arc::new(LocalChannels::new(env.clone()));
-            let sessions = HostSessions::open_local(channels.clone(), (**releases).clone()).await?;
+            let sessions = HostSessions::open_local(channels.clone(), releases).await?;
             releases_up(sessions, channels, Vec::new()).await
         }
         Dial::Launcher(launcher) => {

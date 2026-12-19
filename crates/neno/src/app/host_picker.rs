@@ -32,9 +32,8 @@ use super::surface::Surface;
 /// The Hosts the picker offers, as the app knows them when it opens.
 #[derive(Clone, Debug, Default)]
 pub struct HostChoices {
-    /// This computer's name, to list the Local Host first under it;
-    /// `None`: it isn't listed.
-    pub local: Option<String>,
+    /// Whether to list the Local Host first, under its display name.
+    pub local: bool,
     /// The config file's Hosts, in file order.
     pub configured: Vec<Host>,
     /// The aliases of `~/.ssh/config` (those the config file names too
@@ -328,7 +327,7 @@ impl PickerWindow {
         let mut matched: Vec<(i32, usize, PickerItem, Choice)> = Vec::new();
         // The Local Host, under this computer's name; `local` reaches it
         // too.
-        let local = self.choices.local.iter().map(|name| {
+        let local = self.choices.local.then(|| {
             let host = self
                 .choices
                 .configured
@@ -336,7 +335,8 @@ impl PickerWindow {
                 .find(|host| host.is_local())
                 .cloned()
                 .unwrap_or_else(Host::local);
-            (host, name.clone(), GROUP_LOCAL, Some("local".to_owned()))
+            let title = host.display_name();
+            (host, title, GROUP_LOCAL, None)
         });
         let configured = self
             .choices
@@ -357,8 +357,11 @@ impl PickerWindow {
                 let host = Host::alias(alias.clone());
                 (host, alias.clone(), GROUP_ALIASES, None)
             });
-        for (order, (host, title, group, detail)) in
-            local.chain(configured).chain(aliases).enumerate()
+        for (order, (host, title, group, detail)) in local
+            .into_iter()
+            .chain(configured)
+            .chain(aliases)
+            .enumerate()
         {
             let found = match fuzzy_match(&query, &title) {
                 Some(found) => found,
@@ -372,10 +375,10 @@ impl PickerWindow {
                 },
                 None => continue,
             };
-            let detail = match (self.choices.open.contains(&host.name), detail) {
-                (true, Some(detail)) if host.is_local() => Some(format!("{detail}, open")),
-                (true, _) => Some("open".to_owned()),
-                (false, detail) => detail,
+            let detail = if self.choices.open.contains(&host.name) {
+                Some("open".to_owned())
+            } else {
+                detail
             };
             let mut item = PickerItem::new(title)
                 .in_group(group)

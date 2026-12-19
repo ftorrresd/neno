@@ -17,6 +17,7 @@ use neno::app::{AppConfig, Client, Connector, Desktop, RecentList, Surface};
 use neno::instance::Opening;
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::{CheckContext, Config, Host, LiveConfig};
+use neno_client_core::local;
 use neno_client_core::ssh::{LocalAccount, SshConfig};
 use neno_platform::{Event, WindowId, WindowOptions};
 use neno_render::{Damage, Fonts, Frame};
@@ -356,10 +357,14 @@ fn the_host_picker_lists_the_local_host_then_the_configured_hosts_then_ssh_alias
     assert!(app.surface(id).frames > 0, "the picker was drawn");
     // The Local Host goes by this computer's name; `web` is in the config
     // file, so its alias isn't listed twice; patterns aren't Hosts.
-    assert_eq!(app.items(), ["desk", "web", "lab", "db", "Add host…"]);
+    let local = local::display_name();
+    assert!(local.ends_with(" (local)"), "{local}");
+    assert_eq!(
+        app.items(),
+        [local.as_str(), "web", "lab", "db", "Add host…"]
+    );
     let (_, picker) = app.client.picker_window().unwrap();
     let picker = picker.ui().picker().unwrap();
-    assert_eq!(picker.items()[0].detail.as_deref(), Some("local"));
     assert_eq!(picker.items()[0].group.as_deref(), Some("This computer"));
     assert_eq!(
         picker.items()[1].detail.as_deref(),
@@ -377,7 +382,10 @@ fn the_local_host_chosen_in_the_picker_opens_without_ssh() {
     app.type_text(id, "local\r");
 
     assert_eq!(app.client.host_window("local"), Some(id));
-    assert_eq!(app.surface(id).title, "desk (local) — neno");
+    assert_eq!(
+        app.surface(id).title,
+        format!("{} — neno", local::display_name())
+    );
     app.wait_for_prompt(id);
 }
 
@@ -389,7 +397,10 @@ fn neno_connect_local_opens_the_local_hosts_window_named_after_this_computer() {
         .host_window("local")
         .expect("the Local Host's window");
     assert!(app.client.picker_window().is_none());
-    assert_eq!(app.surface(local).title, "desk (local) — neno");
+    assert_eq!(
+        app.surface(local).title,
+        format!("{} — neno", local::display_name())
+    );
     app.wait_for_prompt(local);
     assert_eq!(app.host.sessions().len(), 1);
     // There is nothing to Update.

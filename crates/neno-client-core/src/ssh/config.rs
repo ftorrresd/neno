@@ -103,7 +103,7 @@ impl LocalAccount {
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .or_else(|| entry.map(|(_, home)| PathBuf::from(home)))?;
-        let host_name = crate::config::this_computer();
+        let host_name = crate::local::host_name().unwrap_or_default();
         Some(LocalAccount {
             user,
             home,

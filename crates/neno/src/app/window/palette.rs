@@ -443,7 +443,7 @@ impl Window {
             // The palette just offers no Sessions.
             Err(error) => eprintln!(
                 "neno: {}: cannot list the Sessions: {error}",
-                self.connection.name()
+                self.connection.display_name()
             ),
         }
     }
@@ -627,8 +627,13 @@ impl Window {
 
         for other in self.hosts.iter().filter(|other| other.host.name != *host) {
             let name = other.host.name.as_str();
-            let mut candidate = Candidate::new(ItemKey::new(ItemKind::Host, name), name);
-            let mut item = PickerItem::new(name).in_group(HOSTS);
+            let shown = other.host.display_name();
+            let mut candidate = Candidate::new(ItemKey::new(ItemKind::Host, name), shown.as_str());
+            if other.host.is_local() {
+                // `local` finds it too.
+                candidate = candidate.with_text(name);
+            }
+            let mut item = PickerItem::new(shown.as_str()).in_group(HOSTS);
             let address = other.host.address.as_deref().filter(|a| *a != name);
             if let Some(address) = address {
                 candidate = candidate.with_text(address);

@@ -58,7 +58,7 @@ impl Window {
         let Some(link) = self.connection.link() else {
             return false;
         };
-        let host = self.connection.name().to_owned();
+        let host = self.connection.display_name();
         match link.decision() {
             UpdateDecision::Ask {
                 installed,
@@ -119,7 +119,10 @@ impl Window {
         let Some(link) = self.connection.link() else {
             return;
         };
-        let text = format!("Updating neno-server on {}…", self.connection.name());
+        let text = format!(
+            "Updating neno-server on {}…",
+            self.connection.display_name()
+        );
         if self.tabs.is_empty() {
             self.notice = text.clone();
             self.show_notice();
@@ -134,7 +137,7 @@ impl Window {
 
     /// Updating the Host finished.
     pub(super) fn updated(&mut self, result: Result<String, String>, surface: &mut dyn Surface) {
-        let host = self.connection.name().to_owned();
+        let host = self.connection.display_name();
         match result {
             Ok(release) => {
                 let banner = Banner::new(
@@ -184,7 +187,7 @@ impl Window {
     /// The Update dialog's answer: `Some(never_ask)` declines it.
     fn decline_update(&mut self, never_ask: bool, surface: &mut dyn Surface) {
         if let Some(link) = self.connection.link() {
-            let host = self.connection.name().to_owned();
+            let host = self.connection.display_name();
             self.core.runtime.spawn(async move {
                 if let Err(error) = link.decline_update(never_ask).await {
                     eprintln!("neno: {host}: could not remember the answer: {error}");
@@ -305,7 +308,7 @@ impl Window {
             return;
         };
         let inbox = self.inbox.clone();
-        let host = self.connection.name().to_owned();
+        let host = self.connection.display_name();
         self.core.runtime.spawn(async move {
             match link.logout_report().await {
                 Ok(Some(report)) => inbox.post(Message::LogoutReport(report)),
@@ -317,7 +320,7 @@ impl Window {
 
     /// Shows that Sessions were lost while the Host kept running.
     pub(super) fn lost_sessions(&mut self, report: LogoutReport, surface: &mut dyn Surface) {
-        let host = self.connection.name();
+        let host = &self.connection.display_name();
         let lost = match report.sessions.len() {
             1 => format!("A Session on {host} stopped while the Host kept running"),
             n => format!("{n} Sessions on {host} stopped while the Host kept running"),
@@ -338,7 +341,7 @@ impl Window {
         let Some(report) = &self.logout_report else {
             return;
         };
-        let host = self.connection.name();
+        let host = &self.connection.display_name();
         let names: Vec<String> = report
             .sessions
             .iter()

@@ -594,7 +594,7 @@ impl Window {
             };
             let status = shown.transfer.status();
             let where_ = match status.direction {
-                Direction::Upload => format!("{} on {}", shown.to, self.connection.name()),
+                Direction::Upload => format!("{} on {}", shown.to, self.connection.display_name()),
                 Direction::Download => format!("{} on this computer", shown.to),
             };
             let dialog = Dialog::new(format!("Replace {}?", status.name))

@@ -6,7 +6,8 @@
 //! Recipe's Tabs in each Host's window; `neno --new-window` shows the host
 //! picker, and so does `neno` alone when a neno is running already; else
 //! `neno` alone restores the Workspace, or opens the Local Host when there
-//! is nothing to restore (the desktop app is the library's [`neno::app`]). A `neno` already running on this display does it: this
+//! is nothing to restore (the desktop app is the library's
+//! [`neno::app`]). A `neno` already running on this display does it: this
 //! process only asks it ([`neno::instance`]).
 //!
 //! `neno config path|check|schema|fonts` work without a display, so that
@@ -247,7 +248,9 @@ fn run(host: Option<String>, recipe: Option<String>, picker: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let connector = Connector::Ssh {
+    let connector = Connector::Hosts {
+        // The Local Host's processes start with neno's environment.
+        local_env: std::env::vars_os().collect(),
         ssh_config: ssh_config.clone(),
         options: Box::new(HostSessionsOptions {
             client,

@@ -341,7 +341,7 @@ impl Window {
                 "{}\n\nIt is copied to {}, into the Session's Drops folder, which is \
                  deleted when the Session ends.",
                 lines.join("\n"),
-                self.connection.name()
+                self.connection.display_name()
             ))
             .with_button(DialogButton::new(DONT_DROP, "Don't Drop").as_cancel())
             .with_button(DialogButton::new(DROP, "Drop").as_default());
@@ -399,7 +399,7 @@ impl Window {
         surface: &mut dyn Surface,
     ) {
         let id = self.next_banner_id();
-        eprintln!("neno: {}: {text}", self.connection.name());
+        eprintln!("neno: {}: {text}", self.connection.display_name());
         let mut banner = Banner::new(id, kind, text).dismissible();
         if let Some(path) = path {
             banner = banner.with_action(COPY_PATH, "Copy path");

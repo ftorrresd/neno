@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::file::HostEntry;
 use super::parse::{Part, Problems, Segment, Source};
+use crate::local::LOCAL_HOST;
 use crate::ssh::{AuthMethod, Destination, ResolvedHost, SshConfig, SshConfigError};
 
 /// A Host from the config file's `[hosts.<name>]` table. Any alias from
@@ -33,18 +34,6 @@ pub struct Host {
     pub theme: Option<String>,
 }
 
-/// The Local Host's name (ADR 0019): this computer's own account, reached
-/// without SSH. Reserved: it names the Local Host in the config file,
-/// Recipes, the Workspace and `neno --connect`.
-pub const LOCAL_HOST: &str = "local";
-
-/// This computer's host name, as the kernel has it; empty if unknown.
-pub fn this_computer() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|name| name.trim().to_owned())
-        .unwrap_or_default()
-}
-
 impl Host {
     /// The Local Host ([`LOCAL_HOST`]).
     pub fn local() -> Host {
@@ -54,6 +43,18 @@ impl Host {
     /// Whether this is the Local Host, reached without SSH.
     pub fn is_local(&self) -> bool {
         self.name == LOCAL_HOST
+    }
+
+    /// What the user sees for the Host in windows, notices and
+    /// notifications: its name, or for the Local Host this computer's name
+    /// marked "(local)" ([`crate::local::display_name`]). The config file
+    /// and the command line use [`Host::name`].
+    pub fn display_name(&self) -> String {
+        if self.is_local() {
+            crate::local::display_name()
+        } else {
+            self.name.clone()
+        }
     }
 
     /// A Host that is just a name: an alias from `~/.ssh/config`, or a host

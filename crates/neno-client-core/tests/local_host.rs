@@ -7,11 +7,14 @@
 //! one cargo built (`cargo test --workspace` builds it; on its own, `cargo
 //! build -p neno-server` first). Needs `sha256sum`.
 
+mod common;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use common::{release_of, server_bin};
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, NewSession, SessionState};
 use neno_client_core::connection::{
     Connection, ConnectionState, LocalHostOptions, ReconnectPolicy,
@@ -22,36 +25,6 @@ use neno_client_core::releases::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The `neno-server` cargo built, or `NENO_SERVER_BIN`.
-fn server_bin() -> PathBuf {
-    if let Some(path) = std::env::var_os("NENO_SERVER_BIN").filter(|p| !p.is_empty()) {
-        return PathBuf::from(path);
-    }
-    let exe = std::env::current_exe().expect("the test's own path");
-    exe.ancestors()
-        .skip(1)
-        .map(|dir| dir.join("neno-server"))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "no neno-server near {}: run `cargo build -p neno-server` (or set NENO_SERVER_BIN)",
-                exe.display()
-            )
-        })
-}
-
-/// `path` as a Release, with the Release ID it reports itself.
-fn release_of(path: &Path) -> ServerRelease {
-    let output = Command::new(path).arg("version").output().expect("run it");
-    let identity = String::from_utf8(output.stdout).unwrap();
-    let release_id = identity
-        .lines()
-        .find_map(|line| line.strip_prefix("release-id: "))
-        .expect("a release-id line")
-        .to_owned();
-    ServerRelease::from_binary(release_id, std::fs::read(path).unwrap()).expect("a Release")
-}
 
 /// A sandboxed account on this computer. Dropping it kills its Sessions'
 /// workers and deletes its files.
@@ -225,8 +198,12 @@ fn a_first_connect_installs_the_clients_release_into_the_per_user_releases_direc
         })
         .await
         .expect("the Connection settles");
-        // No SSH: nothing logs in.
+        // No SSH: nothing logs in; the Release is installed.
         assert!(!seen.iter().any(|s| s == "authenticating"), "{seen:?}");
+        assert!(
+            seen.iter().any(|s| s == "installing neno-server"),
+            "{seen:?}"
+        );
         // Installed, verified and renamed into place; its bridge can't run.
         assert!(
             settled.to_string().contains("no bridge in this one"),
@@ -281,13 +258,26 @@ fn local_sessions_survive_the_client_and_new_ones_use_its_release_without_an_upd
             .is_file()
     );
 
-    // neno quit and started again: the Session is still there, running.
+    // neno quit and started again: the Session is still there, running,
+    // and there was nothing to install.
     runtime().block_on(async {
         let connection = Connection::open_local(sandbox.options(release.clone()));
-        tokio::time::timeout(TIMEOUT, connection.connected())
-            .await
-            .expect("connected in time")
-            .expect("connected");
+        let mut states = connection.states();
+        let mut installing = false;
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let state = states.borrow_and_update().clone();
+                installing |= state == ConnectionState::Installing;
+                match state {
+                    ConnectionState::Connected => return,
+                    ConnectionState::Failed { error } => panic!("{error}"),
+                    _ => states.changed().await.unwrap(),
+                }
+            }
+        })
+        .await
+        .expect("connected in time");
+        assert!(!installing, "nothing was missing");
         let listed = connection.list_sessions().await.expect("listed");
         let session = listed
             .iter()

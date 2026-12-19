@@ -19,8 +19,10 @@
 //! of the Local Host (this computer, ADR 0019) with a new Session, or on
 //! the host picker when asked to (`neno --new-window`). The Local Host is
 //! `local` everywhere a Host is named, and windows show it as this
-//! computer's name marked "(local)". Closing a window takes it out of the Workspace, except
-//! the last one: closing that quits neno, and it comes back next time
+//! computer's name marked "(local)" ([`Host::display_name`]).
+//!
+//! Closing a window takes it out of the Workspace, except the last one:
+//! closing that quits neno, and it comes back next time
 //! (unless its last Tab was closed). "Quit neno" (`app.quit`) keeps every
 //! window. So does neno ending any other way (a signal, the display
 //! going away): the Workspace on disk is the one saved after the last
@@ -31,7 +33,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use neno_client_core::config::{Config, Host, LOCAL_HOST, Reload, this_computer};
+use neno_client_core::config::{Config, Host, LOCAL_HOST, Reload};
 use neno_client_core::recipes::RecipePlan;
 use neno_client_core::ssh::SshConfig;
 use neno_client_core::workspace::{SavedConnection, Workspace, WorkspaceError};
@@ -445,7 +447,7 @@ impl Client {
         activation_token: Option<String>,
     ) -> Option<WindowId> {
         let options = WindowOptions {
-            title: format!("{} — neno", self.label(&host)),
+            title: format!("{} — neno", host.display_name()),
             // neno draws its own title bar, with the Tabs in it.
             decorations: false,
             activation_token,
@@ -714,7 +716,6 @@ impl Client {
             return;
         }
         let name = host.name.clone();
-        let label = host.is_local().then(|| self.label(&host));
         let connection = self.connection_to(host);
         let core = self.core.as_ref().expect("the Client has started");
         let surface = desktop.window(id).expect("checked above");
@@ -729,9 +730,6 @@ impl Client {
         };
         if let Some(config) = &self.config {
             window.configure(config, surface);
-        }
-        if let Some(label) = label {
-            window.set_label(label, surface);
         }
         window.use_recent_list(
             self.recent
@@ -835,29 +833,6 @@ impl Client {
             .unwrap_or_else(|| Host::alias(name))
     }
 
-    /// This computer's name: the Local Host goes by it.
-    fn this_computer(&self) -> String {
-        let name = match &self.ssh_config {
-            Some(ssh_config) => ssh_config.local.host_name.clone(),
-            None => this_computer(),
-        };
-        if name.is_empty() {
-            "this computer".to_owned()
-        } else {
-            name
-        }
-    }
-
-    /// What windows call `host`: its name, or for the Local Host this
-    /// computer's name marked "local".
-    fn label(&self, host: &Host) -> String {
-        if host.is_local() {
-            format!("{} (local)", self.this_computer())
-        } else {
-            host.name.clone()
-        }
-    }
-
     /// What the host picker offers now.
     fn host_choices(&self) -> HostChoices {
         let (aliases, alias_problem) = match self.ssh_config.as_ref().map(SshConfig::aliases) {
@@ -866,7 +841,7 @@ impl Client {
             None => (Vec::new(), None),
         };
         HostChoices {
-            local: Some(self.this_computer()),
+            local: true,
             configured: self
                 .config
                 .as_ref()

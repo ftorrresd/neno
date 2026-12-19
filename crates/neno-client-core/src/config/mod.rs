@@ -57,11 +57,12 @@ use std::path::PathBuf;
 
 use neno_commands::{KeyBindings, KeysTable, Registry};
 
+pub use crate::local::LOCAL_HOST;
 pub use context::CheckContext;
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use edit::{ConfigEdit, EditError, EditValue};
 pub use font::Font;
-pub use host::{Host, LOCAL_HOST, this_computer};
+pub use host::Host;
 pub use live::{ConfigError, LiveConfig, Reload, load};
 pub use recipe::{Recipe, RecipeTab};
 pub use schema::schema;

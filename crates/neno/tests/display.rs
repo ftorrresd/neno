@@ -183,7 +183,9 @@ fn release_under_test() -> ServerRelease {
 /// The app in this process, driven step by step.
 fn in_process(lab: &Lab) {
     let options = lab.options("desk");
-    let connector = Connector::Ssh {
+    let connector = Connector::Hosts {
+        // The Local Host isn't used here.
+        local_env: Vec::new(),
         ssh_config: options.ssh_config,
         options: Box::new(HostSessionsOptions {
             client: ClientRelease::new(options.release, OLDEST_SUPPORTED_SERVER)

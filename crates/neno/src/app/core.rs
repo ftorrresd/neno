@@ -2,6 +2,7 @@
 //! own, where SSH, installing, bridges and Sessions' channels run, and the
 //! inboxes through which their results come back to the event loop.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -39,9 +40,12 @@ pub enum Connector {
     /// ([`HostSessions`](neno_client_core::releases::HostSessions):
     /// installs the Client's Release unless an Update must be asked about
     /// first, and attaches each Session through its own Release's bridge).
-    Ssh {
+    Hosts {
         /// The user's ssh_config.
         ssh_config: SshConfig,
+        /// The environment the Local Host's `neno-server` processes start
+        /// with: neno's own.
+        local_env: Vec<(OsString, OsString)>,
         /// The Client's Release, installing, bridges, Update answers.
         options: Box<HostSessionsOptions>,
     },
@@ -202,15 +206,17 @@ impl Connector {
     ) -> HostLink {
         let connection = match self {
             // The Local Host: local processes, no SSH (ADR 0019).
-            Connector::Ssh { options, .. } if host.is_local() => {
-                CoreConnection::open_local(LocalHostOptions {
-                    reconnect: settings.reconnect.clone(),
-                    ..LocalHostOptions::new((**options).clone())
-                })
-            }
-            Connector::Ssh {
+            Connector::Hosts {
+                options, local_env, ..
+            } if host.is_local() => CoreConnection::open_local(LocalHostOptions {
+                env: local_env.clone(),
+                releases: (**options).clone(),
+                reconnect: settings.reconnect.clone(),
+            }),
+            Connector::Hosts {
                 ssh_config,
                 options,
+                ..
             } => CoreConnection::open(
                 host.clone(),
                 prompter,
@@ -239,7 +245,7 @@ impl Connector {
         changed: &ChangedHostKey,
     ) -> Result<(), String> {
         match self {
-            Connector::Ssh { ssh_config, .. } => {
+            Connector::Hosts { ssh_config, .. } => {
                 let resolved = host.resolve(ssh_config).map_err(message)?;
                 KnownHosts::new(resolved.target.known_hosts)
                     .trust(&changed.host, changed.port, &changed.key)

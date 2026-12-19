@@ -13,11 +13,11 @@ use crate::bridge::{
     RecipeSession, SessionState, SessionSummary,
 };
 use crate::channel::HostChannels;
-use crate::config::LOCAL_HOST;
 use crate::diagnostics::LogoutReport;
 use crate::install::{
     InstallError, InstallOptions, InstalledRelease, ensure_installed, ensure_installed_after, probe,
 };
+use crate::local::LOCAL_HOST;
 
 use super::answers::AnswersError;
 
@@ -34,6 +34,15 @@ pub struct HostSessionsOptions {
     /// ([`UpdateAnswers::default_path`]). `None`: nothing is remembered, so
     /// the question comes back on every connect.
     pub answers: Option<PathBuf>,
+}
+
+/// Whether a Host is asked about Updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateQuestion {
+    /// As a remote Host: by [`ClientRelease::plan`] and the user's answers.
+    Ask,
+    /// Never: the Local Host ([`ClientRelease::plan_without_asking`]).
+    Never,
 }
 
 /// Why something about a Host's Releases or Sessions failed.
@@ -180,7 +189,7 @@ pub struct HostSessions {
     channels: Arc<dyn HostChannels>,
     host: String,
     /// Whether an Update is ever asked about: not on the Local Host.
-    asks: bool,
+    question: UpdateQuestion,
     options: HostSessionsOptions,
     root: String,
     state: Mutex<State>,
@@ -208,7 +217,7 @@ impl HostSessions {
         host: &str,
         options: HostSessionsOptions,
     ) -> Result<HostSessions, ReleaseError> {
-        HostSessions::start(channels, host, options, true).await
+        HostSessions::start(channels, host, options, UpdateQuestion::Ask).await
     }
 
     /// Sets up the Local Host ([`LOCAL_HOST`]) behind `channels`, local
@@ -220,14 +229,14 @@ impl HostSessions {
         channels: Arc<dyn HostChannels>,
         options: HostSessionsOptions,
     ) -> Result<HostSessions, ReleaseError> {
-        HostSessions::start(channels, LOCAL_HOST, options, false).await
+        HostSessions::start(channels, LOCAL_HOST, options, UpdateQuestion::Never).await
     }
 
     async fn start(
         channels: Arc<dyn HostChannels>,
         host: &str,
         options: HostSessionsOptions,
-        asks: bool,
+        question: UpdateQuestion,
     ) -> Result<HostSessions, ReleaseError> {
         let client = &options.client;
         let probe = probe(&*channels, client.release_id(), &options.install).await?;
@@ -236,7 +245,7 @@ impl HostSessions {
             decision,
             install_own,
             release_for_new_sessions,
-        } = if asks {
+        } = if question == UpdateQuestion::Ask {
             let answers = options
                 .answers
                 .as_deref()
@@ -256,7 +265,7 @@ impl HostSessions {
         let sessions = HostSessions {
             channels,
             host: host.to_owned(),
-            asks,
+            question,
             options,
             root,
             state: Mutex::new(State {
@@ -319,7 +328,12 @@ impl HostSessions {
             state.decision = UpdateDecision::UpToDate;
             state.release_for_new_sessions = Some(client.release_id().to_owned());
         }
-        if let Some(path) = self.options.answers.as_ref().filter(|_| self.asks) {
+        if let Some(path) = self
+            .options
+            .answers
+            .as_ref()
+            .filter(|_| self.question == UpdateQuestion::Ask)
+        {
             UpdateAnswers::update(path, |answers| answers.forget(&self.host))?;
         }
         self.bridge().await?;
