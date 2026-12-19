@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use super::CheckContext;
 use super::file::{RecipeEntry, TabEntry};
 use super::parse::{Part, Problems, Segment, Source, display_path};
+use super::{CheckContext, Severity};
 use crate::local::LOCAL_HOST;
 
 /// A Recipe from the config file's `[recipes.<name>]` table, checked: its
@@ -178,6 +178,10 @@ impl Checker<'_, '_, '_, '_> {
     /// Reports `host` unless it names the Local Host, a Host in `[hosts]`
     /// or an ssh_config alias.
     fn check_host(&mut self, path: &[Segment], host: &str) {
+        if let Some(warning) = super::host::local_spelling_warning(host) {
+            self.problems
+                .add(Severity::Warning, path, Part::Value, warning);
+        }
         if host == LOCAL_HOST
             || self.host_names.iter().any(|name| name == host)
             || self.context.is_ssh_alias(host)

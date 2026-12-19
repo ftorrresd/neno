@@ -165,44 +165,9 @@ pub(super) fn hosts(
         };
         let errors_before = problems.error_count();
         if name == LOCAL_HOST {
-            // This computer, reached without SSH (ADR 0019).
-            let ssh_settings = [
-                ("address", entry.address.is_some()),
-                ("user", entry.user.is_some()),
-                ("port", entry.port.is_some()),
-                ("identity-file", entry.identity_file.is_some()),
-            ];
-            for (key, _) in ssh_settings.iter().filter(|(_, set)| *set) {
-                problems.error(
-                    &field(key),
-                    Part::Key,
-                    format!(
-                        "`local` is the Local Host, this computer, reached without SSH: \
-                         it has no `{key}`. To reach this computer over SSH, give the Host \
-                         another name"
-                    ),
-                );
-            }
-        } else if let Some(problem) = name_problem(&name) {
-            problems.error(&path, Part::Key, problem);
-        } else if entry.address.is_none() && address_problem(&name).is_some() {
-            problems.error(
-                &path,
-                Part::Key,
-                "this name isn't a host name or ~/.ssh/config alias, so the Host needs an `address`",
-            );
-        }
-        // The Local Host's SSH settings are errors already.
-        if name != LOCAL_HOST {
-            if let Some(problem) = entry.address.as_deref().and_then(address_problem) {
-                problems.error(&field("address"), Part::Value, problem);
-            }
-            if let Some(problem) = entry.user.as_deref().and_then(user_problem) {
-                problems.error(&field("user"), Part::Value, problem);
-            }
-            if entry.identity_file.as_deref() == Some("") {
-                problems.error(&field("identity-file"), Part::Value, "the path is empty");
-            }
+            local_host_problems(&entry, &field, problems);
+        } else {
+            ssh_host_problems(&name, &entry, &path, &field, problems);
         }
         let theme = super::theme::host_theme(&name, entry.theme, context, problems);
         if problems.error_count() > errors_before {
@@ -223,6 +188,69 @@ pub(super) fn hosts(
     }
     hosts.sort_by_key(|(offset, _)| *offset);
     hosts.into_iter().map(|(_, host)| host).collect()
+}
+
+/// Reports the settings `[hosts.local]` can't have: the Local Host is
+/// this computer, reached without SSH (ADR 0019).
+fn local_host_problems(
+    entry: &HostEntry,
+    field: &dyn Fn(&str) -> Vec<Segment>,
+    problems: &mut Problems<'_, '_>,
+) {
+    for (key, _) in entry.ssh_settings().iter().filter(|(_, set)| *set) {
+        problems.error(
+            &field(key),
+            Part::Key,
+            format!(
+                "`local` is the Local Host, this computer, reached without SSH: \
+                 it has no `{key}`. To reach this computer over SSH, give the Host \
+                 another name"
+            ),
+        );
+    }
+}
+
+/// Reports what's wrong with the entry of a Host reached over SSH, and
+/// warns when its name is another spelling of `local`.
+fn ssh_host_problems(
+    name: &str,
+    entry: &HostEntry,
+    path: &[Segment],
+    field: &dyn Fn(&str) -> Vec<Segment>,
+    problems: &mut Problems<'_, '_>,
+) {
+    if let Some(problem) = name_problem(name) {
+        problems.error(path, Part::Key, problem);
+    } else if entry.address.is_none() && address_problem(name).is_some() {
+        problems.error(
+            path,
+            Part::Key,
+            "this name isn't a host name or ~/.ssh/config alias, so the Host needs an `address`",
+        );
+    }
+    if let Some(warning) = local_spelling_warning(name) {
+        problems.add(Severity::Warning, path, Part::Key, warning);
+    }
+    if let Some(problem) = entry.address.as_deref().and_then(address_problem) {
+        problems.error(&field("address"), Part::Value, problem);
+    }
+    if let Some(problem) = entry.user.as_deref().and_then(user_problem) {
+        problems.error(&field("user"), Part::Value, problem);
+    }
+    if entry.identity_file.as_deref() == Some("") {
+        problems.error(&field("identity-file"), Part::Value, "the path is empty");
+    }
+}
+
+/// A warning for a Host name that is `local` in another case, such as
+/// `Local`: it names a Host reached over SSH, not the Local Host.
+pub(super) fn local_spelling_warning(name: &str) -> Option<String> {
+    (name != LOCAL_HOST && name.eq_ignore_ascii_case(LOCAL_HOST)).then(|| {
+        format!(
+            "`{name}` is a Host reached over SSH: `local` is the Local Host, this \
+             computer, and Host names are case-sensitive. Write `local` for this computer"
+        )
+    })
 }
 
 /// Warns about an ssh_config alias called `local`: the Local Host shadows

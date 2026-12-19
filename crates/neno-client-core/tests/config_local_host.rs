@@ -4,7 +4,7 @@
 //! Recipes can open Tabs on it. `neno config check` reports the same
 //! (`crates/neno/tests/config_cli.rs`).
 
-use neno_client_core::config::{CheckContext, Config, Host, Severity};
+use neno_client_core::config::{CheckContext, Config, Host, LOCAL_HOST, Severity};
 
 fn parse(text: &str, context: &CheckContext) -> (Config, Vec<(Option<usize>, String)>) {
     match Config::parse(text, context) {
@@ -53,7 +53,7 @@ fn hosts_local_sets_the_local_hosts_theme_and_clipboard_writes() {
     );
 
     assert!(warnings.is_empty(), "{warnings:?}");
-    let local = config.host("local").expect("the Local Host's entry");
+    let local = config.host(LOCAL_HOST).expect("the Local Host's entry");
     assert!(local.is_local());
     assert_eq!(
         *local,
@@ -63,7 +63,7 @@ fn hosts_local_sets_the_local_hosts_theme_and_clipboard_writes() {
             ..Host::local()
         }
     );
-    assert_eq!(config.theme_name_for("local"), "Catppuccin Latte");
+    assert_eq!(config.theme_name_for(LOCAL_HOST), "Catppuccin Latte");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn ssh_settings_under_hosts_local_are_errors_on_their_lines() {
 #[test]
 fn an_ssh_config_alias_called_local_is_shadowed_with_a_warning() {
     // Without `[hosts.local]`: the warning has no line of the file.
-    let (_, warnings) = parse("", &with_aliases(&["dev", "local"]));
+    let (_, warnings) = parse("", &with_aliases(&["dev", LOCAL_HOST]));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let (line, message) = &warnings[0];
     assert_eq!(*line, None);
@@ -104,7 +104,7 @@ fn an_ssh_config_alias_called_local_is_shadowed_with_a_warning() {
     // With it: at its table.
     let (_, warnings) = parse(
         "theme = \"Nord\"\n\n[hosts.local]\nclipboard-write = false\n",
-        &with_aliases(&["local"]),
+        &with_aliases(&[LOCAL_HOST]),
     );
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0].0, Some(3));
@@ -134,6 +134,38 @@ host = "local"
     );
 
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(config.recipe("notes").unwrap().tabs[0].host, "local");
-    assert_eq!(config.recipe("mixed").unwrap().tabs[0].host, "local");
+    assert_eq!(config.recipe("notes").unwrap().tabs[0].host, LOCAL_HOST);
+    assert_eq!(config.recipe("mixed").unwrap().tabs[0].host, LOCAL_HOST);
+}
+
+#[test]
+fn other_spellings_of_local_are_ssh_hosts_with_a_warning() {
+    // Host names are case-sensitive: `[hosts.Local]` is a Host reached
+    // over SSH, and a Recipe naming it opens there, not on the Local Host.
+    let (config, warnings) = parse(
+        r#"[hosts.Local]
+address = "10.0.0.9"
+
+[recipes.notes]
+host = "Local"
+
+[[recipes.notes.tabs]]
+name = "edit"
+host = "LOCAL"
+"#,
+        &with_aliases(&["LOCAL"]),
+    );
+
+    let local = config.host("Local").expect("an SSH Host");
+    assert!(!local.is_local());
+    assert_eq!(config.recipe("notes").unwrap().tabs[0].host, "LOCAL");
+    let lines: Vec<Option<usize>> = warnings.iter().map(|(line, _)| *line).collect();
+    assert_eq!(lines, [Some(1), Some(5), Some(9)], "{warnings:?}");
+    for (_, message) in &warnings {
+        assert!(
+            message.contains("Host names are case-sensitive")
+                && message.contains("`local` is the Local Host"),
+            "{message}"
+        );
+    }
 }

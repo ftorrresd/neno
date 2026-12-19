@@ -21,7 +21,7 @@ use neno::app::{
 };
 use neno::instance::Opening;
 use neno_client_core::bridge::{AttachOptions, Bridge, BridgeOptions, ClientIdentity, Launcher};
-use neno_client_core::config::{Host, LiveConfig};
+use neno_client_core::config::{Host, LOCAL_HOST, LiveConfig};
 use neno_client_core::workspace::Workspace;
 use neno_platform::{Event, WindowId, WindowOptions};
 use neno_render::ui::DialogFocus;
@@ -121,8 +121,7 @@ impl App {
 
     fn start_with(hosts: &[&str], config: &str, setup: impl FnOnce(Client) -> Client) -> App {
         let home = tempfile::tempdir().unwrap();
-        let config_path = home.path().join("config.toml");
-        std::fs::write(&config_path, config).unwrap();
+        std::fs::write(home.path().join("config.toml"), config).unwrap();
         let host = LocalHost::new();
         let script = home.path().join("bridge.sh");
         let dir = home.path().display().to_string();
@@ -153,6 +152,29 @@ impl App {
                 ..BridgeOptions::default()
             },
         };
+        App::launch(host, home, connector, hosts, setup)
+    }
+
+    /// The app connecting like `neno` does ([`LocalHost::connector`]): the
+    /// Local Host, `local`, is the sandbox reached without SSH.
+    fn start_like_neno(config: &str, setup: impl FnOnce(Client) -> Client) -> App {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.toml"), config).unwrap();
+        let host = LocalHost::new();
+        let connector = host.connector(TIMEOUT);
+        App::launch(host, home, connector, &[], setup)
+    }
+
+    /// Starts the app with the config file in `home`, reaching its Hosts
+    /// through `connector`.
+    fn launch(
+        host: LocalHost,
+        home: tempfile::TempDir,
+        connector: Connector,
+        hosts: &[&str],
+        setup: impl FnOnce(Client) -> Client,
+    ) -> App {
+        let config_path = home.path().join("config.toml");
         let live = LiveConfig::load_with_ssh_config(&config_path, None);
         assert!(live.problem().is_none(), "{:?}", live.problem());
         let hosts: Vec<Host> = hosts
@@ -493,6 +515,31 @@ fn neno_recipe_opens_a_window_per_host_with_its_tabs_in_order() {
     app.key(web, Key::Enter);
     app.pump_for(Duration::from_millis(300));
     assert!(!app.shown("web").contains("never-typed"));
+}
+
+#[test]
+fn a_recipe_tab_on_local_opens_on_the_local_host() {
+    let config = format!(
+        "[recipes.notes]\nhost = \"{LOCAL_HOST}\"\n\n\
+         [[recipes.notes.tabs]]\nname = \"edit\"\n\n\
+         [[recipes.notes.tabs]]\nname = \"build\"\nfocus = true\n"
+    );
+    let mut app = App::start_like_neno(&config, |client| client.with_recipe("notes"));
+
+    assert_eq!(app.client.windows().count(), 1);
+    app.wait_until("the Tabs", |app| app.tabs(LOCAL_HOST) == ["edit", "build"]);
+    app.wait_for_prompt(LOCAL_HOST);
+    // On this computer, through the Release installed in its releases
+    // directory: there is no other way to reach the sandbox.
+    assert_eq!(app.sessions(), ["build (notes/build)", "edit (notes/edit)"]);
+    let release = app.host.release();
+    let installed = app
+        .host
+        .data_home
+        .join("neno/releases")
+        .join(release.release_id())
+        .join("neno-server");
+    assert!(installed.is_file());
 }
 
 #[test]

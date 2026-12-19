@@ -6,8 +6,13 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 
-use neno_client_core::bridge::Launcher;
-use neno_client_core::install::ServerRelease;
+use std::time::Duration;
+
+use neno::app::Connector;
+use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
+use neno_client_core::install::{InstallOptions, ServerRelease};
+use neno_client_core::releases::{ClientRelease, HostSessionsOptions, OLDEST_SUPPORTED_SERVER};
+use neno_client_core::ssh::{LocalAccount, SshConfig};
 
 /// The `neno-server` to run: `NENO_SERVER_BIN`, else the one cargo built
 /// next to this test (`cargo test --workspace` builds it; on its own,
@@ -109,6 +114,42 @@ impl LocalHost {
     }
 
     /// Starts this Host's bridges.
+    /// The ssh_config of the sandbox's account: `~/.ssh/config` in its
+    /// home (none until a test writes it).
+    pub fn ssh_config(&self) -> SshConfig {
+        SshConfig {
+            path: self.home.join(".ssh/config"),
+            local: LocalAccount {
+                user: "me".to_owned(),
+                home: self.home.clone(),
+                uid: 1000,
+                host_name: "desk".to_owned(),
+            },
+            neno_known_hosts: self.home.join(".config/neno/known_hosts"),
+        }
+    }
+
+    /// What `neno` does, with this sandbox as neno's own environment: the
+    /// Local Host through local processes of the Client's Release (this
+    /// Host's `neno-server`), which it installs in the sandbox's
+    /// XDG_DATA_HOME; any other Host over SSH.
+    pub fn connector(&self, request_timeout: Duration) -> Connector {
+        Connector::Hosts {
+            ssh_config: self.ssh_config(),
+            options: Box::new(HostSessionsOptions {
+                client: ClientRelease::new(self.release(), OLDEST_SUPPORTED_SERVER).unwrap(),
+                install: InstallOptions::default(),
+                bridge: BridgeOptions {
+                    client: ClientIdentity::new("desk"),
+                    request_timeout,
+                    ..BridgeOptions::default()
+                },
+                answers: None,
+            }),
+            local_env: self.env(),
+        }
+    }
+
     pub fn launcher(&self) -> Launcher {
         Launcher::Local {
             program: self.server.clone(),

@@ -70,6 +70,7 @@ clipboard-write = false
 
 - `address`, `user`, `port` and `identity-file` under `[hosts.local]` are errors. To reach this computer over SSH as well, give that Host another name (`[hosts.desk]` with `address = "localhost"`).
 - `local` always means the Local Host, in the config file, Recipes and `neno --connect local`. A `Host local` alias in `~/.ssh/config` is never used: `neno config check` warns about it. If the user wants it, rename the alias there (or tell the user to), and use the new name in neno.
+- Write `local` in lower case: Host names are case-sensitive, so `[hosts.Local]` or `host = "LOCAL"` names a Host reached over SSH, and `neno config check` warns about it.
 - A Recipe opens Tabs on it with `host = "local"` (see [recipes.md](recipes.md)).
 
 ## Recipes

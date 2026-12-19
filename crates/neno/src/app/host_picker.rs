@@ -586,6 +586,12 @@ impl AddHost {
         if self.address.contains('@') {
             return Err("Address: write the user in the User field".to_owned());
         }
+        // In any case: the config file warns about `[hosts.Local]` too.
+        if self.address.eq_ignore_ascii_case(LOCAL_HOST) {
+            return Err(
+                "`local` is this computer, the Local Host; it has no SSH settings".to_owned(),
+            );
+        }
         if choices.configured.iter().any(|h| h.name == self.address) {
             return Err(format!(
                 "{} is in the host list already: pick it there",

@@ -16,7 +16,7 @@ use common::local::{LocalHost, server_bin};
 use neno::app::{AppConfig, Client, Connector, Desktop, RecentList, Surface};
 use neno::instance::Opening;
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
-use neno_client_core::config::{CheckContext, Config, Host, LiveConfig};
+use neno_client_core::config::{CheckContext, Config, Host, LOCAL_HOST, LiveConfig};
 use neno_client_core::local;
 use neno_client_core::ssh::{LocalAccount, SshConfig};
 use neno_platform::{Event, WindowId, WindowOptions};
@@ -721,6 +721,36 @@ fn the_add_host_form_takes_a_key_file_and_says_what_is_wrong() {
         "{text}"
     );
     assert_eq!(app.client.host_window("box2"), Some(id));
+}
+
+#[test]
+fn the_add_host_form_refuses_the_local_host() {
+    // In any case: no Host may be called that.
+    for name in [LOCAL_HOST, "Local"] {
+        let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+        let id = app.picker();
+        app.type_text(id, name);
+        let add = app
+            .items()
+            .iter()
+            .position(|item| item == "Add host…")
+            .expect("Add host…");
+        for _ in 0..add {
+            app.key(id, Key::ArrowDown);
+        }
+        app.key(id, Key::Enter);
+        app.key(id, Key::Tab);
+        app.type_text(id, "22");
+        app.key(id, Key::Enter);
+
+        assert_eq!(
+            form_error(&app).as_deref(),
+            Some("`local` is this computer, the Local Host; it has no SSH settings"),
+            "{name}"
+        );
+        assert_eq!(app.home.config_text(), CONFIG, "nothing written");
+        assert_eq!(app.client.window_count(), 1, "only the picker");
+    }
 }
 
 #[test]

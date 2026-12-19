@@ -50,21 +50,10 @@ pub(super) struct ConfigFile {
     /// this computer, reached without SSH: `[hosts.local]` may set only
     /// `theme` and `clipboard-write`, and a `local` alias in ~/.ssh/config
     /// is never used.
-    #[schemars(extend(
-        "propertyNames" = { "minLength": 1, "pattern": "^\\S(.*\\S)?$" },
-        "properties" = {
-            "local": {
-                "description": "The Local Host: this computer, reached without SSH. It needs no entry; one may set only `theme` and `clipboard-write`.",
-                "$ref": "#/$defs/Host",
-                "properties": {
-                    "address": false,
-                    "user": false,
-                    "port": false,
-                    "identity-file": false
-                }
-            }
-        }
-    ))]
+    #[schemars(
+        extend("propertyNames" = { "minLength": 1, "pattern": "^\\S(.*\\S)?$" }),
+        transform = local_host_schema
+    )]
     pub hosts: BTreeMap<String, HostEntry>,
     /// Recipes, by name: `[recipes.<name>]`, each with its Tabs as
     /// `[[recipes.<name>.tabs]]`. A Recipe opens its Tabs in one step: in
@@ -126,6 +115,27 @@ pub(super) const NAME_PATTERN: &str = "^[A-Za-z0-9_-]+$";
 /// characters (Unicode category Cc).
 const NO_CONTROL_PATTERN: &str = "^[^\\x00-\\x1f\\x7f-\\x9f]*$";
 
+/// `[hosts.local]` in the schema: a Host without the settings only SSH
+/// uses ([`HostEntry::ssh_settings`]).
+fn local_host_schema(schema: &mut schemars::Schema) {
+    let forbidden: serde_json::Map<String, serde_json::Value> = HostEntry::default()
+        .ssh_settings()
+        .into_iter()
+        .map(|(key, _)| (key.to_owned(), serde_json::Value::Bool(false)))
+        .collect();
+    schema.insert(
+        "properties".to_owned(),
+        serde_json::json!({
+            (crate::local::LOCAL_HOST): {
+                "description": "The Local Host: this computer, reached without SSH. \
+                    It needs no entry; one may set only `theme` and `clipboard-write`.",
+                "$ref": "#/$defs/Host",
+                "properties": forbidden,
+            }
+        }),
+    );
+}
+
 /// One Host. An empty entry is just the name: an alias from ~/.ssh/config
 /// or a host name.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -166,6 +176,19 @@ pub(super) struct HostEntry {
     #[serde(default)]
     #[schemars(schema_with = "super::theme::schema")]
     pub theme: Option<String>,
+}
+
+impl HostEntry {
+    /// The settings only SSH uses, by their keys in the file, and whether
+    /// this entry sets each: the Local Host has none of them.
+    pub(super) fn ssh_settings(&self) -> [(&'static str, bool); 4] {
+        [
+            ("address", self.address.is_some()),
+            ("user", self.user.is_some()),
+            ("port", self.port.is_some()),
+            ("identity-file", self.identity_file.is_some()),
+        ]
+    }
 }
 
 /// One Recipe: its Tabs, and the Host they open on unless they name
