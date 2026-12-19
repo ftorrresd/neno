@@ -3,22 +3,33 @@
 //!
 //! The worker is a fresh `neno-server worker` process (fork and exec through
 //! `std::process::Command`, so this is safe from a multithreaded caller such
-//! as the bridge). Its standard input is `/dev/null`, its standard error is
-//! the Session's `worker.log`, and its standard output is a pipe on which it
-//! reports `ready` or `error: <reason>` before pointing it at `/dev/null`. It
-//! detaches itself (see [`crate::worker`]).
+//! as the bridge). Its standard input is `/dev/null`, or a pipe carrying a
+//! [`Handover`] (a new Session's commands, the Local Host's environment)
+//! that it reads first; its standard error is the Session's `worker.log`,
+//! and its standard output is a pipe on which it reports `ready` or
+//! `error: <reason>` before pointing it at `/dev/null`. It detaches itself
+//! (see [`crate::worker`]).
+//!
+//! The worker inherits only [`WORKER_ENV`] from its creator. A Local Host
+//! Session's shell gets the environment of the Client that creates,
+//! Recovers or Moves it as well (ADR 0019), through the handover: never on a
+//! command line, in the worker's own environment or on disk.
 
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use neno_proto::MAX_COMMANDS_LEN;
+use neno_proto::environment::MAX_ENVIRONMENT_LEN;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use serde::{Deserialize, Serialize};
 
 use crate::layout::{Layout, ensure_private_dir};
 use crate::record::{LOG_FILE, RecipeRecord, SessionId, SessionRecord};
@@ -69,6 +80,30 @@ pub struct CreateOptions {
     pub commands: Vec<String>,
     /// The Recipe and Tab that create the Session.
     pub recipe: Option<RecipeRecord>,
+    /// The Local Host's environment for the shell (ADR 0019; see
+    /// [`crate::worker::shell::LoginShell::adopt`]); empty for none. Like
+    /// the commands, it reaches the worker on its standard input.
+    pub environment: Vec<(OsString, OsString)>,
+}
+
+/// What a worker reads on its standard input before anything else, when
+/// its creator has something for it: JSON, written and closed by the
+/// creator, kept only in the worker's memory. Creator and worker are
+/// always the same binary.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Handover {
+    /// Commands to type into a new Session's shell.
+    pub commands: Vec<String>,
+    /// The Local Host's environment for the shell, names and values as
+    /// bytes.
+    pub environment: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Handover {
+    /// The most bytes of JSON a handover takes: room for JSON's quoting of
+    /// every byte of the commands, and four bytes (`255,`) for each byte
+    /// of the environment.
+    pub const MAX_LEN: u64 = 8 * MAX_COMMANDS_LEN as u64 + 4 * MAX_ENVIRONMENT_LEN as u64 + 1024;
 }
 
 /// Starts a worker for a new Session and returns the Session's ID once the
@@ -97,8 +132,10 @@ pub fn create_session(layout: &Layout, options: CreateOptions) -> io::Result<Ses
 
 /// Starts a fresh worker for an Interrupted Session in its existing
 /// directory, which keeps its state whatever happens. Only
-/// [`crate::recover`] calls this, under the Session's lock, with the
-/// Session's record. `size` is the attacher's; without one the Session keeps
+/// [`crate::recover`] and [`crate::moving`] call this, under the Session's
+/// lock, with the Session's record. `environment`: the Recovering Local
+/// Host's (see [`CreateOptions::environment`]); nothing of the old one
+/// comes back. `size` is the attacher's; without one the Session keeps
 /// the size its screen was saved at. The Session keeps the limits it was
 /// created with (the defaults if its record predates them). `moved`: the
 /// Session is being Moved onto this Release ([`crate::moving`]).
@@ -108,6 +145,7 @@ pub fn recover_worker(
     record: &SessionRecord,
     size: Option<(u16, u16)>,
     moved: bool,
+    environment: Vec<(OsString, OsString)>,
 ) -> io::Result<()> {
     // 0 × 0: the saved size.
     let (cols, rows) = size.unwrap_or((0, 0));
@@ -130,6 +168,7 @@ pub fn recover_worker(
         directory: None,
         commands: Vec::new(),
         recipe: None,
+        environment,
     };
     let log = layout.session_dir(session).join(LOG_FILE);
     start_worker(session, &log, &options, Some(Recovering { moved }))
@@ -186,17 +225,25 @@ fn start_worker(
             .arg(format!("--recipe={}", recipe.name))
             .arg(format!("--tab={}", recipe.tab));
     }
-    let commands = if options.commands.is_empty() {
+    let handover = if options.commands.is_empty() && options.environment.is_empty() {
         None
     } else {
-        command.arg("--commands-on-stdin");
-        Some(serde_json::to_vec(&options.commands).map_err(io::Error::other)?)
+        command.arg("--handover-on-stdin");
+        let handover = Handover {
+            commands: options.commands.clone(),
+            environment: options
+                .environment
+                .iter()
+                .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                .collect(),
+        };
+        Some(serde_json::to_vec(&handover).map_err(io::Error::other)?)
     };
     command
         .env_clear()
         .envs(worker_env())
         .current_dir("/")
-        .stdin(if commands.is_some() {
+        .stdin(if handover.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -206,7 +253,7 @@ fn start_worker(
     let mut child = command.spawn()?;
     // The worker reads them before anything else; a thread, so that a
     // worker that fails first can't block us.
-    let handover = child.stdin.take().zip(commands).map(|(mut stdin, json)| {
+    let handover = child.stdin.take().zip(handover).map(|(mut stdin, json)| {
         thread::spawn(move || {
             let _ = stdin.write_all(&json);
         })

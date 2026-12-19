@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::AtomicBool;
 
+use neno_proto::environment::is_nenos_own;
+
 use crate::record::SessionId;
 use crate::release::ReleaseIdentity;
 
@@ -35,7 +37,8 @@ impl LoginShell {
     /// The user's login shell, from `$SHELL` (then `/etc/passwd`, then
     /// `/bin/sh`), with a scrubbed environment: nothing is inherited except
     /// who the user is. Like a fresh `ssh host`, without stale SSH variables
-    /// or the Client's locale.
+    /// or the Client's locale. A Local Host Session then adopts its
+    /// Client's environment ([`LoginShell::adopt`]).
     pub fn for_session(session: &SessionId) -> io::Result<LoginShell> {
         let uid = rustix::process::getuid().as_raw();
         let passwd = passwd_entry(uid);
@@ -79,7 +82,74 @@ impl LoginShell {
             home,
         })
     }
+
+    /// Starts the shell from `client`'s environment, a Local Host
+    /// Client's (ADR 0019), under the variables the worker sets:
+    ///
+    /// 1. Every one of neno's own (`TERM`, `COLORTERM`, `NENO_*`;
+    ///    [`neno_proto::environment::is_nenos_own`]) and who the user is
+    ///    (`HOME`, `USER`, `LOGNAME`, `SHELL`) are the worker's: a Client's
+    ///    are dropped.
+    /// 2. `PWD`, `OLDPWD`, `SHLVL` and `_` describe the Client's own
+    ///    process: they are dropped, and the shell sets its own.
+    /// 3. `PATH` and `LANG` are only defaults: a Client's replace them.
+    /// 4. Everything else of the Client's is kept.
+    ///
+    /// What the worker adds later wins over all of these: the shell
+    /// integration's variables ([`LoginShell::inject`]) and a Recovered
+    /// shell's `PWD`. An empty `client` changes nothing.
+    pub fn adopt(&mut self, client: impl IntoIterator<Item = (OsString, OsString)>) {
+        let mut env: Vec<(String, OsString)> = Vec::new();
+        for (name, value) in client {
+            // A name a shell can be given is text in practice; one that
+            // isn't is left out.
+            let Ok(name) = name.into_string() else {
+                continue;
+            };
+            let dropped = is_nenos_own(name.as_bytes())
+                || matches!(
+                    name.as_str(),
+                    "HOME" | "USER" | "LOGNAME" | "SHELL" | "PWD" | "OLDPWD" | "SHLVL" | "_"
+                );
+            if !dropped && !env.iter().any(|(existing, _)| *existing == name) {
+                env.push((name, value));
+            }
+        }
+        if env.is_empty() {
+            return;
+        }
+        for (name, value) in std::mem::take(&mut self.env) {
+            let default = matches!(name.as_str(), "PATH" | "LANG");
+            if let Some(at) = env.iter().position(|(existing, _)| *existing == name) {
+                if default {
+                    continue;
+                }
+                env.remove(at);
+            }
+            env.push((name, value));
+        }
+        self.env = env;
+    }
+
+    /// Adds the shell integration's variables, which win over any the
+    /// shell had. A Client's `ZDOTDIR` that zsh's integration takes the
+    /// place of goes to the shell as `NENO_ZDOTDIR`, and the integration
+    /// gives it back.
+    pub fn inject(&mut self, variables: Vec<(String, OsString)>) {
+        for (name, value) in variables {
+            if let Some(at) = self.env.iter().position(|(existing, _)| *existing == name) {
+                let (_, theirs) = self.env.remove(at);
+                if name == "ZDOTDIR" {
+                    self.env.push((USER_ZDOTDIR.to_owned(), theirs));
+                }
+            }
+            self.env.push((name, value));
+        }
+    }
 }
+
+/// Where zsh's integration finds the `ZDOTDIR` the shell would have had.
+pub const USER_ZDOTDIR: &str = "NENO_ZDOTDIR";
 
 struct Passwd {
     name: String,

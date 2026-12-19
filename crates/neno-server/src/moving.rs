@@ -22,6 +22,7 @@
 //! An Interrupted Session has no worker or programs left: it is just
 //! Recovered here.
 
+use std::ffi::OsString;
 use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -87,8 +88,13 @@ impl std::fmt::Display for MoveError {
 impl std::error::Error for MoveError {}
 
 /// Moves `session` onto this Release (see the module docs). Returns once
-/// it runs here.
-pub fn move_session(layout: &Layout, session: &SessionId) -> Result<(), MoveError> {
+/// it runs here. `environment`: the Local Host's, for the new shell (see
+/// [`create::CreateOptions`]).
+pub fn move_session(
+    layout: &Layout,
+    session: &SessionId,
+    environment: Vec<(OsString, OsString)>,
+) -> Result<(), MoveError> {
     let dir = layout.session_dir(session);
     let failed = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => MoveError::NoSuchSession(session.clone()),
@@ -111,7 +117,7 @@ pub fn move_session(layout: &Layout, session: &SessionId) -> Result<(), MoveErro
         stop_worker(&record).map_err(failed)?;
         end_programs(record.shell.pid);
     }
-    create::recover_worker(layout, session, &record, None, true).map_err(failed)
+    create::recover_worker(layout, session, &record, None, true, environment).map_err(failed)
 }
 
 /// Stops the Session's worker the way a shutdown does, and waits until it

@@ -9,9 +9,16 @@
 # it always does. It prints nothing.
 
 # zsh looks for each start-up file in $ZDOTDIR, or $HOME without it, when
-# it comes to that file. The Session's environment never sets ZDOTDIR, so
-# the user's files are in $HOME unless their .zshenv picks another place.
-builtin unset ZDOTDIR
+# it comes to that file. A remote Session's environment never sets
+# ZDOTDIR, so the user's files are in $HOME unless their .zshenv picks
+# another place. A Local Host Session's may (ADR 0019): the worker passes
+# the ZDOTDIR the shell would have had as NENO_ZDOTDIR.
+if (( ${+NENO_ZDOTDIR} )); then
+    ZDOTDIR=$NENO_ZDOTDIR
+    builtin unset NENO_ZDOTDIR
+else
+    builtin unset ZDOTDIR
+fi
 
 # The hook that runs before each prompt. It hands the commands entered
 # since the last prompt over for the Session's own history and the user's
@@ -172,8 +179,8 @@ __neno_started= __neno_hist_stat=() __neno_hist_added=() __neno_hist_run=()
 # their own around them. precmd and preexec hooks all see the command's
 # $?, so neno's need no particular place.
 {
-    if [[ -r $HOME/.zshenv && ! -d $HOME/.zshenv ]]; then
-        builtin source -- "$HOME/.zshenv"
+    if [[ -r ${ZDOTDIR:-$HOME}/.zshenv && ! -d ${ZDOTDIR:-$HOME}/.zshenv ]]; then
+        builtin source -- "${ZDOTDIR:-$HOME}/.zshenv"
     fi
 } always {
     if [[ -o interactive ]]; then

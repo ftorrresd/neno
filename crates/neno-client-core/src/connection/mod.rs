@@ -75,6 +75,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use neno_proto::capability;
+use neno_proto::environment::{LOCAL_HOST_MARKER, session_environment};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use backoff::Backoff;
@@ -169,7 +170,10 @@ impl ConnectionOptions {
 /// `neno-server` processes ([`LocalChannels`]), no SSH.
 #[derive(Clone, Debug)]
 pub struct LocalHostOptions {
-    /// The environment the `neno-server` processes start with.
+    /// The environment of the neno that reaches the Local Host: the
+    /// `neno-server` processes start with it, and its Sessions' shells
+    /// start from it without `TERM`, `COLORTERM` and `NENO_*`
+    /// ([`Connection::open_local`]).
     pub env: Vec<(OsString, OsString)>,
     /// The Client's Release (installed into this account's releases
     /// directory), installing and bridges. Update answers are never asked
@@ -473,7 +477,18 @@ impl Connection {
     /// Client's Release is installed into this account's releases
     /// directory if it is missing, and there is never an Update question
     /// ([`HostSessions::open_local`]). Needs a tokio runtime.
-    pub fn open_local(options: LocalHostOptions) -> Connection {
+    ///
+    /// New Sessions start from `options.env` without neno's own variables
+    /// ([`session_environment`]), and so do Sessions this Connection
+    /// Recovers or Moves: its bridges are told they are the Local Host's
+    /// ([`LOCAL_HOST_MARKER`]), and every create, attach and Move carries
+    /// that environment ([`BridgeOptions::environment`]).
+    pub fn open_local(mut options: LocalHostOptions) -> Connection {
+        options.releases.bridge.environment = session_environment(options.env.iter().cloned());
+        options
+            .env
+            .retain(|(name, _)| name.as_os_str() != LOCAL_HOST_MARKER);
+        options.env.push((LOCAL_HOST_MARKER.into(), "1".into()));
         let bridge_options = options.releases.bridge.clone();
         Connection::start(
             Dial::Local {

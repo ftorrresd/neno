@@ -249,7 +249,8 @@ fn run(host: Option<String>, recipe: Option<String>, picker: bool) -> ExitCode {
         }
     };
     let connector = Connector::Hosts {
-        // The Local Host's processes start with neno's environment.
+        // The Local Host's processes start with neno's environment, and its
+        // Sessions' shells from it (`Connection::open_local`).
         local_env: std::env::vars_os().collect(),
         ssh_config: ssh_config.clone(),
         options: Box::new(HostSessionsOptions {

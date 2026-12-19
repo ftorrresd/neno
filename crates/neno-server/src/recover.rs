@@ -18,6 +18,7 @@
 //! it (ADR 0009). A screen another Release saved is exported by that
 //! Release's binary.
 
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -39,11 +40,13 @@ pub const LOCK_FILE: &str = "recovery.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 /// Recovers `session` unless its worker runs (someone else may just have
-/// Recovered it). `size` is the attacher's, if it gave one.
+/// Recovered it). `size` is the attacher's, if it gave one; `environment`
+/// the Local Host's, for the new shell (see [`create::CreateOptions`]).
 pub fn recover_session(
     layout: &Layout,
     session: &SessionId,
     size: Option<(u16, u16)>,
+    environment: Vec<(OsString, OsString)>,
 ) -> io::Result<()> {
     let dir = layout.session_dir(session);
     let _lock = match lock(&dir) {
@@ -60,7 +63,7 @@ pub fn recover_session(
     if record.worker.is_running() {
         return Ok(());
     }
-    create::recover_worker(layout, session, &record, size, false)
+    create::recover_worker(layout, session, &record, size, false, environment)
 }
 
 /// Takes the Session's recovery lock, waiting up to [`LOCK_WAIT`]. Dropping

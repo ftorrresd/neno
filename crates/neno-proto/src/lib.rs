@@ -34,6 +34,7 @@
 
 pub mod capability;
 pub mod control;
+pub mod environment;
 mod frame;
 mod messages;
 pub mod mux;

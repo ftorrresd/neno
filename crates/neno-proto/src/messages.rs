@@ -85,6 +85,7 @@
 //!   uint64 generation = 4; uint64 sequence = 5; bool plain_output = 6;
 //!   string client_name = 50;
 //!   uint64 client_id = 100; bool resume = 101;
+//!   repeated EnvVar environment = 180;
 //! }
 //! message Attached {
 //!   string session_id = 1; uint32 cols = 2; uint32 rows = 3;
@@ -166,7 +167,9 @@
 //!   uint32 cols = 1; uint32 rows = 2; string name = 3;
 //!   bytes directory = 140; repeated string commands = 141;
 //!   string recipe = 142; string tab = 143;
+//!   repeated EnvVar environment = 180;
 //! }
+//! message EnvVar { bytes name = 1; bytes value = 2; }
 //! message RecipeLink { string recipe = 1; string tab = 2; }
 //! message SessionCreated { SessionSummary session = 1; }
 //! message OpenRecipeSession { CreateSession create = 1; }
@@ -196,7 +199,7 @@
 //! message Pong {}
 //! message RemoveUnusedReleases {}
 //! message ReleasesRemoved { repeated string release_ids = 1; }
-//! message MoveSession { string session_id = 1; }
+//! message MoveSession { string session_id = 1; repeated EnvVar environment = 180; }
 //! message SessionMoved { SessionSummary session = 1; }
 //! message Diagnose {}
 //! message Diagnosis { repeated Finding findings = 1; }
@@ -822,6 +825,12 @@ pub struct Attach {
     /// take Control on every attach.
     #[prost(bool, tag = "101")]
     pub resume: bool,
+    /// The Local Host's environment, for the shell of a Session this attach
+    /// Recovers (see [`crate::environment`]); empty from any other Client, and
+    /// ignored by any other bridge. At most
+    /// [`crate::environment::MAX_ENVIRONMENT_LEN`] bytes. Never stored.
+    #[prost(message, repeated, tag = "180")]
+    pub environment: Vec<crate::environment::EnvVar>,
 }
 
 /// The most bytes [`Attach::client_name`] may have.
@@ -1386,6 +1395,12 @@ pub struct CreateSession {
     /// The Recipe's Tab that creates the Session.
     #[prost(string, tag = "143")]
     pub tab: String,
+    /// The Local Host's environment, for the new Session's shell (see
+    /// [`crate::environment`]); empty from any other Client, and
+    /// ignored by any other bridge. At most
+    /// [`crate::environment::MAX_ENVIRONMENT_LEN`] bytes. Never stored.
+    #[prost(message, repeated, tag = "180")]
+    pub environment: Vec<crate::environment::EnvVar>,
 }
 
 /// The most bytes a new Session's commands may have together.
@@ -1678,6 +1693,12 @@ pub struct MoveSession {
     /// The Session to Move.
     #[prost(string, tag = "1")]
     pub session_id: String,
+    /// The Local Host's environment, for the Moved Session's new shell (see
+    /// [`crate::environment`]); empty from any other Client, and
+    /// ignored by any other bridge. At most
+    /// [`crate::environment::MAX_ENVIRONMENT_LEN`] bytes. Never stored.
+    #[prost(message, repeated, tag = "180")]
+    pub environment: Vec<crate::environment::EnvVar>,
 }
 
 /// The reply to [`MoveSession`]: the Session runs on the bridge's Release

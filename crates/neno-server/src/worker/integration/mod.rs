@@ -22,7 +22,9 @@
 //!   skips answers to earlier reports.
 //! - zsh: `zsh/.zshenv`, the first file zsh reads from `ZDOTDIR`: a
 //!   generated header, then [`ZSH_SCRIPT`], which gives `ZDOTDIR` back to
-//!   the user's files. `entries`, a second FIFO, through which zsh's own
+//!   the user's files: unset, or the one a Local Host Session's
+//!   environment had, which the worker passes as `NENO_ZDOTDIR`
+//!   ([`super::shell::LoginShell::inject`]). `entries`, a second FIFO, through which zsh's own
 //!   history writer (`fc -AI`) hands over the commands entered since the
 //!   last prompt that zsh hasn't written to the user's history file, in
 //!   zsh's format, each prompt's ended by a NUL: all of them when the

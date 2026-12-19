@@ -49,6 +49,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use neno_proto::environment::EnvVar;
 use neno_proto::{
     Body, CreateSession, Diagnose, Envelope, GetStorage, Hello, ListSessions, MoveSession,
     OpenRecipeSession, PROTOCOL_REVISION, Ping, RemoveUnusedReleases, RenameSession, Terminate,
@@ -84,6 +85,12 @@ pub struct BridgeOptions {
     /// How long any request may wait for its answer. Recovering a Session
     /// and terminating one take a few seconds. Default: 60 s.
     pub request_timeout: Duration,
+    /// The environment new, Recovered and Moved Sessions' shells start
+    /// from: the Local Host's
+    /// ([`neno_proto::environment::session_environment`]); empty for any
+    /// other Host, whose Sessions keep the environment sshd gives them.
+    /// Default: empty.
+    pub environment: Vec<EnvVar>,
 }
 
 impl Default for BridgeOptions {
@@ -92,6 +99,7 @@ impl Default for BridgeOptions {
             client: ClientIdentity::process(),
             storage_quota: DEFAULT_STORAGE_QUOTA,
             request_timeout: Duration::from_secs(60),
+            environment: Vec::new(),
         }
     }
 }
@@ -499,6 +507,15 @@ impl Bridge {
         }
     }
 
+    /// What this bridge is asked to create for `new`, with the environment
+    /// of [`BridgeOptions::environment`].
+    fn create_message(&self, new: &NewSession) -> CreateSession {
+        CreateSession {
+            environment: self.options.environment.clone(),
+            ..create_message(new)
+        }
+    }
+
     /// Every Session on the Host (on the machine the Host's SSH login
     /// reaches), oldest first.
     pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, BridgeError> {
@@ -518,7 +535,7 @@ impl Bridge {
     /// `InvalidArgument` for a blank command or one with a control
     /// character, or invalid Recipe or Tab names.
     pub async fn create_session(&self, new: &NewSession) -> Result<SessionSummary, BridgeError> {
-        let body = Body::CreateSession(create_message(new));
+        let body = Body::CreateSession(self.create_message(new));
         match self.request("a new Session", body).await? {
             Body::SessionCreated(created) => created
                 .session
@@ -539,7 +556,7 @@ impl Bridge {
         new: &NewSession,
     ) -> Result<RecipeSession, BridgeError> {
         let body = Body::OpenRecipeSession(OpenRecipeSession {
-            create: Some(create_message(new)),
+            create: Some(self.create_message(new)),
         });
         match self.request("a Recipe's Session", body).await? {
             Body::RecipeSessionOpened(opened) => Ok(RecipeSession {
@@ -609,6 +626,7 @@ impl Bridge {
         }
         let body = Body::MoveSession(MoveSession {
             session_id: session_id.to_owned(),
+            environment: self.options.environment.clone(),
         });
         match self.request("a Move", body).await? {
             Body::SessionMoved(moved) => moved
@@ -862,7 +880,7 @@ fn end(pending: &mut Pending, error: impl Fn() -> BridgeError) -> String {
     error().to_string()
 }
 
-/// What a bridge is asked to create.
+/// What a bridge is asked to create, with no environment.
 fn create_message(new: &NewSession) -> CreateSession {
     let recipe = new.recipe.clone().unwrap_or_default();
     CreateSession {
@@ -877,5 +895,6 @@ fn create_message(new: &NewSession) -> CreateSession {
         commands: new.commands.clone(),
         recipe: recipe.recipe,
         tab: recipe.tab,
+        environment: Vec::new(),
     }
 }

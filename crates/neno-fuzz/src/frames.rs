@@ -14,11 +14,12 @@ use std::io::{self, Read};
 
 use neno_client_core::replica::Replica;
 use neno_proto::control::Control;
+use neno_proto::environment::EnvVar;
 use neno_proto::{
-    Attached, Body, ClipboardContent, ClipboardWrite, ControlChanged, Digest, Envelope, ErrorCode,
-    FrameError, Hello, LENGTH_PREFIX_LEN, MAX_FRAME_LEN, Output, Resized, SessionChanged,
-    SessionEnded, SnapshotBegin, SyncMethod, decode_payload, encode_frame, encode_snapshot,
-    read_frame,
+    Attach, Attached, Body, ClipboardContent, ClipboardWrite, ControlChanged, CreateSession,
+    Digest, Envelope, ErrorCode, FrameError, Hello, LENGTH_PREFIX_LEN, MAX_FRAME_LEN, MoveSession,
+    Output, Resized, SessionChanged, SessionEnded, SnapshotBegin, SyncMethod, decode_payload,
+    encode_frame, encode_snapshot, read_frame,
 };
 use neno_vt::Terminal;
 
@@ -211,9 +212,37 @@ pub fn seeds() -> Vec<Vec<u8>> {
     odd.extend([0, 0, 0, 7, 8, 1, 0xc2, 0x3e, 2, 8, 1]);
     odd.extend([0, 0, 0, 3, 0xff, 0xff, 0xff]);
     odd.extend(((MAX_FRAME_LEN + 1) as u32).to_be_bytes());
+    // Requests carrying a Local Host's environment (field 180).
+    let environment = vec![
+        EnvVar {
+            name: b"DISPLAY".to_vec(),
+            value: b":0".to_vec(),
+        },
+        EnvVar {
+            name: b"WAYLAND_DISPLAY".to_vec(),
+            value: vec![0xff, b'w'],
+        },
+    ];
+    let requests = frames([
+        Body::CreateSession(CreateSession {
+            cols: 80,
+            rows: 24,
+            environment: environment.clone(),
+            ..CreateSession::default()
+        }),
+        Body::Attach(Attach {
+            session_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            environment: environment.clone(),
+            ..Attach::default()
+        }),
+        Body::MoveSession(MoveSession {
+            session_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            environment,
+        }),
+    ]);
     let mut seeds = Vec::new();
     for max in [0u8, 3] {
-        for stream in [&snapshot, &plain, &replay, &odd] {
+        for stream in [&snapshot, &plain, &replay, &odd, &requests] {
             seeds.push([&[max][..], stream].concat());
         }
     }
