@@ -120,7 +120,8 @@ impl Terminal {
         // SAFETY: `decoder` came from `ghostty_snapshot_decoder_new_buf` and
         // is freed once. A decoded terminal stays ours.
         unsafe { ffi::ghostty_snapshot_decoder_free(decoder) };
-        let terminal = result?;
+        let mut terminal = result?;
+        terminal.park_viewport_pin();
         let (cols, rows) = terminal.size();
         crate::check_size(cols, rows)?;
         // The scrollback limits are not part of a snapshot.

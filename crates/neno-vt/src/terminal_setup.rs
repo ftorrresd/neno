@@ -31,15 +31,17 @@ impl Terminal {
         cell_height_px: u32,
     ) -> Result<(), Error> {
         crate::check_size(cols, rows)?;
-        // SAFETY: the handle is live.
-        check(unsafe {
-            crate::ffi::ghostty_terminal_resize(
-                self.raw.as_ptr(),
-                cols,
-                rows,
-                cell_width_px,
-                cell_height_px,
-            )
+        self.resize_with_parked_viewport_pin(|terminal| {
+            // SAFETY: the handle is live.
+            check(unsafe {
+                crate::ffi::ghostty_terminal_resize(
+                    terminal.raw.as_ptr(),
+                    cols,
+                    rows,
+                    cell_width_px,
+                    cell_height_px,
+                )
+            })
         })
     }
 

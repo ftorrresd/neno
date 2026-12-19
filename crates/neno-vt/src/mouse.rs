@@ -16,6 +16,8 @@ const DATA_MOUSE_TRACKING: term_ffi::GhosttyTerminalData = 11;
 const DATA_MOUSE_SHIFT_CAPTURE: term_ffi::GhosttyTerminalData = 43;
 /// `GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE`.
 const DATA_VIEWPORT_ACTIVE: term_ffi::GhosttyTerminalData = 32;
+/// `GHOSTTY_TERMINAL_DATA_SCROLLBAR`.
+const DATA_SCROLLBAR: term_ffi::GhosttyTerminalData = 9;
 
 /// What the mouse did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -271,25 +273,126 @@ impl Terminal {
     /// (negative) or forward towards the live screen (positive), as far as
     /// there is to go.
     pub fn scroll_viewport(&mut self, lines: isize) {
-        let behavior = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
-            value: ffi::GhosttyTerminalScrollViewportValue {
-                delta: lines,
-                _rest: 0,
-            },
-        };
-        // SAFETY: the handle is live; the value is passed by copy.
-        unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw.as_ptr(), behavior) };
+        self.scroll_viewport_with(
+            ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
+            ffi::GhosttyTerminalScrollViewportValue::delta(lines),
+        );
     }
 
     /// Scrolls the viewport down to the live screen.
     pub fn scroll_viewport_to_bottom(&mut self) {
-        let behavior = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
-            value: ffi::GhosttyTerminalScrollViewportValue { delta: 0, _rest: 0 },
-        };
+        self.scroll_viewport_with(
+            ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
+            ffi::GhosttyTerminalScrollViewportValue::delta(0),
+        );
+    }
+
+    /// Scrolls the viewport so that its top is `row` rows below the oldest
+    /// row of the scrollback: 0 is the top, and a row at or below the top
+    /// of the live screen shows the live screen.
+    fn scroll_viewport_to_row(&mut self, row: usize) {
+        self.scroll_viewport_with(
+            ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
+            ffi::GhosttyTerminalScrollViewportValue::row(row),
+        );
+    }
+
+    fn scroll_viewport_with(
+        &mut self,
+        tag: ffi::GhosttyTerminalScrollViewportTag,
+        value: ffi::GhosttyTerminalScrollViewportValue,
+    ) {
+        let behavior = ffi::GhosttyTerminalScrollViewport { tag, value };
         // SAFETY: the handle is live; the value is passed by copy.
         unsafe { ffi::ghostty_terminal_scroll_viewport(self.raw.as_ptr(), behavior) };
+    }
+
+    /// The viewport's top row, counted from the oldest row of the
+    /// scrollback, and the rows of scrollback and screen together.
+    fn viewport_position(&self) -> Option<(usize, usize)> {
+        let mut scrollbar = ffi::GhosttyTerminalScrollbar::default();
+        // SAFETY: the handle is live and SCROLLBAR writes a
+        // `GhosttyTerminalScrollbar`.
+        let result = unsafe {
+            term_ffi::ghostty_terminal_get(
+                self.raw.as_ptr(),
+                DATA_SCROLLBAR,
+                (&raw mut scrollbar).cast(),
+            )
+        };
+        (result == term_ffi::GHOSTTY_SUCCESS).then(|| {
+            (
+                usize::try_from(scrollbar.offset).unwrap_or(usize::MAX),
+                usize::try_from(scrollbar.total).unwrap_or(usize::MAX),
+            )
+        })
+    }
+
+    /// Runs `resize` with libghostty-vt's viewport pin parked (see
+    /// [`Terminal::park_viewport_pin`]). A viewport scrolled back is
+    /// scrolled back again afterwards: to the same row when the width stays
+    /// (the rows of the scrollback keep their places), else to the same
+    /// share of the scrollback and screen, since rows rewrap.
+    pub(crate) fn resize_with_parked_viewport_pin<T>(
+        &mut self,
+        resize: impl FnOnce(&mut Terminal) -> T,
+    ) -> T {
+        let scrolled_back = if self.viewport_at_bottom() {
+            None
+        } else {
+            self.viewport_position()
+        };
+        let cols = self.size().0;
+        let parked = self.park_viewport_pin();
+        let result = resize(self);
+        if parked && let Some((row, total)) = scrolled_back {
+            let row = if self.size().0 == cols {
+                row
+            } else {
+                let new_total = self.viewport_position().map_or(total, |(_, total)| total);
+                row.saturating_mul(new_total) / total.max(1)
+            };
+            self.scroll_viewport_to_row(row);
+        }
+        result
+    }
+
+    /// Puts libghostty-vt's viewport pin on the oldest row of the
+    /// scrollback, where it stays in a terminal whose viewport never moved,
+    /// such as a Session worker's, and shows the live screen. Returns
+    /// whether it could; see below.
+    ///
+    /// The pin is state no digest or snapshot shows, yet it changes what a
+    /// resize does: a terminal that loses rows drops blank rows at the
+    /// bottom of the screen instead of pushing them into the scrollback,
+    /// but never a row that holds a pin. A restored snapshot leaves the pin
+    /// on the top row of its screen (the history is prepended above it),
+    /// and scrolling back leaves it on the row at the top of the viewport,
+    /// also after scrolling down again; once the screen grows over that
+    /// row, a later shrink puts blank rows into the scrollback that the
+    /// worker's terminal trimmed. So every restore and resize parks it
+    /// first.
+    ///
+    /// libghostty-vt has no call that moves the pin itself: scrolling to row
+    /// 1 pins the viewport there, one row up moves that pin onto row 0
+    /// (scrolling straight to row 0 or to the top doesn't move it), and
+    /// scrolling to the bottom leaves it there. With fewer than two rows of
+    /// scrollback this can't be done. A restored snapshot with exactly one
+    /// keeps the pin on the top row of the screen, which a shrink reaches
+    /// only once the screen grew over the row of scrollback and then
+    /// shrinks to a single row (neno-vt's ignored test
+    /// `a_restored_terminal_with_one_row_of_scrollback_trims_like_the_original`).
+    /// Only the active screen's pin moves: the primary screen's, restored
+    /// while the alternate screen was active, is parked by the first resize
+    /// after the program leaves it.
+    pub(crate) fn park_viewport_pin(&mut self) -> bool {
+        if self.scrollback_rows() < 2 {
+            return false;
+        }
+        self.scroll_viewport_to_row(1);
+        self.scroll_viewport(-1);
+        self.scroll_viewport_to_bottom();
+        true
     }
 
     /// Whether the viewport shows the live screen (it isn't scrolled back).
