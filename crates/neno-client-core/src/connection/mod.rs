@@ -13,6 +13,14 @@
 //!                                           disconnect() ──► Disconnected
 //! ```
 //!
+//! - **The Local Host.** [`Connection::open_local`] reaches this
+//!   computer's own account (ADR 0019) through local `neno-server`
+//!   processes ([`LocalChannels`]) instead of SSH: it goes from Connecting
+//!   to Connected, through Installing only while the Client's Release is
+//!   installed into this account's releases directory (as on any Host),
+//!   never logs in, and never asks about an Update
+//!   ([`HostSessions::open_local`]). A bridge that dies is started again
+//!   by the next heartbeat.
 //! - **State.** [`Connection::state`] and [`Connection::states`] (a watch a
 //!   GUI awaits to redraw its window) say where the Connection is. Every
 //!   connect and reconnect reads ssh_config afresh, logs in, and opens the
@@ -53,6 +61,7 @@
 mod backoff;
 mod relink;
 
+use std::ffi::OsString;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -67,9 +76,9 @@ use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, ConnectError, Launcher,
     NewSession, RecipeSession, ServerInfo, SessionSummary, StorageReport,
 };
-use crate::channel::HostChannels;
+use crate::channel::{HostChannels, LocalChannels};
 use crate::config::Host;
-use crate::install::{InstallError, InstallOptions};
+use crate::install::{InstallError, InstallEvent, InstallOptions};
 use crate::releases::{
     ClientRelease, HostSessions, HostSessionsOptions, ReleaseError, UpdateAnswers,
 };
@@ -139,6 +148,32 @@ impl ConnectionOptions {
                 answers: UpdateAnswers::default_path(),
             },
         ))
+    }
+}
+
+/// How to reach the Local Host (ADR 0019) and stay connected: local
+/// `neno-server` processes ([`LocalChannels`]), no SSH.
+#[derive(Clone, Debug)]
+pub struct LocalHostOptions {
+    /// The environment the `neno-server` processes start with.
+    pub env: Vec<(OsString, OsString)>,
+    /// The Client's Release (installed into this account's releases
+    /// directory), installing and bridges. Update answers are never asked
+    /// for nor read.
+    pub releases: HostSessionsOptions,
+    /// How to reconnect.
+    pub reconnect: ReconnectPolicy,
+}
+
+impl LocalHostOptions {
+    /// `releases`, with this process's environment and the default
+    /// reconnect policy.
+    pub fn new(releases: HostSessionsOptions) -> LocalHostOptions {
+        LocalHostOptions {
+            env: std::env::vars_os().collect(),
+            releases,
+            reconnect: ReconnectPolicy::default(),
+        }
     }
 }
 
@@ -367,6 +402,11 @@ enum Command {
 /// How to reach the Host.
 enum Dial {
     Ssh(Box<SshDial>),
+    /// The Local Host: local processes with this environment.
+    Local {
+        env: Vec<(OsString, OsString)>,
+        releases: Box<HostSessionsOptions>,
+    },
     Launcher(Launcher),
 }
 
@@ -393,6 +433,23 @@ impl Connection {
                 releases: options.releases,
                 passwords: options.passwords,
             })),
+            bridge_options,
+            options.reconnect,
+        )
+    }
+
+    /// Starts connecting to the Local Host in the background (ADR 0019),
+    /// and keeps the Connection up from then on: no SSH and no login; the
+    /// Client's Release is installed into this account's releases
+    /// directory if it is missing, and there is never an Update question
+    /// ([`HostSessions::open_local`]). Needs a tokio runtime.
+    pub fn open_local(options: LocalHostOptions) -> Connection {
+        let bridge_options = options.releases.bridge.clone();
+        Connection::start(
+            Dial::Local {
+                env: options.env,
+                releases: Box::new(options.releases),
+            },
             bridge_options,
             options.reconnect,
         )
@@ -776,7 +833,7 @@ async fn supervise(
 
 /// Connects once, answering commands meanwhile.
 async fn dial_phase(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     dial: &Dial,
     commands: &mut mpsc::UnboundedReceiver<Command>,
 ) -> Result<Up, Outcome> {
@@ -794,7 +851,7 @@ async fn dial_phase(
     }
 }
 
-async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
+async fn dial_once(shared: &Arc<Shared>, dial: &Dial) -> Result<Up, ConnectError> {
     match dial {
         Dial::Ssh(dial) => {
             let SshDial {
@@ -816,18 +873,35 @@ async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
             let channels: Arc<dyn HostChannels> = Arc::new(ssh);
             let sessions =
                 HostSessions::open(channels.clone(), &host.name, releases.clone()).await?;
-            let server = match sessions.release_for_new_sessions() {
-                Some(_) => Some(sessions.bridge().await?.server().clone()),
-                None => None,
-            };
-            Ok(Up {
-                served: Served::Releases {
-                    sessions: Arc::new(sessions),
-                    channels,
-                },
-                server,
-                warnings: resolved.warnings,
-            })
+            releases_up(sessions, channels, resolved.warnings).await
+        }
+        Dial::Local { env, releases } => {
+            // Installing only once the Release turns out to be missing:
+            // otherwise connecting is only starting a bridge.
+            let mut releases = (**releases).clone();
+            let on_event = releases.install.on_event.take();
+            let installing = shared.clone();
+            releases.install.on_event = Some(Arc::new(move |event: &InstallEvent| {
+                if matches!(
+                    event,
+                    InstallEvent::WaitingForLock(_) | InstallEvent::Uploading { .. }
+                ) {
+                    installing.state.send_if_modified(|state| {
+                        let connecting = matches!(state, ConnectionState::Connecting);
+                        if connecting {
+                            *state = ConnectionState::Installing;
+                        }
+                        connecting
+                    });
+                }
+                if let Some(on_event) = &on_event {
+                    on_event(event);
+                }
+            }));
+            // Fresh channels each time: shutting them down is for good.
+            let channels: Arc<dyn HostChannels> = Arc::new(LocalChannels::new(env.clone()));
+            let sessions = HostSessions::open_local(channels.clone(), releases).await?;
+            releases_up(sessions, channels, Vec::new()).await
         }
         Dial::Launcher(launcher) => {
             let bridge = Bridge::start(launcher.clone(), shared.bridge_options.clone()).await?;
@@ -838,6 +912,27 @@ async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
             })
         }
     }
+}
+
+/// The link is up once the Host's Releases are: its Sessions are served
+/// through them.
+async fn releases_up(
+    sessions: HostSessions,
+    channels: Arc<dyn HostChannels>,
+    warnings: Vec<ConfigWarning>,
+) -> Result<Up, ConnectError> {
+    let server = match sessions.release_for_new_sessions() {
+        Some(_) => Some(sessions.bridge().await?.server().clone()),
+        None => None,
+    };
+    Ok(Up {
+        served: Served::Releases {
+            sessions: Arc::new(sessions),
+            channels,
+        },
+        server,
+        warnings,
+    })
 }
 
 /// How often a Connection over SSH looks whether the SSH connection

@@ -1,10 +1,11 @@
 //! The host picker: a window of its own that lists the Hosts to open (the
-//! config file's, then the aliases of `~/.ssh/config`), connects to any
+//! Local Host under this computer's name, the config file's, then the
+//! aliases of `~/.ssh/config`), connects to any
 //! address typed into it, and adds Hosts to the config file with its
 //! "Add host" form.
 //!
-//! It is the window neno shows when it starts with nothing to restore, and
-//! the one `neno --new-window` and Ctrl+Shift+N (`host.choose`) open. A
+//! It is the window `neno --new-window` and Ctrl+Shift+N (`host.choose`)
+//! open (with nothing to restore, `neno` opens the Local Host instead). A
 //! Host chosen in it gets this very window ([`super::Client`] puts a
 //! Window on the Host in it), unless the Host has a Window already: then
 //! that Window comes forward and the picker closes, so that each Host
@@ -13,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use neno_client_core::config::{ConfigEdit, EditError, Host};
+use neno_client_core::config::{ConfigEdit, EditError, Host, LOCAL_HOST};
 use neno_commands::fuzzy_match;
 use neno_commands::ids;
 use neno_platform::{Clipboard, Event};
@@ -31,6 +32,8 @@ use super::surface::Surface;
 /// The Hosts the picker offers, as the app knows them when it opens.
 #[derive(Clone, Debug, Default)]
 pub struct HostChoices {
+    /// Whether to list the Local Host first, under its display name.
+    pub local: bool,
     /// The config file's Hosts, in file order.
     pub configured: Vec<Host>,
     /// The aliases of `~/.ssh/config` (those the config file names too
@@ -68,6 +71,7 @@ enum Choice {
     Add,
 }
 
+const GROUP_LOCAL: &str = "This computer";
 const GROUP_CONFIGURED: &str = "Hosts";
 const GROUP_ALIASES: &str = "~/.ssh/config";
 const GROUP_MORE: &str = "More";
@@ -321,26 +325,62 @@ impl PickerWindow {
         };
         let query = picker.query().trim().to_owned();
         let mut matched: Vec<(i32, usize, PickerItem, Choice)> = Vec::new();
-        let configured = self.choices.configured.iter().map(|host| {
-            let detail = describe(host);
-            (host.clone(), GROUP_CONFIGURED, detail)
+        // The Local Host, under this computer's name; `local` reaches it
+        // too.
+        let local = self.choices.local.then(|| {
+            let host = self
+                .choices
+                .configured
+                .iter()
+                .find(|host| host.is_local())
+                .cloned()
+                .unwrap_or_else(Host::local);
+            let title = host.display_name();
+            (host, title, GROUP_LOCAL, None)
         });
+        let configured = self
+            .choices
+            .configured
+            .iter()
+            .filter(|host| !host.is_local())
+            .map(|host| {
+                let detail = describe(host);
+                (host.clone(), host.name.clone(), GROUP_CONFIGURED, detail)
+            });
         let aliases = self
             .choices
             .aliases
             .iter()
             .filter(|alias| !self.choices.configured.iter().any(|h| &h.name == *alias))
-            .map(|alias| (Host::alias(alias.clone()), GROUP_ALIASES, None));
-        for (order, (host, group, detail)) in configured.chain(aliases).enumerate() {
-            let Some(found) = fuzzy_match(&query, &host.name) else {
-                continue;
+            .filter(|alias| *alias != LOCAL_HOST)
+            .map(|alias| {
+                let host = Host::alias(alias.clone());
+                (host, alias.clone(), GROUP_ALIASES, None)
+            });
+        for (order, (host, title, group, detail)) in local
+            .into_iter()
+            .chain(configured)
+            .chain(aliases)
+            .enumerate()
+        {
+            let found = match fuzzy_match(&query, &title) {
+                Some(found) => found,
+                // The Local Host by its reserved name: nothing to mark.
+                None if host.is_local() => match fuzzy_match(&query, &host.name) {
+                    Some(mut found) => {
+                        found.positions.clear();
+                        found
+                    }
+                    None => continue,
+                },
+                None => continue,
             };
             let detail = if self.choices.open.contains(&host.name) {
                 Some("open".to_owned())
             } else {
                 detail
             };
-            let mut item = PickerItem::new(host.name.clone())
+            let mut item = PickerItem::new(title)
                 .in_group(group)
                 .with_marked(found.positions);
             if let Some(detail) = detail {
@@ -351,14 +391,20 @@ impl PickerWindow {
         if !query.is_empty() {
             // Best matches first, each group together.
             matched.sort_by(|a, b| {
-                let group = |item: &PickerItem| item.group.as_deref() != Some(GROUP_CONFIGURED);
+                let group = |item: &PickerItem| match item.group.as_deref() {
+                    Some(GROUP_LOCAL) => 0,
+                    Some(GROUP_CONFIGURED) => 1,
+                    _ => 2,
+                };
                 group(&a.2)
                     .cmp(&group(&b.2))
                     .then(b.0.cmp(&a.0))
                     .then(a.1.cmp(&b.1))
             });
         }
-        let exact = matched.iter().any(|(_, _, item, _)| item.title == query);
+        let exact = matched.iter().any(|(_, _, item, choice)| {
+            item.title == query || matches!(choice, Choice::Host(host) if host.name == query)
+        });
         let (mut items, mut shown): (Vec<PickerItem>, Vec<Choice>) = matched
             .into_iter()
             .map(|(_, _, item, choice)| (item, choice))

@@ -190,7 +190,7 @@ impl Window {
 
     /// The second question: for this Host or for all Hosts.
     fn where_to_keep(&self, step: &Step, theme: &str) -> (Step, ListPicker) {
-        let host = self.connection.name();
+        let host = &self.connection.display_name();
         let mut this_host = StepItem::new("This Host", THIS_HOST);
         this_host.detail = Some(host.to_owned());
         let mut all_hosts = StepItem::new("All Hosts", ALL_HOSTS);

@@ -26,7 +26,9 @@
 //!   one exec channel per command, which the remote account's login shell
 //!   runs from the line [`Command::shell_line`] gives;
 //! - [`LocalChannels`]: processes on this computer, run directly with an
-//!   environment of their own, for tests and development.
+//!   environment of their own: the Local Host (ADR 0019,
+//!   [`crate::connection::Connection::open_local`]), tests and
+//!   development.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;

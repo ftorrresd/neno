@@ -79,7 +79,7 @@ impl Window {
                 if !self.first_tabs_opened {
                     let warnings = self.connection.warnings();
                     for warning in &warnings {
-                        eprintln!("neno: {}: {warning}", self.connection.name());
+                        eprintln!("neno: {}: {warning}", self.connection.display_name());
                     }
                     if warnings.is_empty() {
                         self.remove_banner(SSH_CONFIG_BANNER, surface);
@@ -88,7 +88,7 @@ impl Window {
                         // standard error.
                         let text = format!(
                             "~/.ssh/config for {}: {}",
-                            self.connection.name(),
+                            self.connection.display_name(),
                             warnings.join("; ")
                         );
                         self.show_banner(
@@ -110,7 +110,7 @@ impl Window {
             ConnectionState::Reconnecting { attempt, error, .. } => {
                 let text = format!(
                     "The connection to {} was lost ({error}). Reconnecting, attempt {}…",
-                    self.connection.name(),
+                    self.connection.display_name(),
                     attempt + 1
                 );
                 eprintln!("neno: {text}");
@@ -123,7 +123,7 @@ impl Window {
             ConnectionState::AuthenticationRequired { error } => {
                 let text = format!(
                     "{} needs you to log in again: {error}",
-                    self.connection.name()
+                    self.connection.display_name()
                 );
                 eprintln!("neno: {text}");
                 self.show_connection_banner(
@@ -133,7 +133,10 @@ impl Window {
                 );
             }
             ConnectionState::Failed { error } => {
-                let text = format!("Could not connect to {}: {error}", self.connection.name());
+                let text = format!(
+                    "Could not connect to {}: {error}",
+                    self.connection.display_name()
+                );
                 eprintln!("neno: {text}");
                 let changed = changed_key(&error).cloned().map(Box::new);
                 let banner = Banner::new(CONNECTION_BANNER, BannerKind::Warning, text);
@@ -155,7 +158,7 @@ impl Window {
 
     /// The text the window shows while it has no Session to show.
     pub(super) fn link_notice(&self) -> String {
-        let host = self.connection.name();
+        let host = &self.connection.display_name();
         match &self.state {
             ConnectionState::Connecting => format!("Connecting to {host}…"),
             ConnectionState::Authenticating => format!("Logging in to {host}…"),
@@ -189,7 +192,7 @@ impl Window {
         match result {
             Ok(()) => self.connection.retry(),
             Err(error) => {
-                eprintln!("neno: {}: {error}", self.connection.name());
+                eprintln!("neno: {}: {error}", self.connection.display_name());
                 self.show_connection_banner(
                     Banner::new(CONNECTION_BANNER, BannerKind::Warning, error)
                         .with_action(REVIEW_KEY, "Review the new key"),
@@ -270,13 +273,17 @@ impl Window {
             return false;
         }
         let dialog = match &prompt {
-            Prompt::HostKey { key, .. } => new_host_key_dialog(self.connection.name(), key),
-            Prompt::Passphrase { request, .. } => {
-                passphrase_dialog(self.connection.name(), request)
+            Prompt::HostKey { key, .. } => {
+                new_host_key_dialog(&self.connection.display_name(), key)
             }
-            Prompt::Password { request, .. } => password_dialog(self.connection.name(), request),
+            Prompt::Passphrase { request, .. } => {
+                passphrase_dialog(&self.connection.display_name(), request)
+            }
+            Prompt::Password { request, .. } => {
+                password_dialog(&self.connection.display_name(), request)
+            }
             Prompt::KeyboardInteractive { request, .. } => {
-                keyboard_interactive_dialog(self.connection.name(), request)
+                keyboard_interactive_dialog(&self.connection.display_name(), request)
             }
         };
         self.open_dialog(
@@ -293,7 +300,7 @@ impl Window {
         if matches!(self.dialog, Some(OpenDialog::Login(Asking::ChangedKey(_)))) {
             return;
         }
-        let dialog = changed_host_key_dialog(self.connection.name(), &changed);
+        let dialog = changed_host_key_dialog(&self.connection.display_name(), &changed);
         self.open_dialog(
             OpenDialog::Login(Asking::ChangedKey(changed)),
             dialog,

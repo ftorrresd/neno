@@ -23,6 +23,11 @@
 //!   that, the older Sessions are listed but can't be attached
 //!   ([`Availability::BelowFloor`]).
 //!
+//! The Local Host (ADR 0019) is never asked: new Sessions there use this
+//! Client's Release at once, installed if it is missing
+//! ([`ClientRelease::plan_without_asking`], [`HostSessions::open_local`]),
+//! and running Sessions stay on theirs.
+//!
 //! [`HostSessions`] does all this over a Host's one
 //! [`crate::channel::HostChannels`]: it routes
 //! every Session to the bridge of its own Release (so one Host can have
@@ -137,16 +142,24 @@ impl ClientRelease {
         }
     }
 
+    /// What connecting to a Host that is never asked about Updates (the
+    /// Local Host, ADR 0019) does, whatever is installed there: install
+    /// this Client's Release if it is missing, and start new Sessions on
+    /// it.
+    pub fn plan_without_asking(&self) -> Plan {
+        Plan {
+            decision: UpdateDecision::UpToDate,
+            install_own: true,
+            release_for_new_sessions: Some(self.release_id().to_owned()),
+        }
+    }
+
     /// What connecting to a Host with the Releases `installed` does, given
     /// the user's earlier `answer` about Updating that Host. See the
     /// [module docs](self).
     pub fn plan(&self, installed: &[String], answer: Option<&HostAnswer>) -> Plan {
         let own = self.release_id();
-        let up_to_date = Plan {
-            decision: UpdateDecision::UpToDate,
-            install_own: true,
-            release_for_new_sessions: Some(own.to_owned()),
-        };
+        let up_to_date = self.plan_without_asking();
         let Some(newest) = newest(installed.iter().map(String::as_str)) else {
             return up_to_date;
         };

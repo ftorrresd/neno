@@ -2,6 +2,7 @@
 //! own, where SSH, installing, bridges and Sessions' channels run, and the
 //! inboxes through which their results come back to the event loop.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +12,8 @@ use neno_client_core::bridge::{
 };
 use neno_client_core::config::Host;
 use neno_client_core::connection::{
-    Connection as CoreConnection, ConnectionOptions, ConnectionState, ReconnectPolicy,
+    Connection as CoreConnection, ConnectionOptions, ConnectionState, LocalHostOptions,
+    ReconnectPolicy,
 };
 use neno_client_core::diagnostics::LogoutReport;
 use neno_client_core::releases::{
@@ -29,14 +31,21 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// How the app reaches a Host's Sessions.
 pub enum Connector {
-    /// Over SSH: resolve the Host through ssh_config (read afresh each
-    /// time), log in, then open the Host's Releases
-    /// ([`HostSessions`](neno_client_core::releases::HostSessions): installs the Client's Release unless an Update
-    /// must be asked about first, and attaches each Session through its own
-    /// Release's bridge). What `neno` does.
-    Ssh {
+    /// What `neno` does. The Local Host (ADR 0019) is reached through
+    /// local `neno-server` processes of the Client's Release, installed
+    /// in this account's releases directory, without SSH and without an
+    /// Update question. Any other Host is reached over SSH: resolve it
+    /// through ssh_config (read afresh each time), log in, then open the
+    /// Host's Releases
+    /// ([`HostSessions`](neno_client_core::releases::HostSessions):
+    /// installs the Client's Release unless an Update must be asked about
+    /// first, and attaches each Session through its own Release's bridge).
+    Hosts {
         /// The user's ssh_config.
         ssh_config: SshConfig,
+        /// The environment the Local Host's `neno-server` processes start
+        /// with: neno's own.
+        local_env: Vec<(OsString, OsString)>,
         /// The Client's Release, installing, bridges, Update answers.
         options: Box<HostSessionsOptions>,
     },
@@ -196,9 +205,18 @@ impl Connector {
         settings: &LinkSettings,
     ) -> HostLink {
         let connection = match self {
-            Connector::Ssh {
+            // The Local Host: local processes, no SSH (ADR 0019).
+            Connector::Hosts {
+                options, local_env, ..
+            } if host.is_local() => CoreConnection::open_local(LocalHostOptions {
+                env: local_env.clone(),
+                releases: (**options).clone(),
+                reconnect: settings.reconnect.clone(),
+            }),
+            Connector::Hosts {
                 ssh_config,
                 options,
+                ..
             } => CoreConnection::open(
                 host.clone(),
                 prompter,
@@ -227,7 +245,7 @@ impl Connector {
         changed: &ChangedHostKey,
     ) -> Result<(), String> {
         match self {
-            Connector::Ssh { ssh_config, .. } => {
+            Connector::Hosts { ssh_config, .. } => {
                 let resolved = host.resolve(ssh_config).map_err(message)?;
                 KnownHosts::new(resolved.target.known_hosts)
                     .trust(&changed.host, changed.port, &changed.key)

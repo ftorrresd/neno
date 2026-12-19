@@ -17,6 +17,7 @@ use neno::app::{AppConfig, Client, Connector, Desktop, RecentList, Surface};
 use neno::instance::Opening;
 use neno_client_core::bridge::{BridgeOptions, ClientIdentity, Launcher};
 use neno_client_core::config::{CheckContext, Config, Host, LiveConfig};
+use neno_client_core::local;
 use neno_client_core::ssh::{LocalAccount, SshConfig};
 use neno_platform::{Event, WindowId, WindowOptions};
 use neno_render::{Damage, Fonts, Frame};
@@ -208,11 +209,16 @@ impl App {
                     .unwrap_or_else(|| Host::alias(*name))
             })
             .collect();
+        let picker = hosts.is_empty();
         let mut client = Client::new(connector, hosts)
             .with_fonts(Fonts::embedded)
             .with_config(AppConfig::new(live))
             .with_ssh_config(home.ssh_config())
             .with_recent_list(RecentList::in_memory());
+        if picker {
+            // `neno --new-window`: else neno starts on the Local Host.
+            client = client.with_host_picker();
+        }
         let (tx, wakes) = channel();
         let mut desktop = Headlesses::default();
         client.start(
@@ -342,24 +348,63 @@ Host *.corp
 ";
 
 #[test]
-fn with_nothing_to_restore_the_host_picker_lists_the_configured_hosts_then_ssh_aliases() {
+fn the_host_picker_lists_the_local_host_then_the_configured_hosts_then_ssh_aliases() {
     let app = App::start(&[], CONFIG, SSH_CONFIG);
 
     assert_eq!(app.client.window_count(), 1);
     let id = app.picker();
     assert_eq!(app.surface(id).title, "Open a host — neno");
     assert!(app.surface(id).frames > 0, "the picker was drawn");
-    // `web` is in the config file, so its alias isn't listed twice;
-    // patterns aren't Hosts.
-    assert_eq!(app.items(), ["web", "lab", "db", "Add host…"]);
+    // The Local Host goes by this computer's name; `web` is in the config
+    // file, so its alias isn't listed twice; patterns aren't Hosts.
+    let local = local::display_name();
+    assert!(local.ends_with(" (local)"), "{local}");
+    assert_eq!(
+        app.items(),
+        [local.as_str(), "web", "lab", "db", "Add host…"]
+    );
     let (_, picker) = app.client.picker_window().unwrap();
     let picker = picker.ui().picker().unwrap();
+    assert_eq!(picker.items()[0].group.as_deref(), Some("This computer"));
     assert_eq!(
-        picker.items()[0].detail.as_deref(),
+        picker.items()[1].detail.as_deref(),
         Some("web.example:2222")
     );
-    assert_eq!(picker.items()[0].group.as_deref(), Some("Hosts"));
-    assert_eq!(picker.items()[2].group.as_deref(), Some("~/.ssh/config"));
+    assert_eq!(picker.items()[1].group.as_deref(), Some("Hosts"));
+    assert_eq!(picker.items()[3].group.as_deref(), Some("~/.ssh/config"));
+}
+
+#[test]
+fn the_local_host_chosen_in_the_picker_opens_without_ssh() {
+    let mut app = App::start(&[], CONFIG, SSH_CONFIG);
+    let id = app.picker();
+
+    app.type_text(id, "local\r");
+
+    assert_eq!(app.client.host_window("local"), Some(id));
+    assert_eq!(
+        app.surface(id).title,
+        format!("{} — neno", local::display_name())
+    );
+    app.wait_for_prompt(id);
+}
+
+#[test]
+fn neno_connect_local_opens_the_local_hosts_window_named_after_this_computer() {
+    let mut app = App::start(&["local"], CONFIG, SSH_CONFIG);
+    let local = app
+        .client
+        .host_window("local")
+        .expect("the Local Host's window");
+    assert!(app.client.picker_window().is_none());
+    assert_eq!(
+        app.surface(local).title,
+        format!("{} — neno", local::display_name())
+    );
+    app.wait_for_prompt(local);
+    assert_eq!(app.host.sessions().len(), 1);
+    // There is nothing to Update.
+    assert!(app.client.window(local).unwrap().ui().banners().is_empty());
 }
 
 #[test]
@@ -415,7 +460,7 @@ fn opening_a_host_again_focuses_its_one_window_without_a_second_login() {
     app.event(lab, Event::Key(ctrl_shift('n')));
     assert_eq!(app.client.window_count(), 2);
     let picker = app.picker();
-    assert_eq!(app.items()[1], "lab");
+    assert_eq!(app.items()[2], "lab");
     assert_eq!(
         app.client
             .picker_window()
@@ -424,7 +469,7 @@ fn opening_a_host_again_focuses_its_one_window_without_a_second_login() {
             .ui()
             .picker()
             .unwrap()
-            .items()[1]
+            .items()[2]
             .detail
             .as_deref(),
         Some("open")

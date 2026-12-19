@@ -82,7 +82,7 @@ impl Window {
         let link = connection.link()?;
         let id = self.next_tab;
         self.next_tab += 1;
-        let host = connection.name();
+        let host = &connection.display_name();
         let tab = match &start {
             Start::New => Tab::new(
                 id,
@@ -170,9 +170,12 @@ impl Window {
             Some(_) => format!(
                 "Could not attach {} on {}",
                 self.tabs[index].label(),
-                self.connection.name()
+                self.connection.display_name()
             ),
-            None => format!("Could not start a Session on {}", self.connection.name()),
+            None => format!(
+                "Could not start a Session on {}",
+                self.connection.display_name()
+            ),
         };
         self.tabs.remove(index);
         if self.tabs.is_empty() {
@@ -298,7 +301,7 @@ impl Window {
             .with_body(format!(
                 "The name is kept on {}, so every computer shows it. Leave it empty to \
                  show the terminal's title instead.",
-                self.connection.name()
+                self.connection.display_name()
             ))
             .with_field(DialogField::new("Name:", field))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())

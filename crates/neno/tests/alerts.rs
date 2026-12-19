@@ -12,6 +12,8 @@ use std::time::Duration;
 use common::keys::{ctrl_shift, press, release};
 use common::local::server_bin;
 use common::window::{TIMEOUT, Window};
+use neno_client_core::config::Host;
+use neno_client_core::local;
 use neno_platform::Event;
 use neno_render::Rect;
 use neno_render::ui::{PickerRow, PointerButton, PointerEvent, TitleBarHit};
@@ -170,6 +172,20 @@ fn a_background_tab_gets_a_marker_and_a_desktop_notification() {
     assert_eq!(active(&window), Some(0));
     assert_eq!(markers(&window), [false, false]);
     assert_eq!(window.notified().len(), 1);
+}
+
+#[test]
+fn an_alert_on_the_local_host_names_this_computer() {
+    let mut window = Window::open_on(Host::local(), 640, 400);
+    window.event(Event::Focused(false));
+    window.wait_for_prompt();
+
+    window.run("printf 'ring\\a\\n'", "ring");
+    window.wait_until("a notification", |w| !w.notified().is_empty());
+    assert_eq!(
+        window.notified()[0].summary,
+        format!("Session on {}", local::display_name())
+    );
 }
 
 #[test]

@@ -91,6 +91,12 @@ impl HostConnection {
         &self.host.name
     }
 
+    /// What the user sees for the Host ([`Host::display_name`]): its name,
+    /// or for the Local Host this computer's name marked "(local)".
+    pub fn display_name(&self) -> String {
+        self.host.display_name()
+    }
+
     /// Where the Connection is now (what a Window opening on it starts
     /// from).
     pub fn state(&self) -> ConnectionState {

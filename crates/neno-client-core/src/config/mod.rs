@@ -57,6 +57,7 @@ use std::path::PathBuf;
 
 use neno_commands::{KeyBindings, KeysTable, Registry};
 
+pub use crate::local::LOCAL_HOST;
 pub use context::CheckContext;
 pub use diagnostic::{Diagnostic, Location, Severity};
 pub use edit::{ConfigEdit, EditError, EditValue};

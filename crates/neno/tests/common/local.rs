@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use neno_client_core::bridge::Launcher;
+use neno_client_core::install::ServerRelease;
 
 /// The `neno-server` to run: `NENO_SERVER_BIN`, else the one cargo built
 /// next to this test (`cargo test --workspace` builds it; on its own,
@@ -39,6 +40,8 @@ pub struct LocalHost {
     runtime_dir: PathBuf,
     state_home: PathBuf,
     pub cache_home: PathBuf,
+    /// `XDG_DATA_HOME`: the Local Host installs its Releases in here.
+    pub data_home: PathBuf,
     server: PathBuf,
 }
 
@@ -55,6 +58,7 @@ impl LocalHost {
             runtime_dir: root.join("run"),
             state_home: root.join("state"),
             cache_home: root.join("cache"),
+            data_home: root.join("data"),
             server: server_bin(),
             _dir: dir,
         };
@@ -81,10 +85,27 @@ impl LocalHost {
             ("XDG_RUNTIME_DIR", self.runtime_dir.clone().into()),
             ("XDG_STATE_HOME", self.state_home.clone().into()),
             ("XDG_CACHE_HOME", self.cache_home.clone().into()),
+            ("XDG_DATA_HOME", self.data_home.clone().into()),
         ]
         .into_iter()
         .map(|(name, value)| (name.into(), value))
         .collect()
+    }
+
+    /// The `neno-server` this Host runs, as the Release a Client carries
+    /// (with the Release ID it reports).
+    pub fn release(&self) -> ServerRelease {
+        let output = Command::new(&self.server)
+            .arg("version")
+            .output()
+            .expect("run neno-server version");
+        let release_id = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("release-id: ").map(str::to_owned))
+            .expect("a release-id line");
+        ServerRelease::from_binary(release_id, std::fs::read(&self.server).unwrap())
+            .expect("a Release")
     }
 
     /// Starts this Host's bridges.

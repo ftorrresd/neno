@@ -22,6 +22,7 @@
 //! - [`releases`]: a Host's `neno-server` Releases side by side (ADR 0009):
 //!   Update decisions, and each Session served by its own Release's bridge.
 //!   What the GUI drives for a Host's Sessions.
+//! - [`local`]: the Local Host, this computer's own account (ADR 0019).
 //! - [`recipes`]: opening a Recipe (ADR 0017): its Tabs grouped by Host,
 //!   each Tab's Session reused, Recovered or created, without duplicates.
 //! - [`replica`]: the Client's copy of an attached Session's terminal, kept
@@ -38,6 +39,7 @@ pub mod config;
 pub mod connection;
 pub mod diagnostics;
 pub mod install;
+pub mod local;
 pub mod recipes;
 pub mod releases;
 pub mod replica;

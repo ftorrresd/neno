@@ -112,7 +112,9 @@ impl Fixture {
     }
 
     fn connector(&self) -> Connector {
-        Connector::Ssh {
+        Connector::Hosts {
+            // The Local Host isn't used here.
+            local_env: Vec::new(),
             ssh_config: SshConfig {
                 path: self.ssh_dir().join("config"),
                 local: LocalAccount {

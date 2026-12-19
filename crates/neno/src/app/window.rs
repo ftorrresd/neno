@@ -282,7 +282,7 @@ impl Window {
             look,
             surface.scale_factor(),
             surface.size(),
-            &host.name,
+            &host.display_name(),
         );
         let grid = view.fit(surface.size());
         let cell = view.cell_size();
@@ -298,7 +298,7 @@ impl Window {
             tabs: Vec::new(),
             active: None,
             next_tab: 1,
-            notice: format!("Connecting to {}…", host.name),
+            notice: format!("Connecting to {}…", host.display_name()),
             colors: look.default_colors(),
             look: look.clone(),
             previewing: None,
@@ -853,7 +853,7 @@ impl Window {
     /// The window title (for the taskbar; neno draws its own title bar):
     /// the Host, and whether the config file has a problem.
     fn show_title(&self, surface: &mut dyn Surface) {
-        let mut title = format!("{} — neno", self.connection.name());
+        let mut title = format!("{} — neno", self.connection.display_name());
         if self.config_problem.is_some() {
             title.push_str(" — config file error (`neno config check` shows it)");
         } else if self.theme_problem.is_some() {
@@ -971,11 +971,14 @@ impl Window {
             (self.inbox.wake())();
         }
         for (tab, reason) in lost {
-            let what = format!("The connection to {} was lost", self.connection.name());
+            let what = format!(
+                "The connection to {} was lost",
+                self.connection.display_name()
+            );
             let detail = format!(
                 "{reason}\n\nThe Session keeps running on {}: open it again from the \
                  new-tab menu.",
-                self.connection.name()
+                self.connection.display_name()
             );
             eprintln!("neno: {what}: {detail}");
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab) {
