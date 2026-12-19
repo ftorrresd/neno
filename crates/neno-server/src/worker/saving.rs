@@ -20,19 +20,24 @@
 //!   it fits, uncompressed, next to what is saved, and that room stays
 //!   reserved until it is committed. The journal also leaves room for twice
 //!   the largest snapshot yet, and past half of the quota a snapshot is
-//!   taken at once, to replace it. A record that doesn't fit is not
-//!   written: saving stops, and starts again with the next snapshot that
-//!   fits (one is tried at once, then every interval). The events in
-//!   between are lost from the saved screen, which the snapshot makes up
-//!   for. A quota too small for a snapshot next to the saved state leaves
-//!   saving stopped. Files the worker doesn't write as it saves (the
-//!   shell's history, `session.json`) are measured again after each prompt
-//!   and each change of the record, and [`OTHERS_ROOM`] stays free for
-//!   what they gain in between.
+//!   taken at once, to replace it, even while the journal is being synced
+//!   (before the first snapshot nothing is kept free for one). A record
+//!   that doesn't fit is not written: saving stops, and starts again with
+//!   the next snapshot that fits (one is tried at once, then every
+//!   interval). The events in between are lost from the saved screen,
+//!   which the snapshot makes up for. A quota too small for a snapshot
+//!   next to the saved state leaves saving stopped. Files the worker
+//!   doesn't write as it saves (the shell's history, `session.json`) are
+//!   measured again after each prompt and each change of the record, and
+//!   [`OTHERS_ROOM`] stays free for what they gain in between.
 //!
 //! File I/O that waits for the disk (syncs, snapshots) runs on tokio's
 //! blocking threads, one job at a time, so the PTY and attachers never wait
-//! for it.
+//! for it. A snapshot that is due while the journal is being synced starts
+//! at once all the same (its journal rotation happens on the event loop):
+//! its job takes over the sync's handle, waits for the sync to end, logs
+//! the sync's failure if it failed (as a sync job's own result would be),
+//! and only then writes the snapshot.
 
 use std::fs::{self, File};
 use std::io;
@@ -128,7 +133,29 @@ pub(super) struct Saving {
     /// When the journal must be synced, if a record was written.
     sync_at: Option<Instant>,
     /// The I/O running on a blocking thread.
-    job: Option<JoinHandle<JobDone>>,
+    job: Option<Job>,
+}
+
+/// I/O running on a blocking thread.
+enum Job {
+    /// Syncing the journal. A snapshot due meanwhile starts at once and
+    /// takes over the sync's handle: its I/O follows the sync.
+    Sync(JoinHandle<JobDone>),
+    /// Writing a snapshot (after a sync it took over, if any).
+    Snapshot(JoinHandle<JobDone>),
+}
+
+impl Job {
+    fn handle(&mut self) -> &mut JoinHandle<JobDone> {
+        match self {
+            Job::Sync(handle) | Job::Snapshot(handle) => handle,
+        }
+    }
+}
+
+/// Logs a journal sync that failed.
+fn sync_failed(error: impl std::fmt::Display) {
+    log(format_args!("cannot sync the journal: {error}"));
 }
 
 /// What a blocking job did.
@@ -246,16 +273,21 @@ impl Saving {
     }
 
     /// Waits for the next thing to do: a finished job, or a snapshot or
-    /// sync that is due (only while no job runs).
+    /// sync that is due. A sync waits while any job runs; a snapshot only
+    /// while another snapshot is written, so that the journal it replaces
+    /// stops growing as soon as it is due, however long the disk takes to
+    /// sync (the journal could otherwise reach the quota before the first
+    /// snapshot, and none would ever fit next to it).
     pub(super) async fn next(&mut self) -> Work {
         let (snapshot_at, sync_at) = match self.job {
-            Some(_) => (None, None),
+            Some(Job::Sync(_)) => (self.snapshot_at, None),
+            Some(Job::Snapshot(_)) => (None, None),
             None => (self.snapshot_at, self.sync_at),
         };
         let job = &mut self.job;
         tokio::select! {
             biased;
-            done = async { job.as_mut().expect("a job").await }, if job.is_some() => {
+            done = async { job.as_mut().expect("a job").handle().await }, if job.is_some() => {
                 *job = None;
                 Work::Done(done.unwrap_or_else(|error| {
                     JobDone::Synced(Err(io::Error::other(error)))
@@ -266,10 +298,17 @@ impl Saving {
         }
     }
 
+    /// Whether a snapshot is due now and may start: no other snapshot is
+    /// being written.
+    fn snapshot_due_now(&self) -> bool {
+        self.snapshot_at.is_some_and(|at| at <= Instant::now())
+            && !matches!(self.job, Some(Job::Snapshot(_)))
+    }
+
     /// Waits for the running job, before the Session's directory goes.
     pub(super) async fn finish(&mut self) {
-        if let Some(job) = self.job.take() {
-            let _ = job.await;
+        if let Some(mut job) = self.job.take() {
+            let _ = job.handle().await;
         }
     }
 
@@ -353,15 +392,15 @@ impl Saving {
         self.sync_at = None;
         let file = match self.journal.file().try_clone() {
             Ok(file) => file,
-            Err(error) => return log(format_args!("cannot sync the journal: {error}")),
+            Err(error) => return sync_failed(error),
         };
         let entry = !self.journal_entry_synced;
         self.journal_entry_synced = true;
         let dir = self.dir.clone();
         let name = journal_name(self.journal_start.generation, self.journal_start.sequence);
-        self.job = Some(tokio::task::spawn_blocking(move || {
+        self.job = Some(Job::Sync(tokio::task::spawn_blocking(move || {
             JobDone::Synced(sync_journal(&file, &dir, &name, entry))
-        }));
+        })));
     }
 
     /// Writes the snapshot `data` of the terminal after event `position`,
@@ -425,17 +464,35 @@ impl Saving {
             created_at: crate::record::now(),
         };
         let dir = self.dir.clone();
-        self.job = Some(tokio::task::spawn_blocking(move || {
-            let result = write_snapshot(&dir, header, &data, old_journal.as_ref());
-            JobDone::Snapshot(position, result)
-        }));
+        // A sync still running goes first, one job at a time: this job
+        // takes over its handle, and logs its failure.
+        let sync = match self.job.take() {
+            Some(Job::Sync(handle)) => Some(handle),
+            Some(Job::Snapshot(_)) => unreachable!("a snapshot while another is written"),
+            None => None,
+        };
+        self.job = Some(Job::Snapshot(tokio::spawn(async move {
+            if let Some(sync) = sync {
+                match sync.await {
+                    Ok(JobDone::Synced(Err(error))) => sync_failed(error),
+                    Err(error) => sync_failed(error),
+                    Ok(_) => {}
+                }
+            }
+            tokio::task::spawn_blocking(move || {
+                let result = write_snapshot(&dir, header, &data, old_journal.as_ref());
+                JobDone::Snapshot(position, result)
+            })
+            .await
+            .unwrap_or_else(|error| JobDone::Snapshot(position, Err(io::Error::other(error))))
+        })));
     }
 
     /// Takes in a finished job's result.
     fn done(&mut self, done: JobDone) {
         match done {
             JobDone::Synced(Ok(())) => {}
-            JobDone::Synced(Err(error)) => log(format_args!("cannot sync the journal: {error}")),
+            JobDone::Synced(Err(error)) => sync_failed(error),
             JobDone::Snapshot(position, result) => {
                 self.reserved = 0;
                 match result {
@@ -530,6 +587,12 @@ impl SessionState {
         };
         let record = encode_record(self.generation, self.sequence, event);
         self.saving.append(&record);
+        // A snapshot due at once (past half of the quota, or saving
+        // stopped) is taken here: through `Saving::next` it would wait for
+        // a timer, which a flood of output can hold off for megabytes.
+        if self.saving.snapshot_due_now() {
+            self.take_snapshot();
+        }
     }
 
     /// Does what [`Saving::next`] asked for.
@@ -765,6 +828,71 @@ mod tests {
         command(200);
         let usage = saved_bytes(&dir, None);
         assert!(usage <= QUOTA, "{usage} bytes saved after saving stopped");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A disk slow to sync doesn't hold back the snapshot due past half of
+    /// the quota: the journal it replaces stops at once. Were it to keep
+    /// growing until the sync ends, it could reach the quota before the
+    /// first snapshot, which then never fits next to it (seen on CI).
+    #[tokio::test]
+    async fn a_snapshot_due_while_the_journal_is_synced_starts_at_once() {
+        const QUOTA: u64 = 256 * 1024;
+        let (dir, _) = start("slow-sync");
+        let session = SessionId::generate().unwrap();
+        let options = SavingOptions {
+            storage_quota: QUOTA,
+            snapshot_interval: Duration::from_secs(600),
+        };
+        let size = Size { cols: 80, rows: 24 };
+        let mut saving = Saving::start(&dir, &session, options, 1, size).unwrap();
+        // A sync that lasts until the test lets it end.
+        let (synced, sync_ends) = tokio::sync::oneshot::channel::<()>();
+        saving.job = Some(Job::Sync(tokio::spawn(async move {
+            let _ = sync_ends.await;
+            JobDone::Synced(Ok(()))
+        })));
+
+        let output = vec![b'o'; 1000];
+        let mut sequence = 0;
+        while saving.journal.len() <= QUOTA / 2 {
+            sequence += 1;
+            saving.append(&encode_record(1, sequence, JournalEvent::Output(&output)));
+        }
+        assert!(saving.snapshot_due_now(), "the snapshot waits for the sync");
+        let due = tokio::time::timeout(Duration::from_secs(10), next(&mut saving)).await;
+        assert_eq!(due, Ok("snapshot"), "the snapshot waits for the sync");
+        let position = Position {
+            generation: 1,
+            sequence,
+        };
+        saving.save_snapshot(position, size, vec![0; 2000]);
+        assert_eq!(
+            saving.journal_start, position,
+            "the journal goes on in a new file"
+        );
+
+        // The output goes on while the disk is slow: the old journal stays
+        // as it is, and the new one has room.
+        for _ in 0..50 {
+            sequence += 1;
+            saving.append(&encode_record(1, sequence, JournalEvent::Output(&output)));
+        }
+        assert!(saving.accepting, "saving stopped: {:?}", saving.stopped);
+        synced.send(()).unwrap();
+        assert_eq!(next(&mut saving).await, "committed");
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                journal_name(1, position.sequence),
+                snapshot_name(1, position.sequence)
+            ]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

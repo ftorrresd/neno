@@ -453,11 +453,13 @@ fn killed_session_with_two_outputs(sandbox: &Sandbox) -> (String, PathBuf) {
     attacher.wait_for_line("the second output", |line| line == "marker-2");
     attacher.detach();
     let journal = session_dir(sandbox, &session).join("journal.1.0");
+    // Not `marker-2\r\n`: the terminal hands the line's end over on its own,
+    // and the worker may read it, and journal it, as a record of its own.
     wait_for("the journal to hold the second output", || {
         let bytes = fs::read(&journal).ok()?;
         bytes
-            .windows(b"marker-2\r\n".len())
-            .any(|window| window == b"marker-2\r\n")
+            .windows(b"marker-2".len())
+            .any(|window| window == b"marker-2")
             .then_some(())
     });
     kill_worker(sandbox, &session);
@@ -478,7 +480,7 @@ fn a_journal_cut_short_is_read_up_to_its_last_whole_record() {
     let (session, journal) = killed_session_with_two_outputs(&sandbox);
     let bytes = fs::read(&journal).unwrap();
     // Cut inside the record that holds the second command's output.
-    let cut = find(&bytes, b"marker-2\r\n") + 3;
+    let cut = find(&bytes, b"marker-2") + 3;
     fs::write(&journal, &bytes[..cut]).unwrap();
 
     let (info, output) = export_to_file(&sandbox, &session);
@@ -511,7 +513,7 @@ fn a_damaged_record_ends_the_journal_and_the_export_says_so() {
     let sandbox = Sandbox::new();
     let (session, journal) = killed_session_with_two_outputs(&sandbox);
     let mut bytes = fs::read(&journal).unwrap();
-    let at = find(&bytes, b"marker-2\r\n");
+    let at = find(&bytes, b"marker-2");
     bytes[at] = b'X';
     fs::write(&journal, &bytes).unwrap();
 
@@ -540,7 +542,9 @@ fn assert_consecutive_numbers(text: &str, end: u64) -> u64 {
         lines.truncate(at + 1);
         lines.push("");
     }
-    let (last, whole) = lines.split_last().expect("some numbers");
+    let (last, whole) = lines
+        .split_last()
+        .unwrap_or_else(|| panic!("no numbers in:\n{text}"));
     let numbers: Vec<u64> = whole
         .iter()
         .map(|line| {
@@ -591,6 +595,9 @@ fn a_worker_killed_at_any_moment_leaves_a_consistent_saved_screen() {
         // Long enough that it is still printing when the worker is killed,
         // on a fast machine too (one printed 5 million lines in 1.3 s).
         attacher.type_bytes(format!("seq 1 {SEQ_END}\n").as_bytes());
+        // The delay counts from seq's first lines, not from typing: a
+        // loaded machine can take longer than the delay to start the shell.
+        attacher.wait_for_line("seq's first lines", |line| line.parse::<u64>().is_ok());
         thread::sleep(Duration::from_millis(delay));
 
         kill_worker(&sandbox, &session);

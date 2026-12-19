@@ -55,21 +55,29 @@ const MAX_HEADER_LEN: usize = 64 * 1024;
 pub const MAX_FILE_LEN: u64 = 1 << 30;
 
 /// Reads a whole file of at most `limit` bytes; a longer one is
-/// [`io::ErrorKind::InvalidData`], and only `limit` bytes of it are read.
+/// [`io::ErrorKind::InvalidData`], refused unread if its size says so
+/// (reading a gigabyte to find out takes seconds), and otherwise once
+/// `limit` bytes of it are read.
 pub fn read_capped(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(io::Error::new(
+    let too_large = || {
+        io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "{} is larger than {limit} bytes, more than neno-server writes",
                 path.display()
             ),
-        ));
+        )
+    };
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > limit {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    // It may grow while it is read.
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
     }
     Ok(bytes)
 }
