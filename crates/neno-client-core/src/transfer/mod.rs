@@ -48,7 +48,7 @@ use crate::bridge::{ActivityHandler, DEFAULT_STORAGE_QUOTA, Launcher};
 
 /// Bytes of a Transfer in flight, sent and not yet written at the other
 /// end, unless [`TransferOptions::window`] says otherwise: 1 MiB. Keystrokes
-/// on the same link wait behind at most this much.
+/// on the same Host wait behind at most this much.
 pub const DEFAULT_WINDOW: u64 = 512 * 1024;
 
 /// How a Host's Transfer queue works.

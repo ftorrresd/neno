@@ -4,9 +4,16 @@
 //! Everything in the client core that talks to a Host (installing
 //! `neno-server`, the bridge, Transfers, the Connection and its Releases)
 //! does it through [`HostChannels`], never through an SSH client directly.
-//! One value stands for one link to one Host: every channel opened through
-//! it shares that link, and [`HostChannels::shut_down`] ends them all at
-//! once, for a link that stopped answering.
+//! One value reaches one Host: every channel opened through it travels the
+//! same way (one SSH client's session, say), and [`HostChannels::shut_down`]
+//! ends them all at once, for a Host that stopped answering.
+//!
+//! The bridge and Transfers open their channels with
+//! [`HostChannels::open_server`], which names the Release and the
+//! `neno-server` program ([`ServerCommand`]) rather than only a command
+//! line, so that a way of reaching the Host that starts them itself (a mux
+//! naming the Release) can say what to start; installing runs shell
+//! scripts through [`HostChannels::open`].
 //!
 //! A [`Channel`] is the command's two directions: [`ChannelInput`] writes
 //! to its stdin, and [`ChannelOutput`] reads what it does ([`ChannelEvent`]:
@@ -33,24 +40,37 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-/// A boxed future, for the traits' async methods.
+/// A boxed future, so that traits with async methods (such as
+/// [`HostChannels`]) can be used as trait objects.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// How long a local command gets to exit, and to close its stderr, once
 /// its stdout has ended.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 
-/// A link to one Host that runs commands there, each on a channel of its
-/// own. See the [module docs](self).
+/// Runs commands on one Host, each on a channel of its own. See the
+/// [module docs](self).
 pub trait HostChannels: Send + Sync {
     /// Starts `command` on a new channel.
     fn open<'a>(&'a self, command: &'a Command) -> BoxFuture<'a, Result<Channel, ChannelError>>;
 
-    /// Ends the link at once, without a word to the Host, and with it every
-    /// channel on it.
+    /// Starts a program of an installed `neno-server` Release on a new
+    /// channel. By default this opens [`ServerCommand::command`]; a way of
+    /// reaching the Host that names the Release and the program instead of
+    /// a path (a mux on the Host, say) overrides it.
+    fn open_server<'a>(
+        &'a self,
+        server: &'a ServerCommand,
+    ) -> BoxFuture<'a, Result<Channel, ChannelError>> {
+        Box::pin(async move { self.open(&server.command()).await })
+    }
+
+    /// Ends every channel at once, without a word to the Host, and opens no
+    /// more.
     fn shut_down(&self);
 
-    /// Whether the link has ended.
+    /// Whether the channels have ended for good: the connection to the
+    /// Host closed, or [`HostChannels::shut_down`] was called.
     fn is_closed(&self) -> bool;
 }
 
@@ -97,7 +117,8 @@ pub enum ChannelEvent {
     Stderr(Vec<u8>),
     /// It exited with this status.
     Exited(u32),
-    /// A signal ended it.
+    /// A signal ended it: the signal's name without `SIG` (`KILL`), or its
+    /// number when it has no common name.
     Killed(String),
     /// The Host refused to run it; the channel closes.
     Refused,
@@ -185,6 +206,54 @@ fn quote(word: &OsStr) -> Result<String, ChannelError> {
     Ok(format!("'{word}'"))
 }
 
+/// A program of an installed `neno-server` Release, to run on a channel:
+/// `PATH PROGRAM --stdio --storage-quota QUOTA`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerCommand {
+    /// The Release.
+    pub release_id: String,
+    /// Its `neno-server`: an absolute path on the Host, such as
+    /// [`crate::install::InstalledRelease::server_path`].
+    pub path: String,
+    /// What to run.
+    pub program: ServerProgram,
+    /// The most storage neno may use on the Host, in bytes.
+    pub storage_quota: u64,
+}
+
+impl ServerCommand {
+    /// The command line that runs it.
+    pub fn command(&self) -> Command {
+        self.program.command(&self.path, self.storage_quota)
+    }
+}
+
+/// Which `neno-server` program a channel runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerProgram {
+    /// `bridge --stdio`: a control or terminal channel.
+    Bridge,
+    /// `transfer --stdio`: a transfer channel.
+    Transfer,
+}
+
+impl ServerProgram {
+    /// Its subcommand.
+    pub fn subcommand(self) -> &'static str {
+        match self {
+            ServerProgram::Bridge => "bridge",
+            ServerProgram::Transfer => "transfer",
+        }
+    }
+
+    /// The `neno-server` at `server` running this program.
+    pub fn command(self, server: impl Into<OsString>, storage_quota: u64) -> Command {
+        Command::new(server)
+            .args([self.subcommand(), "--stdio", "--storage-quota"])
+            .arg(storage_quota.to_string())
+    }
+}
+
 /// Processes on this computer, each command run directly (no shell) with
 /// exactly the environment given. [`HostChannels::shut_down`] kills every
 /// process started through it; dropping it ends none.
@@ -215,7 +284,7 @@ impl HostChannels for LocalChannels {
     fn open<'a>(&'a self, command: &'a Command) -> BoxFuture<'a, Result<Channel, ChannelError>> {
         Box::pin(async move {
             if self.is_closed() {
-                return Err(ChannelError::new("the link was shut down"));
+                return Err(ChannelError::new("the channels were shut down"));
             }
             let mut child = tokio::process::Command::new(&command.program)
                 .args(&command.args)
@@ -238,6 +307,7 @@ impl HostChannels for LocalChannels {
                 stderr: child.stderr.take(),
                 child,
                 stderr_deadline: None,
+                exit_deadline: None,
                 exited: false,
                 shut_down: self.shut_down.subscribe(),
                 buf: vec![0; 64 * 1024],
@@ -294,6 +364,9 @@ struct LocalOutput {
     stderr: Option<ChildStderr>,
     /// When to stop waiting for stderr, once stdout has ended.
     stderr_deadline: Option<Instant>,
+    /// When to stop waiting for it to exit, once both have ended.
+    exit_deadline: Option<Instant>,
+    /// Whether its end has been reported.
     exited: bool,
     shut_down: watch::Receiver<bool>,
     buf: Vec<u8>,
@@ -313,8 +386,13 @@ impl LocalOutput {
                 return None;
             }
             if self.stdout.is_none() && self.stderr.is_none() {
+                // Cancelling this wait loses nothing: the next call waits
+                // again, until the same deadline.
+                let deadline = *self
+                    .exit_deadline
+                    .get_or_insert_with(|| Instant::now() + EXIT_WAIT);
+                let status = tokio::time::timeout_at(deadline, self.child.wait()).await;
                 self.exited = true;
-                let status = tokio::time::timeout(EXIT_WAIT, self.child.wait()).await;
                 return match status {
                     Ok(Ok(status)) => exit_event(status),
                     _ => {
@@ -372,7 +450,8 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
-/// Finishes once the link is shut down, never if it is dropped first.
+/// Finishes once the channels are shut down, never if [`LocalChannels`] is
+/// dropped first.
 async fn shut_down(rx: &mut watch::Receiver<bool>) {
     if rx.wait_for(|shut| *shut).await.is_err() {
         std::future::pending().await
@@ -383,9 +462,31 @@ fn exit_event(status: std::process::ExitStatus) -> Option<ChannelEvent> {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
         (Some(code), _) => Some(ChannelEvent::Exited(code as u32)),
-        (None, Some(signal)) => Some(ChannelEvent::Killed(format!("signal {signal}"))),
+        (None, Some(signal)) => Some(ChannelEvent::Killed(signal_name(signal))),
         (None, None) => None,
     }
+}
+
+/// A signal's name without `SIG`, as SSH names it (`KILL`), or its
+/// number when it isn't a common one.
+fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        1 => "HUP",
+        2 => "INT",
+        3 => "QUIT",
+        4 => "ILL",
+        6 => "ABRT",
+        8 => "FPE",
+        9 => "KILL",
+        10 => "USR1",
+        11 => "SEGV",
+        12 => "USR2",
+        13 => "PIPE",
+        14 => "ALRM",
+        15 => "TERM",
+        _ => return signal.to_string(),
+    };
+    name.to_owned()
 }
 
 #[cfg(test)]
@@ -433,6 +534,27 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(5), drain(&mut *channel.output));
         assert!(ended.await.is_ok(), "the command outlived the shut-down");
         assert!(channels.open(&sh("true")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_wait_for_the_exit_loses_nothing() {
+        let channels = LocalChannels::new(Vec::new());
+        let mut channel = channels
+            .open(&sh("exec >&- 2>&-; sleep 0.5; exit 7"))
+            .await
+            .unwrap();
+        let cancelled = tokio::time::timeout(Duration::from_millis(100), channel.output.next());
+        assert!(cancelled.await.is_err(), "the command exited too soon");
+        assert_eq!(channel.output.next().await, Some(ChannelEvent::Exited(7)));
+        assert_eq!(channel.output.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_killed_local_command_names_its_signal() {
+        let channels = LocalChannels::new(Vec::new());
+        let mut channel = channels.open(&sh("kill -KILL $$")).await.unwrap();
+        let (_, _, end) = drain(&mut *channel.output).await;
+        assert_eq!(end, Some(ChannelEvent::Killed("KILL".to_owned())));
     }
 
     #[test]

@@ -13,15 +13,15 @@
 //! - [`connect`] resolves a [`Host`] through ssh_config, logs in over SSH,
 //!   makes sure the Client's own `neno-server` Release is installed, and
 //!   starts a [`Bridge`] on it.
-//! - A [`Bridge`] holds the Host's one link (a [`Launcher`] over the
-//!   Host's [`crate::channel::HostChannels`]) and a **control channel**: a
+//! - A [`Bridge`] holds a [`Launcher`] over the Host's
+//!   [`crate::channel::HostChannels`] and a **control channel**: a
 //!   channel running `neno-server bridge --stdio`, which
 //!   lists, creates, renames and terminates Sessions and reports storage.
 //!   Requests may run concurrently. When it starts, it exchanges `Hello`
 //!   (Release identity and capabilities, see [`ServerInfo`]) and asks how
 //!   much storage neno uses on the Host ([`Bridge::storage`]).
 //! - [`Bridge::attach`] opens a **terminal channel** for one Session: a
-//!   channel of its own on the same link, with its own bridge
+//!   channel of its own on the same `HostChannels`, with its own bridge
 //!   process, so a busy Session never delays the control channel or other
 //!   Sessions. An Interrupted Session is Recovered on the way. The
 //!   [`AttachedSession`] keeps a libghostty-vt replica of the Session's
@@ -373,6 +373,7 @@ pub async fn connect(
     let installed = ensure_installed(&connection, &options.release, &options.install).await?;
     let launcher = Launcher::Host {
         channels: Arc::new(connection),
+        release_id: installed.release_id.clone(),
         server_path: installed.server_path.clone(),
     };
     let bridge = Bridge::start(launcher, options.bridge.clone()).await?;

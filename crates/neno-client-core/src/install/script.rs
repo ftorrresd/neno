@@ -25,9 +25,10 @@ const NOISE_LIMIT: usize = 64 * 1024;
 /// A script running on the Host.
 pub(crate) struct Script {
     step: Step,
-    rx: Box<dyn ChannelOutput>,
-    tx: Box<dyn ChannelInput>,
-    output: Output,
+    output: Box<dyn ChannelOutput>,
+    input: Box<dyn ChannelInput>,
+    /// What it printed so far.
+    printed: Output,
 }
 
 /// What the script has printed so far.
@@ -60,9 +61,9 @@ impl Script {
         channel.input.write(text.as_bytes()).await?;
         Ok(Script {
             step,
-            rx: channel.output,
-            tx: channel.input,
-            output: Output::default(),
+            output: channel.output,
+            input: channel.input,
+            printed: Output::default(),
         })
     }
 
@@ -72,31 +73,31 @@ impl Script {
     /// nothing arrives within `timeout`.
     pub(crate) async fn line(&mut self, timeout: Duration) -> Result<Option<String>, InstallError> {
         loop {
-            if let Some(line) = self.output.take_line(self.step)? {
+            if let Some(line) = self.printed.take_line(self.step)? {
                 return Ok(Some(line));
             }
-            if self.output.closed {
-                return if self.output.started {
+            if self.printed.closed {
+                return if self.printed.started {
                     Ok(None)
                 } else {
-                    Err(self.output.failure(self.step))
+                    Err(self.printed.failure(self.step))
                 };
             }
-            match tokio::time::timeout(timeout, self.rx.next()).await {
+            match tokio::time::timeout(timeout, self.output.next()).await {
                 Err(_) => {
                     return Err(InstallError::TimedOut {
                         step: self.step,
                         after: timeout,
                     });
                 }
-                Ok(message) => self.output.receive(message),
+                Ok(message) => self.printed.receive(message),
             }
         }
     }
 
     /// Sends bytes to the script's stdin.
     pub(crate) async fn send(&mut self, bytes: &[u8]) -> Result<(), InstallError> {
-        self.tx.write(bytes).await?;
+        self.input.write(bytes).await?;
         Ok(())
     }
 
@@ -114,7 +115,7 @@ impl Script {
     ) -> Result<(), InstallError> {
         let mut sent = 0;
         for piece in bytes.chunks(chunk.max(1)) {
-            let send = self.tx.write(piece);
+            let send = self.input.write(piece);
             tokio::pin!(send);
             let stalled = tokio::time::sleep(timeout);
             tokio::pin!(stalled);
@@ -124,9 +125,9 @@ impl Script {
                         result?;
                         break;
                     }
-                    message = self.rx.next() => {
-                        self.output.receive(message);
-                        if self.output.closed || self.output.stdout.contains(&b'\n') {
+                    message = self.output.next() => {
+                        self.printed.receive(message);
+                        if self.printed.closed || self.printed.stdout.contains(&b'\n') {
                             return Ok(());
                         }
                     }
@@ -143,12 +144,12 @@ impl Script {
 
     /// The script's exit status, once it has ended.
     pub(crate) fn exit_status(&self) -> Option<u32> {
-        self.output.exit_status
+        self.printed.exit_status
     }
 
     /// The stderr the script wrote so far, for error messages.
     pub(crate) fn stderr(&self) -> String {
-        String::from_utf8_lossy(&self.output.stderr)
+        String::from_utf8_lossy(&self.printed.stderr)
             .trim()
             .to_owned()
     }

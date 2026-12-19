@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 use super::BridgeError;
 use crate::channel::{
-    ChannelEvent, ChannelInput, ChannelOutput, Command, HostChannels, LocalChannels,
+    ChannelEvent, ChannelInput, ChannelOutput, HostChannels, LocalChannels, ServerCommand,
 };
 
 /// The most bytes of frames queued for a channel's owner.
@@ -42,13 +42,15 @@ pub type ActivityHandler = Arc<dyn Fn() + Send + Sync>;
 /// How bridge processes are started: one per channel.
 #[derive(Clone)]
 pub enum Launcher {
-    /// Channels to the Host, each running the installed `neno-server` at
-    /// `server_path` (an absolute path on the Host, such as
-    /// [`crate::install::InstalledRelease::server_path`]).
+    /// Channels to the Host, each running the `neno-server` of the
+    /// installed Release `release_id` ([`HostChannels::open_server`]).
     Host {
-        /// The Host's one link; every channel shares it.
+        /// The Host's channels; every bridge shares them.
         channels: Arc<dyn HostChannels>,
-        /// The `neno-server` to run.
+        /// The Release.
+        release_id: String,
+        /// Its `neno-server`: an absolute path on the Host, such as
+        /// [`crate::install::InstalledRelease::server_path`].
         server_path: String,
     },
     /// Local processes, for tests and development: `program` with exactly
@@ -64,8 +66,13 @@ pub enum Launcher {
 impl fmt::Debug for Launcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Launcher::Host { server_path, .. } => f
+            Launcher::Host {
+                release_id,
+                server_path,
+                ..
+            } => f
                 .debug_struct("Host")
+                .field("release_id", release_id)
                 .field("server_path", server_path)
                 .finish_non_exhaustive(),
             Launcher::Local { program, .. } => f
@@ -208,54 +215,34 @@ pub(crate) struct Link {
     pub(crate) receiver: Receiver,
 }
 
-/// Which `neno-server` subcommand a channel runs.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Program {
-    /// `bridge --stdio`: a control or terminal channel.
-    Bridge,
-    /// `transfer --stdio`: a transfer channel.
-    Transfer,
-}
-
-impl Program {
-    fn subcommand(self) -> &'static str {
-        match self {
-            Program::Bridge => "bridge",
-            Program::Transfer => "transfer",
-        }
-    }
-
-    /// `server` running this program.
-    fn command(self, server: impl Into<OsString>, storage_quota: u64) -> Command {
-        Command::new(server)
-            .args([self.subcommand(), "--stdio", "--storage-quota"])
-            .arg(storage_quota.to_string())
-    }
-}
+pub(crate) use crate::channel::ServerProgram as Program;
 
 impl Launcher {
-    /// Ends the link at once, and with it every channel on it: for a link
-    /// that stopped answering. Local bridges have no link to end.
+    /// Ends every channel to the Host at once: for a Host that stopped
+    /// answering. Local bridges have nothing to end (each runs on
+    /// channels of its own).
     pub(crate) fn shut_down(&self) {
         if let Launcher::Host { channels, .. } = self {
             channels.shut_down();
         }
     }
 
-    /// Whether `self` and `other` start the same program over the same
-    /// link.
+    /// Whether `self` and `other` start the same `neno-server` on the same
+    /// channels.
     pub fn same_as(&self, other: &Launcher) -> bool {
         match (self, other) {
             (
                 Launcher::Host {
                     channels: a,
+                    release_id: release_a,
                     server_path: path_a,
                 },
                 Launcher::Host {
                     channels: b,
+                    release_id: release_b,
                     server_path: path_b,
                 },
-            ) => Arc::ptr_eq(a, b) && path_a == path_b,
+            ) => Arc::ptr_eq(a, b) && release_a == release_b && path_a == path_b,
             (
                 Launcher::Local {
                     program: a,
@@ -288,23 +275,27 @@ impl Launcher {
         storage_quota: u64,
         on_activity: Option<ActivityHandler>,
     ) -> Result<Link, BridgeError> {
-        let (channels, command): (Arc<dyn HostChannels>, Command) = match self {
+        let (channels, opened): (Arc<dyn HostChannels>, _) = match self {
             Launcher::Host {
                 channels,
+                release_id,
                 server_path,
-            } => (
-                channels.clone(),
-                program.command(server_path, storage_quota),
-            ),
-            Launcher::Local { program: path, env } => (
-                Arc::new(LocalChannels::new(env.clone())),
-                program.command(path, storage_quota),
-            ),
+            } => {
+                let server = ServerCommand {
+                    release_id: release_id.clone(),
+                    path: server_path.clone(),
+                    program,
+                    storage_quota,
+                };
+                (channels.clone(), channels.open_server(&server).await)
+            }
+            Launcher::Local { program: path, env } => {
+                let local = LocalChannels::new(env.clone());
+                let opened = local.open(&program.command(path, storage_quota)).await;
+                (Arc::new(local), opened)
+            }
         };
-        let channel = channels
-            .open(&command)
-            .await
-            .map_err(|error| BridgeError::Launch(error.to_string()))?;
+        let channel = opened.map_err(|error| BridgeError::Launch(error.to_string()))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let queued = Arc::new(AtomicUsize::new(0));
         let queue = Queue {
@@ -314,8 +305,8 @@ impl Launcher {
         };
         tokio::spawn(async move {
             read(channel.output, queue).await;
-            // The link stays up while its channel is: dropping the last
-            // handle to an SSH connection closes it.
+            // The channels stay open while this one is: dropping the last
+            // handle to them may end them (an SSH client disconnects).
             drop(channels);
         });
         Ok(Link {

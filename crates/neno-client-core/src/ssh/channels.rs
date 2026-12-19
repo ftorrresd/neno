@@ -2,7 +2,7 @@
 //! run by the remote account's login shell.
 
 use russh::client::Msg;
-use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Sig};
 
 use super::client::{SshConnection, SshError};
 use crate::channel::{
@@ -80,7 +80,7 @@ impl ChannelOutput for Output {
                     }
                     ChannelMsg::ExitStatus { exit_status } => ChannelEvent::Exited(exit_status),
                     ChannelMsg::ExitSignal { signal_name, .. } => {
-                        ChannelEvent::Killed(format!("{signal_name:?}"))
+                        ChannelEvent::Killed(signal(signal_name))
                     }
                     ChannelMsg::Failure => ChannelEvent::Refused,
                     ChannelMsg::Close => return None,
@@ -89,4 +89,24 @@ impl ChannelOutput for Output {
             }
         })
     }
+}
+
+/// The signal's name as SSH sends it, without `SIG` (`KILL`).
+fn signal(sig: Sig) -> String {
+    let name = match sig {
+        Sig::ABRT => "ABRT",
+        Sig::ALRM => "ALRM",
+        Sig::FPE => "FPE",
+        Sig::HUP => "HUP",
+        Sig::ILL => "ILL",
+        Sig::INT => "INT",
+        Sig::KILL => "KILL",
+        Sig::PIPE => "PIPE",
+        Sig::QUIT => "QUIT",
+        Sig::SEGV => "SEGV",
+        Sig::TERM => "TERM",
+        Sig::USR1 => "USR1",
+        Sig::Custom(name) => return name,
+    };
+    name.to_owned()
 }

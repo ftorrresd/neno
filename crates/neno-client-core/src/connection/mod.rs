@@ -288,7 +288,7 @@ enum Served {
     /// Over SSH: every Session through the bridge of its own Release.
     Releases {
         sessions: Arc<HostSessions>,
-        link: Arc<dyn HostChannels>,
+        channels: Arc<dyn HostChannels>,
     },
     /// One bridge, for [`Connection::over`].
     Bridge(Arc<Bridge>),
@@ -314,11 +314,11 @@ impl Served {
     /// Waits until the link is known to be gone, and says why.
     async fn closed(&self) -> String {
         match self {
-            Served::Releases { link, .. } => {
-                while !link.is_closed() {
+            Served::Releases { channels, .. } => {
+                while !channels.is_closed() {
                     tokio::time::sleep(CLOSED_CHECK).await;
                 }
-                "the SSH connection closed".to_owned()
+                "the link to the Host closed".to_owned()
             }
             Served::Bridge(bridge) => bridge.closed().await,
         }
@@ -353,7 +353,7 @@ impl Served {
     /// Ends the link at once, and every channel on it.
     fn shut_down(&self) {
         match self {
-            Served::Releases { link, .. } => link.shut_down(),
+            Served::Releases { channels, .. } => channels.shut_down(),
             Served::Bridge(bridge) => bridge.launcher().shut_down(),
         }
     }
@@ -516,7 +516,7 @@ impl Connection {
 
     /// The bridge new Sessions use, on the current link (started again if
     /// its control channel closed): its launcher opens transfer channels on
-    /// the same link. After a reconnect it is another bridge.
+    /// the same channels. After a reconnect it is another bridge.
     pub async fn bridge(&self) -> Result<Arc<Bridge>, ReleaseError> {
         self.served()?.bridge().await
     }
@@ -813,8 +813,9 @@ async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
             })
             .await?;
             shared.set_state(ConnectionState::Installing);
-            let link: Arc<dyn HostChannels> = Arc::new(ssh);
-            let sessions = HostSessions::open(link.clone(), &host.name, releases.clone()).await?;
+            let channels: Arc<dyn HostChannels> = Arc::new(ssh);
+            let sessions =
+                HostSessions::open(channels.clone(), &host.name, releases.clone()).await?;
             let server = match sessions.release_for_new_sessions() {
                 Some(_) => Some(sessions.bridge().await?.server().clone()),
                 None => None,
@@ -822,7 +823,7 @@ async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
             Ok(Up {
                 served: Served::Releases {
                     sessions: Arc::new(sessions),
-                    link,
+                    channels,
                 },
                 server,
                 warnings: resolved.warnings,

@@ -167,7 +167,7 @@ impl ConfirmedMove {
 }
 
 /// A Host's Sessions, each served by the bridge of the Release it runs on,
-/// over the Host's one link ([`HostChannels`]). See the [module docs](super).
+/// over the Host's one [`HostChannels`]. See the [module docs](super).
 ///
 /// [`HostSessions::open`] probes the Host's Releases, decides what to do
 /// about them ([`ClientRelease::plan`]), installs the Client's own Release
@@ -359,6 +359,7 @@ impl HostSessions {
         }
         let launcher = Launcher::Host {
             channels: self.channels.clone(),
+            release_id: release.to_owned(),
             server_path: format!("{}/releases/{release}/neno-server", self.root),
         };
         let bridge = Bridge::start(launcher, self.options.bridge.clone()).await?;
