@@ -145,7 +145,7 @@ impl DropQueue {
             .await;
         {
             let mut current = queue.launcher.lock().unwrap_or_else(|e| e.into_inner());
-            if !same_link(&current, &launcher) {
+            if !Launcher::same_as(&current, &launcher) {
                 queue.transfers.reconnect(launcher.clone());
                 *current = launcher;
             }
@@ -156,33 +156,6 @@ impl DropQueue {
     /// The queue, if it was made.
     pub fn made(&self) -> Option<&Transfers> {
         self.0.get().map(|queue| &queue.transfers)
-    }
-}
-
-/// Whether two launchers start channels on the same link.
-fn same_link(a: &Launcher, b: &Launcher) -> bool {
-    match (a, b) {
-        (
-            Launcher::Ssh {
-                connection: a,
-                server_path: path_a,
-            },
-            Launcher::Ssh {
-                connection: b,
-                server_path: path_b,
-            },
-        ) => Arc::ptr_eq(a, b) && path_a == path_b,
-        (
-            Launcher::Local {
-                program: a,
-                env: env_a,
-            },
-            Launcher::Local {
-                program: b,
-                env: env_b,
-            },
-        ) => a == b && env_a == env_b,
-        _ => false,
     }
 }
 

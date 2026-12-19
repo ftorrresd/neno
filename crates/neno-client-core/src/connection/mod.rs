@@ -67,12 +67,13 @@ use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, ConnectError, Launcher,
     NewSession, RecipeSession, ServerInfo, SessionSummary, StorageReport,
 };
+use crate::channel::HostChannels;
 use crate::config::Host;
 use crate::install::{InstallError, InstallOptions};
 use crate::releases::{
     ClientRelease, HostSessions, HostSessionsOptions, ReleaseError, UpdateAnswers,
 };
-use crate::ssh::{ConfigWarning, Passwords, Prompter, SshConfig, SshConnection, SshError};
+use crate::ssh::{ConfigWarning, Passwords, Prompter, SshConfig, SshError};
 
 /// How a Connection reconnects and checks its link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -287,7 +288,7 @@ enum Served {
     /// Over SSH: every Session through the bridge of its own Release.
     Releases {
         sessions: Arc<HostSessions>,
-        ssh: Arc<SshConnection>,
+        link: Arc<dyn HostChannels>,
     },
     /// One bridge, for [`Connection::over`].
     Bridge(Arc<Bridge>),
@@ -313,8 +314,8 @@ impl Served {
     /// Waits until the link is known to be gone, and says why.
     async fn closed(&self) -> String {
         match self {
-            Served::Releases { ssh, .. } => {
-                while !ssh.is_closed() {
+            Served::Releases { link, .. } => {
+                while !link.is_closed() {
                     tokio::time::sleep(CLOSED_CHECK).await;
                 }
                 "the SSH connection closed".to_owned()
@@ -352,7 +353,7 @@ impl Served {
     /// Ends the link at once, and every channel on it.
     fn shut_down(&self) {
         match self {
-            Served::Releases { ssh, .. } => ssh.shut_down(),
+            Served::Releases { link, .. } => link.shut_down(),
             Served::Bridge(bridge) => bridge.launcher().shut_down(),
         }
     }
@@ -515,7 +516,7 @@ impl Connection {
 
     /// The bridge new Sessions use, on the current link (started again if
     /// its control channel closed): its launcher opens transfer channels on
-    /// the same SSH connection. After a reconnect it is another bridge.
+    /// the same link. After a reconnect it is another bridge.
     pub async fn bridge(&self) -> Result<Arc<Bridge>, ReleaseError> {
         self.served()?.bridge().await
     }
@@ -812,8 +813,8 @@ async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
             })
             .await?;
             shared.set_state(ConnectionState::Installing);
-            let ssh = Arc::new(ssh);
-            let sessions = HostSessions::open(ssh.clone(), &host.name, releases.clone()).await?;
+            let link: Arc<dyn HostChannels> = Arc::new(ssh);
+            let sessions = HostSessions::open(link.clone(), &host.name, releases.clone()).await?;
             let server = match sessions.release_for_new_sessions() {
                 Some(_) => Some(sessions.bridge().await?.server().clone()),
                 None => None,
@@ -821,7 +822,7 @@ async fn dial_once(shared: &Shared, dial: &Dial) -> Result<Up, ConnectError> {
             Ok(Up {
                 served: Served::Releases {
                     sessions: Arc::new(sessions),
-                    ssh,
+                    link,
                 },
                 server,
                 warnings: resolved.warnings,
@@ -926,7 +927,7 @@ fn reached_the_host(error: &ConnectError) -> bool {
     match error {
         ConnectError::Bridge(_) => true,
         ConnectError::Install(error) | ConnectError::Release(ReleaseError::Install(error)) => {
-            !matches!(error, InstallError::Ssh(_))
+            !matches!(error, InstallError::Channel(_))
         }
         ConnectError::Release(ReleaseError::Bridge(_)) => true,
         _ => false,
@@ -935,8 +936,8 @@ fn reached_the_host(error: &ConnectError) -> bool {
 
 fn classify_install(error: &InstallError) -> Kind {
     match error {
-        InstallError::Ssh(error) => classify_ssh(error),
-        InstallError::TimedOut { .. }
+        InstallError::Channel(_)
+        | InstallError::TimedOut { .. }
         | InstallError::UploadIncomplete { .. }
         | InstallError::InstallBusy { .. } => Kind::Transient,
         _ => Kind::Permanent,

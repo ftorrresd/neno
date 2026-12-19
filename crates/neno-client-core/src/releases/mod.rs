@@ -23,7 +23,8 @@
 //!   that, the older Sessions are listed but can't be attached
 //!   ([`Availability::BelowFloor`]).
 //!
-//! [`HostSessions`] does all this over a Host's SSH connection: it routes
+//! [`HostSessions`] does all this over a Host's one link
+//! ([`crate::channel::HostChannels`]): it routes
 //! every Session to the bridge of its own Release (so one Host can have
 //! bridges of several Releases running), Updates on request, and deletes
 //! Releases no Session uses any more. Sessions come onto a newer Release

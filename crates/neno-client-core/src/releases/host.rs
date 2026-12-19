@@ -12,11 +12,11 @@ use crate::bridge::{
     AttachOptions, AttachedSession, Bridge, BridgeError, BridgeOptions, Launcher, NewSession,
     RecipeSession, SessionState, SessionSummary,
 };
+use crate::channel::HostChannels;
 use crate::diagnostics::LogoutReport;
 use crate::install::{
     InstallError, InstallOptions, InstalledRelease, ensure_installed, ensure_installed_after, probe,
 };
-use crate::ssh::SshConnection;
 
 use super::answers::AnswersError;
 
@@ -167,7 +167,7 @@ impl ConfirmedMove {
 }
 
 /// A Host's Sessions, each served by the bridge of the Release it runs on,
-/// over the Host's one SSH connection. See the [module docs](super).
+/// over the Host's one link ([`HostChannels`]). See the [module docs](super).
 ///
 /// [`HostSessions::open`] probes the Host's Releases, decides what to do
 /// about them ([`ClientRelease::plan`]), installs the Client's own Release
@@ -176,7 +176,7 @@ impl ConfirmedMove {
 /// is attached, renamed or terminated. Every method takes `&self`; share it
 /// between the Connection's Tabs.
 pub struct HostSessions {
-    connection: Arc<SshConnection>,
+    channels: Arc<dyn HostChannels>,
     host: String,
     options: HostSessionsOptions,
     root: String,
@@ -196,12 +196,12 @@ impl std::fmt::Debug for HostSessions {
 
 impl HostSessions {
     /// Sets up the Host named `host` (its config entry, or ssh_config
-    /// alias, which keys the remembered answers) behind `connection`. Fails
+    /// alias, which keys the remembered answers) behind `channels`. Fails
     /// as installing does, or when the bridge new Sessions use can't start.
     /// A Host that must be Updated opens with [`UpdateDecision::Required`]
     /// and no bridge: only [`HostSessions::update`] works then.
     pub async fn open(
-        connection: Arc<SshConnection>,
+        channels: Arc<dyn HostChannels>,
         host: &str,
         options: HostSessionsOptions,
     ) -> Result<HostSessions, ReleaseError> {
@@ -211,7 +211,7 @@ impl HostSessions {
             .and_then(|path| UpdateAnswers::load(path).ok())
             .unwrap_or_default();
         let client = &options.client;
-        let probe = probe(&connection, client.release_id(), &options.install).await?;
+        let probe = probe(&*channels, client.release_id(), &options.install).await?;
         let root = probe.root.clone();
         let Plan {
             decision,
@@ -221,12 +221,12 @@ impl HostSessions {
         let mut installed = probe.installed.clone();
         if install_own {
             installed =
-                ensure_installed_after(&connection, client.server(), &options.install, probe)
+                ensure_installed_after(&*channels, client.server(), &options.install, probe)
                     .await?
                     .releases;
         }
         let sessions = HostSessions {
-            connection,
+            channels,
             host: host.to_owned(),
             options,
             root,
@@ -283,7 +283,7 @@ impl HostSessions {
     pub async fn update(&self) -> Result<InstalledRelease, ReleaseError> {
         let client = &self.options.client;
         let installed =
-            ensure_installed(&self.connection, client.server(), &self.options.install).await?;
+            ensure_installed(&*self.channels, client.server(), &self.options.install).await?;
         {
             let mut state = self.state();
             state.installed = installed.releases.clone();
@@ -357,8 +357,8 @@ impl HostSessions {
         if let Some(bridge) = bridges.get(release).filter(|bridge| !bridge.is_closed()) {
             return Ok(bridge.clone());
         }
-        let launcher = Launcher::Ssh {
-            connection: self.connection.clone(),
+        let launcher = Launcher::Host {
+            channels: self.channels.clone(),
             server_path: format!("{}/releases/{release}/neno-server", self.root),
         };
         let bridge = Bridge::start(launcher, self.options.bridge.clone()).await?;

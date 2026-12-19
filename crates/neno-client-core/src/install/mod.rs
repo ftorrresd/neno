@@ -9,7 +9,7 @@
 //!    `~/.local/share/neno`), checks that it is writable and that programs
 //!    can run from it, and runs the Release once if it is already there.
 //! 2. If the Release is missing (or damaged), the installer takes the
-//!    install lock, streams the binary over the exec channel's stdin into a
+//!    install lock, streams the binary over the channel's stdin into a
 //!    private, uniquely named staging directory, checks its size, runs it
 //!    once to report its identity and SHA-256 (`neno-server version
 //!    --sha256`), compares those here, and only then renames the staging
@@ -32,7 +32,7 @@ use std::time::Duration;
 pub use error::{InstallError, LockOwner, Step};
 pub use release::{InvalidRelease, SERVER_ARCH, SERVER_OS, ServerRelease, is_release_id};
 
-use crate::ssh::SshConnection;
+use crate::channel::HostChannels;
 use script::Script;
 
 const PROBE: &str = include_str!("probe.sh");
@@ -202,21 +202,21 @@ impl ReleaseReport {
     }
 }
 
-/// Makes sure `release` is installed on the Host behind `connection`,
+/// Makes sure `release` is installed on the Host behind `channels`,
 /// installing it if needed. See the [module docs](self).
 pub async fn ensure_installed(
-    connection: &SshConnection,
+    channels: &dyn HostChannels,
     release: &ServerRelease,
     options: &InstallOptions,
 ) -> Result<InstalledRelease, InstallError> {
-    let probe = probe(connection, release.release_id(), options).await?;
-    ensure_installed_after(connection, release, options, probe).await
+    let probe = probe(channels, release.release_id(), options).await?;
+    ensure_installed_after(channels, release, options, probe).await
 }
 
 /// [`ensure_installed`], given what [`probe`] just found when asked about
-/// `release`, which saves an exec when the Release is already installed.
+/// `release`, which saves a channel when the Release is already installed.
 pub async fn ensure_installed_after(
-    connection: &SshConnection,
+    channels: &dyn HostChannels,
     release: &ServerRelease,
     options: &InstallOptions,
     probe: HostProbe,
@@ -252,12 +252,11 @@ pub async fn ensure_installed_after(
 
     let mut stale = Vec::new();
     let mut outcome =
-        run_installer(connection, release, mode, &probe.root, options, &mut stale).await?;
+        run_installer(channels, release, mode, &probe.root, options, &mut stale).await?;
     if outcome == Installer::FoundBad {
         // Another Client installed a copy we don't trust; replace it.
         mode = Mode::Replace;
-        outcome =
-            run_installer(connection, release, mode, &probe.root, options, &mut stale).await?;
+        outcome = run_installer(channels, release, mode, &probe.root, options, &mut stale).await?;
     }
     let outcome = match outcome {
         Installer::Activated => {
@@ -270,7 +269,7 @@ pub async fn ensure_installed_after(
         Installer::FoundGood => InstallOutcome::AlreadyInstalled,
         Installer::FoundBad | Installer::LostRace => {
             // Someone else's copy is in place: trust it only once verified.
-            let again = probe_release(connection, release, options).await?;
+            let again = probe_release(channels, release, options).await?;
             return Ok(installed(
                 &again,
                 release,
@@ -287,12 +286,12 @@ pub async fn ensure_installed_after(
     Ok(done)
 }
 
-/// Probes the Host behind `connection`: its platform, the install
+/// Probes the Host behind `channels`: its platform, the install
 /// directory, and the installed Releases, running `release_id` once if it
 /// is installed. Fails when the login scripts print text, and when the
 /// install directory can't be created.
 pub async fn probe(
-    connection: &SshConnection,
+    channels: &dyn HostChannels,
     release_id: &str,
     options: &InstallOptions,
 ) -> Result<HostProbe, InstallError> {
@@ -302,7 +301,7 @@ pub async fn probe(
             detail: format!("{release_id:?} is not a Release ID"),
         });
     }
-    let mut script = Script::start(connection, Step::Probe, PROBE, &[release_id]).await?;
+    let mut script = Script::start(channels, Step::Probe, PROBE, &[release_id]).await?;
     let mut lines = Vec::new();
     while let Some(line) = script.line(options.step_timeout).await? {
         lines.push(line);
@@ -339,11 +338,11 @@ pub async fn probe(
 
 /// Probes again and verifies the Release someone else installed.
 async fn probe_release(
-    connection: &SshConnection,
+    channels: &dyn HostChannels,
     release: &ServerRelease,
     options: &InstallOptions,
 ) -> Result<HostProbe, InstallError> {
-    let probe = probe(connection, release.release_id(), options).await?;
+    let probe = probe(channels, release.release_id(), options).await?;
     match &probe.release {
         Some(report) => verify_theirs(report, release, &probe.root)?,
         None => {
@@ -396,7 +395,7 @@ enum Installer {
 }
 
 async fn run_installer(
-    connection: &SshConnection,
+    channels: &dyn HostChannels,
     release: &ServerRelease,
     mode: Mode,
     root: &str,
@@ -410,7 +409,7 @@ async fn run_installer(
         Mode::Replace => "replace",
     };
     let mut script = Script::start(
-        connection,
+        channels,
         Step::Install,
         INSTALL,
         &[release.release_id(), &size, &wait, mode_word],

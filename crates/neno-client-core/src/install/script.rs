@@ -1,7 +1,7 @@
 //! Running neno's install scripts on a Host.
 //!
-//! A script travels as the first bytes of an exec channel's stdin. The exec
-//! request itself is one line that every login shell (sh, bash, zsh, ksh,
+//! A script travels as the first bytes of a channel's stdin. The command
+//! itself is one line that every login shell (sh, bash, zsh, ksh,
 //! fish, csh) reads the same way: `sh -c 'eval "$(head -c LENGTH)"' NAME
 //! ARGS...`. `head -c` reads exactly the script, so whatever follows on
 //! stdin (the binary, the Client's answers) is left for the script.
@@ -11,11 +11,8 @@
 
 use std::time::Duration;
 
-use russh::client::Msg;
-use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
-
 use super::error::{InstallError, Step};
-use crate::ssh::{SshConnection, SshError};
+use crate::channel::{ChannelEvent, ChannelInput, ChannelOutput, Command, HostChannels};
 
 const COMMON: &str = include_str!("common.sh");
 
@@ -28,8 +25,8 @@ const NOISE_LIMIT: usize = 64 * 1024;
 /// A script running on the Host.
 pub(crate) struct Script {
     step: Step,
-    rx: ChannelReadHalf,
-    tx: ChannelWriteHalf<Msg>,
+    rx: Box<dyn ChannelOutput>,
+    tx: Box<dyn ChannelInput>,
     output: Output,
 }
 
@@ -47,30 +44,24 @@ impl Script {
     /// Starts `body` (after the common prelude) with `args`, which must be
     /// plain words (see [`is_word`]).
     pub(crate) async fn start(
-        connection: &SshConnection,
+        channels: &dyn HostChannels,
         step: Step,
         body: &str,
         args: &[&str],
     ) -> Result<Script, InstallError> {
         debug_assert!(args.iter().all(|arg| is_word(arg)), "{args:?}");
         let text = format!("{COMMON}\n{body}");
-        let mut command = format!(
-            "sh -c 'eval \"$(head -c {})\"' {}",
-            text.len(),
-            step.script_name()
-        );
-        for arg in args {
-            command.push(' ');
-            command.push_str(arg);
-        }
-        let channel = connection.open_session_channel().await?;
-        channel.exec(true, command).await.map_err(SshError::from)?;
-        let (rx, tx) = channel.split();
-        tx.data(text.as_bytes()).await.map_err(SshError::from)?;
+        let command = Command::new("sh")
+            .arg("-c")
+            .arg(format!("eval \"$(head -c {})\"", text.len()))
+            .arg(step.script_name())
+            .args(args);
+        let mut channel = channels.open(&command).await?;
+        channel.input.write(text.as_bytes()).await?;
         Ok(Script {
             step,
-            rx,
-            tx,
+            rx: channel.output,
+            tx: channel.input,
             output: Output::default(),
         })
     }
@@ -91,7 +82,7 @@ impl Script {
                     Err(self.output.failure(self.step))
                 };
             }
-            match tokio::time::timeout(timeout, self.rx.wait()).await {
+            match tokio::time::timeout(timeout, self.rx.next()).await {
                 Err(_) => {
                     return Err(InstallError::TimedOut {
                         step: self.step,
@@ -104,8 +95,8 @@ impl Script {
     }
 
     /// Sends bytes to the script's stdin.
-    pub(crate) async fn send(&self, bytes: &[u8]) -> Result<(), InstallError> {
-        self.tx.data(bytes).await.map_err(SshError::from)?;
+    pub(crate) async fn send(&mut self, bytes: &[u8]) -> Result<(), InstallError> {
+        self.tx.write(bytes).await?;
         Ok(())
     }
 
@@ -123,17 +114,17 @@ impl Script {
     ) -> Result<(), InstallError> {
         let mut sent = 0;
         for piece in bytes.chunks(chunk.max(1)) {
-            let send = self.tx.data(piece);
+            let send = self.tx.write(piece);
             tokio::pin!(send);
             let stalled = tokio::time::sleep(timeout);
             tokio::pin!(stalled);
             loop {
                 tokio::select! {
                     result = &mut send => {
-                        result.map_err(SshError::from)?;
+                        result?;
                         break;
                     }
-                    message = self.rx.wait() => {
+                    message = self.rx.next() => {
                         self.output.receive(message);
                         if self.output.closed || self.output.stdout.contains(&b'\n') {
                             return Ok(());
@@ -164,17 +155,16 @@ impl Script {
 }
 
 impl Output {
-    fn receive(&mut self, message: Option<ChannelMsg>) {
-        match message {
-            Some(ChannelMsg::Data { data }) => self.stdout.extend_from_slice(&data),
-            Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+    fn receive(&mut self, event: Option<ChannelEvent>) {
+        match event {
+            Some(ChannelEvent::Stdout(data)) => self.stdout.extend_from_slice(&data),
+            Some(ChannelEvent::Stderr(data)) => {
                 let room = STDERR_LIMIT.saturating_sub(self.stderr.len());
                 self.stderr.extend_from_slice(&data[..data.len().min(room)]);
             }
-            Some(ChannelMsg::ExitStatus { exit_status }) => self.exit_status = Some(exit_status),
-            // Failure: the Host refused the exec request.
-            Some(ChannelMsg::Failure) | Some(ChannelMsg::Close) | None => self.closed = true,
-            Some(_) => {}
+            Some(ChannelEvent::Exited(status)) => self.exit_status = Some(status),
+            Some(ChannelEvent::Killed(_)) => {}
+            Some(ChannelEvent::Refused) | None => self.closed = true,
         }
     }
 

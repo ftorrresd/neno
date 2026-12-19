@@ -17,10 +17,14 @@
 //! connection but that neno doesn't honour. Resolve before every connect:
 //! the file is read afresh each time.
 //!
+//! An [`SshConnection`] is the Host's [`crate::channel::HostChannels`]: each
+//! command runs on an exec channel of its own.
+//!
 //! russh does the protocol, with the statically linked aws-lc-rs crypto
 //! backend; no OpenSSL is involved.
 
 mod auth;
+mod channels;
 mod client;
 mod config;
 mod key_file;

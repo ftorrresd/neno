@@ -1,35 +1,31 @@
-//! One bridge process and its channel: `neno-server bridge --stdio` on an
-//! SSH exec channel (or, for tests, a local process), with frames going in
-//! and coming out.
+//! One bridge process and its channel: `neno-server bridge --stdio` on a
+//! channel to the Host ([`HostChannels`]), or, for tests, a local process,
+//! with frames going in and coming out.
 //!
 //! A reader task decodes the bridge's stdout into envelopes and queues them
-//! for whoever owns the channel. It never waits for that owner: russh
-//! hands every channel's data over from the connection's one task, so a
-//! channel that stops reading would stall every other channel to the Host.
-//! Instead the queue is bounded in bytes ([`MAX_QUEUED`]); an owner that
-//! lets it grow past that loses the channel, and attaching again catches
-//! up, the way a worker drops an attacher that falls behind.
+//! for whoever owns the channel. It never waits for that owner: the SSH
+//! client hands every channel's data over from the connection's one task,
+//! so a channel that stops reading would stall every other channel to the
+//! Host. Instead the queue is bounded in bytes ([`MAX_QUEUED`]); an owner
+//! that lets it grow past that loses the channel, and attaching again
+//! catches up, the way a worker drops an attacher that falls behind.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use neno_proto::{
     Envelope, ErrorCode, LENGTH_PREFIX_LEN, ProtocolError, decode_payload, frame_len,
 };
-use russh::client::Msg;
-use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 
 use super::BridgeError;
-use crate::ssh::SshConnection;
+use crate::channel::{
+    ChannelEvent, ChannelInput, ChannelOutput, Command, HostChannels, LocalChannels,
+};
 
 /// The most bytes of frames queued for a channel's owner.
 pub(crate) const MAX_QUEUED: usize = 64 * 1024 * 1024;
@@ -40,21 +36,18 @@ const STDERR_LIMIT: usize = 16 * 1024;
 /// The most unexpected output quoted back in [`BridgeError::Noise`].
 const NOISE_LIMIT: usize = 4096;
 
-/// How long a local bridge gets to exit once its output has ended.
-const EXIT_WAIT: Duration = Duration::from_secs(2);
-
 /// Called after each frame arrives, from the reader task.
 pub type ActivityHandler = Arc<dyn Fn() + Send + Sync>;
 
 /// How bridge processes are started: one per channel.
 #[derive(Clone)]
 pub enum Launcher {
-    /// Exec channels on an SSH connection to the Host, each running the
-    /// installed `neno-server` at `server_path` (an absolute path on the
-    /// Host, such as [`crate::install::InstalledRelease::server_path`]).
-    Ssh {
-        /// The Host's one SSH connection; every channel shares it.
-        connection: Arc<SshConnection>,
+    /// Channels to the Host, each running the installed `neno-server` at
+    /// `server_path` (an absolute path on the Host, such as
+    /// [`crate::install::InstalledRelease::server_path`]).
+    Host {
+        /// The Host's one link; every channel shares it.
+        channels: Arc<dyn HostChannels>,
         /// The `neno-server` to run.
         server_path: String,
     },
@@ -71,8 +64,8 @@ pub enum Launcher {
 impl fmt::Debug for Launcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Launcher::Ssh { server_path, .. } => f
-                .debug_struct("Ssh")
+            Launcher::Host { server_path, .. } => f
+                .debug_struct("Host")
                 .field("server_path", server_path)
                 .finish_non_exhaustive(),
             Launcher::Local { program, .. } => f
@@ -182,59 +175,30 @@ fn queued_size(envelope: &Envelope) -> usize {
 }
 
 /// The sending side of a channel.
-pub(crate) enum Sender {
-    Ssh(ChannelWriteHalf<Msg>),
-    /// The program's stdin, until it is closed.
-    Local(Option<ChildStdin>),
-}
+pub(crate) struct Sender(Box<dyn ChannelInput>);
 
 impl Sender {
     /// Sends one frame.
     pub(crate) async fn send(&mut self, envelope: &Envelope) -> Result<(), BridgeError> {
         let frame = neno_proto::encode_frame(envelope)
             .map_err(|error| BridgeError::Protocol(error.to_string()))?;
-        match self {
-            Sender::Ssh(half) => half
-                .data(&frame[..])
-                .await
-                .map_err(|error| BridgeError::Closed {
-                    reason: format!("cannot write to the channel: {error}"),
-                }),
-            Sender::Local(stdin) => {
-                let result = async {
-                    let stdin = stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
-                    stdin.write_all(&frame).await?;
-                    stdin.flush().await
-                }
-                .await;
-                result.map_err(|error| BridgeError::Closed {
-                    reason: format!("cannot write to the bridge: {error}"),
-                })
-            }
-        }
+        self.0
+            .write(&frame)
+            .await
+            .map_err(|error| BridgeError::Closed {
+                reason: format!("cannot write to the bridge: {error}"),
+            })
     }
 
     /// Tells the program nothing more is coming, keeping the channel open
     /// for what it says as it exits (its end follows once it has exited).
     pub(crate) async fn finish(&mut self) {
-        match self {
-            Sender::Ssh(half) => {
-                let _ = half.eof().await;
-            }
-            // Only closing the pipe tells the program.
-            Sender::Local(stdin) => drop(stdin.take()),
-        }
+        self.0.finish().await;
     }
 
     /// Tells the bridge nothing more is coming.
     pub(crate) async fn close(&mut self) {
-        match self {
-            Sender::Ssh(half) => {
-                let _ = half.eof().await;
-                let _ = half.close().await;
-            }
-            Sender::Local(stdin) => drop(stdin.take()),
-        }
+        self.0.close().await;
     }
 }
 
@@ -260,14 +224,49 @@ impl Program {
             Program::Transfer => "transfer",
         }
     }
+
+    /// `server` running this program.
+    fn command(self, server: impl Into<OsString>, storage_quota: u64) -> Command {
+        Command::new(server)
+            .args([self.subcommand(), "--stdio", "--storage-quota"])
+            .arg(storage_quota.to_string())
+    }
 }
 
 impl Launcher {
     /// Ends the link at once, and with it every channel on it: for a link
     /// that stopped answering. Local bridges have no link to end.
     pub(crate) fn shut_down(&self) {
-        if let Launcher::Ssh { connection, .. } = self {
-            connection.shut_down();
+        if let Launcher::Host { channels, .. } = self {
+            channels.shut_down();
+        }
+    }
+
+    /// Whether `self` and `other` start the same program over the same
+    /// link.
+    pub fn same_as(&self, other: &Launcher) -> bool {
+        match (self, other) {
+            (
+                Launcher::Host {
+                    channels: a,
+                    server_path: path_a,
+                },
+                Launcher::Host {
+                    channels: b,
+                    server_path: path_b,
+                },
+            ) => Arc::ptr_eq(a, b) && path_a == path_b,
+            (
+                Launcher::Local {
+                    program: a,
+                    env: env_a,
+                },
+                Launcher::Local {
+                    program: b,
+                    env: env_b,
+                },
+            ) => a == b && env_a == env_b,
+            _ => false,
         }
     }
 
@@ -285,10 +284,27 @@ impl Launcher {
     /// after each frame arrives.
     pub(crate) async fn launch_program(
         &self,
-        subcommand: Program,
+        program: Program,
         storage_quota: u64,
         on_activity: Option<ActivityHandler>,
     ) -> Result<Link, BridgeError> {
+        let (channels, command): (Arc<dyn HostChannels>, Command) = match self {
+            Launcher::Host {
+                channels,
+                server_path,
+            } => (
+                channels.clone(),
+                program.command(server_path, storage_quota),
+            ),
+            Launcher::Local { program: path, env } => (
+                Arc::new(LocalChannels::new(env.clone())),
+                program.command(path, storage_quota),
+            ),
+        };
+        let channel = channels
+            .open(&command)
+            .await
+            .map_err(|error| BridgeError::Launch(error.to_string()))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let queued = Arc::new(AtomicUsize::new(0));
         let queue = Queue {
@@ -296,70 +312,17 @@ impl Launcher {
             queued: queued.clone(),
             on_activity,
         };
-        let sender = match self {
-            Launcher::Ssh {
-                connection,
-                server_path,
-            } => {
-                let command = format!(
-                    "{} {} --stdio --storage-quota {storage_quota}",
-                    quote(server_path)?,
-                    subcommand.subcommand()
-                );
-                let channel = connection
-                    .open_session_channel()
-                    .await
-                    .map_err(|error| BridgeError::Launch(error.to_string()))?;
-                channel
-                    .exec(true, command)
-                    .await
-                    .map_err(|error| BridgeError::Launch(error.to_string()))?;
-                let (read_half, write_half) = channel.split();
-                // The reader keeps the connection open while its channel
-                // is: dropping the last handle closes the socket.
-                let connection = connection.clone();
-                tokio::spawn(async move {
-                    read_ssh(read_half, queue).await;
-                    drop(connection);
-                });
-                Sender::Ssh(write_half)
-            }
-            Launcher::Local { program, env } => {
-                let mut child = tokio::process::Command::new(program)
-                    .args([subcommand.subcommand(), "--stdio", "--storage-quota"])
-                    .arg(storage_quota.to_string())
-                    .env_clear()
-                    .envs(env.iter().map(|(k, v)| (k, v)))
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .map_err(|error| {
-                        BridgeError::Launch(format!("cannot run {}: {error}", program.display()))
-                    })?;
-                let stdin = child.stdin.take().expect("piped stdin");
-                tokio::spawn(read_local(child, queue));
-                Sender::Local(Some(stdin))
-            }
-        };
+        tokio::spawn(async move {
+            read(channel.output, queue).await;
+            // The link stays up while its channel is: dropping the last
+            // handle to an SSH connection closes it.
+            drop(channels);
+        });
         Ok(Link {
-            sender,
+            sender: Sender(channel.input),
             receiver: Receiver { rx, queued },
         })
     }
-}
-
-/// `path` in single quotes, which every login shell (sh, bash, zsh, ksh,
-/// fish, csh) reads the same way, unless it holds a character one of them
-/// treats specially even there.
-fn quote(path: &str) -> Result<String, BridgeError> {
-    if path.is_empty() || path.contains(['\'', '\\', '!', '\n', '\r']) {
-        return Err(BridgeError::Launch(format!(
-            "the path {path:?} can't be quoted for every shell"
-        )));
-    }
-    Ok(format!("'{path}'"))
 }
 
 /// Where the reader task puts what it decodes.
@@ -499,34 +462,34 @@ fn keep_stderr(stderr: &mut Vec<u8>, data: &[u8]) {
     stderr.extend_from_slice(&data[..data.len().min(room)]);
 }
 
-async fn read_ssh(mut read_half: ChannelReadHalf, queue: Queue) {
+/// Reads the bridge's output until its channel closes, then queues the end.
+async fn read(mut output: Box<dyn ChannelOutput>, queue: Queue) {
     let mut decoder = Decoder::default();
     let mut stderr = Vec::new();
     let mut ending = Ending::default();
-    // On giving up, `read_half` is dropped, so russh's connection task
-    // never waits for this channel.
     let mut broken: Option<Ending> = None;
-    while let Some(message) = read_half.wait().await {
-        match message {
-            ChannelMsg::Data { data } => {
+    while let Some(event) = output.next().await {
+        match event {
+            ChannelEvent::Stdout(data) => {
                 if let Err(problem) = deliver(&mut decoder, &queue, &data) {
                     broken = Some(problem);
                     break;
                 }
             }
-            ChannelMsg::ExtendedData { data, ext: 1 } => keep_stderr(&mut stderr, &data),
-            ChannelMsg::ExitStatus { exit_status } => ending.exit_status = Some(exit_status),
-            ChannelMsg::ExitSignal { signal_name, .. } => {
-                ending.problem = Some(format!("neno-server was killed by {signal_name:?}"));
+            ChannelEvent::Stderr(data) => keep_stderr(&mut stderr, &data),
+            ChannelEvent::Exited(status) => ending.exit_status = Some(status),
+            ChannelEvent::Killed(signal) => {
+                ending.problem = Some(format!("neno-server was killed by {signal}"));
             }
-            ChannelMsg::Failure => {
+            ChannelEvent::Refused => {
                 ending.problem = Some("the Host refused to run neno-server".to_owned());
                 break;
             }
-            ChannelMsg::Close => break,
-            _ => {}
         }
     }
+    // On giving up, the output goes at once: the SSH client never waits for
+    // this channel again, and a local bridge is killed.
+    drop(output);
     if let Some(problem) = broken {
         ending.problem = problem.problem;
         ending.noise = problem.noise;
@@ -535,58 +498,4 @@ async fn read_ssh(mut read_half: ChannelReadHalf, queue: Queue) {
     }
     ending.stderr = String::from_utf8_lossy(&stderr).into_owned();
     queue.end(ending);
-}
-
-async fn read_local(mut child: Child, queue: Queue) {
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = Arc::new(Mutex::new(Vec::new()));
-    let stderr_task = child.stderr.take().map(|pipe| {
-        let stderr = stderr.clone();
-        tokio::spawn(collect_stderr(pipe, stderr))
-    });
-    let mut ending = Ending::default();
-    let mut decoder = Decoder::default();
-    if let Err(problem) = read_stdout(stdout, &mut decoder, &queue).await {
-        ending.problem = problem.problem;
-        ending.noise = problem.noise;
-        let _ = child.start_kill();
-    } else {
-        ending.noise = decoder.leftover_noise();
-    }
-    if let Ok(Ok(status)) = tokio::time::timeout(EXIT_WAIT, child.wait()).await {
-        ending.exit_status = status.code().map(|code| code as u32);
-    }
-    if let Some(task) = stderr_task {
-        let _ = tokio::time::timeout(EXIT_WAIT, task).await;
-    }
-    ending.stderr =
-        String::from_utf8_lossy(&stderr.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
-    queue.end(ending);
-}
-
-async fn read_stdout(
-    mut stdout: impl AsyncRead + Unpin,
-    decoder: &mut Decoder,
-    queue: &Queue,
-) -> Result<(), Ending> {
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        match stdout.read(&mut buf).await {
-            Ok(0) | Err(_) => return Ok(()),
-            Ok(n) => deliver(decoder, queue, &buf[..n])?,
-        }
-    }
-}
-
-async fn collect_stderr(mut pipe: impl AsyncRead + Unpin, stderr: Arc<Mutex<Vec<u8>>>) {
-    let mut buf = [0u8; 4096];
-    while let Ok(n) = pipe.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        keep_stderr(
-            &mut stderr.lock().unwrap_or_else(|e| e.into_inner()),
-            &buf[..n],
-        );
-    }
 }
