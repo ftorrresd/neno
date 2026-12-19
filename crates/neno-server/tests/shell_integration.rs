@@ -11,7 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::bash::{STARSHIP_LIKE, assert_same_state, dump_state, prompts_drawn, shell_state};
+use common::bash::{
+    STARSHIP_LIKE, TIME_HOOK, TIMED, assert_same_state, dump_state, hook_and_fork, prompts_drawn,
+    shell_state,
+};
 use common::{Sandbox, proc_list};
 
 fn write(path: &Path, text: &str) {
@@ -486,25 +489,16 @@ fn the_prompt_hook_costs_little() {
     let mut attacher = sandbox.attach(&session);
     let (before, _) = next_prompt(&sandbox, &session, 0).0;
 
-    // The hook as PROMPT_COMMAND runs it, a thousand times; each run reports
-    // a prompt. `time` is bash's own, so nothing forks but the hook would.
-    attacher.type_bytes(
-        b"TIMEFORMAT=%R; time for ((i = 0; i < 1000; i++)); do ${__neno_hook-}; done\n",
-    );
-    let seconds: f64 = attacher
-        .wait_for_line("the time taken", |line| line.parse::<f64>().is_ok())
-        .parse()
-        .unwrap();
-    let per_prompt = Duration::from_secs_f64(seconds / 1000.0);
-    eprintln!("neno's prompt hook takes {per_prompt:?} per prompt");
-    // About 60 µs here with a debug worker; one fork alone costs bash
-    // about 450 µs.
-    assert!(
-        per_prompt < Duration::from_micros(250),
-        "{per_prompt:?} per prompt"
-    );
-    let (after, _) = next_prompt(&sandbox, &session, before + 1000).0;
-    assert!(after > before + 1000);
+    attacher.type_bytes(format!("{TIME_HOOK}\n").as_bytes());
+    attacher.wait_for_line("the times taken", |line| line == TIMED);
+    let (hook, fork) = hook_and_fork(&attacher.screen()).unwrap();
+    eprintln!("neno's prompt hook takes {hook:?} per prompt, a fork {fork:?}");
+    // About 60 µs here with a debug worker, a fork about 450 µs: a hook that
+    // ran a program would cost more than the fork alone.
+    assert!(hook < fork, "{hook:?} per prompt, a fork {fork:?}");
+    // Each of the 3000 runs reported a prompt.
+    let (after, _) = next_prompt(&sandbox, &session, before + 3000).0;
+    assert!(after > before + 3000);
 }
 
 #[test]

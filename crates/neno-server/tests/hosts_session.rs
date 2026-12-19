@@ -550,19 +550,14 @@ fn check_bash_integration_over_ssh(distro: Distro) {
     attach.type_bytes(b"neno version | grep release-id\r");
     attach.wait_for_line("neno's Release", |line| line.starts_with("release-id: "));
 
-    attach.type_bytes(
-        b"TIMEFORMAT=%R; time for ((i = 0; i < 1000; i++)); do ${__neno_hook-}; done\r",
-    );
-    let seconds: f64 = attach
-        .wait_for_line("the time taken", |line| line.parse::<f64>().is_ok())
-        .parse()
-        .unwrap();
-    let per_prompt = Duration::from_secs_f64(seconds / 1000.0);
+    attach.type_bytes(format!("{}\r", common::bash::TIME_HOOK).as_bytes());
+    attach.wait_for_line("the times taken", |line| line == common::bash::TIMED);
+    let (hook, fork) = common::bash::hook_and_fork(&screen_of(&attach.output.bytes())).unwrap();
     eprintln!(
-        "{}: neno's prompt hook takes {per_prompt:?} per prompt",
+        "{}: neno's prompt hook takes {hook:?} per prompt, a fork {fork:?}",
         distro.name()
     );
-    assert!(per_prompt < Duration::from_micros(250), "{per_prompt:?}");
+    assert!(hook < fork, "{hook:?} per prompt, a fork {fork:?}");
 }
 
 #[test]

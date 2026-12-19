@@ -233,7 +233,7 @@ impl Host {
             args.extend(["sh", "-c", &script, "sshd"]);
             args.extend(options.sshd_args.iter().map(String::as_str));
         }
-        let id = checked_stdout(podman(&args)?, "podman run")?;
+        let id = run_publishing_a_port(&args)?;
         let mut host = Host {
             distro,
             id,
@@ -508,6 +508,27 @@ fn ensure_network() -> io::Result<()> {
 
 fn podman(args: &[&str]) -> io::Result<Output> {
     Command::new("podman").args(args).output()
+}
+
+/// `podman run` of a container that publishes a port podman chooses, which
+/// rootless podman picks and only then binds: a container started at the
+/// same moment can take it in between ("rootlessport listen tcp
+/// 127.0.0.1:…: bind: address already in use"). Another try picks another
+/// port, after removing the container that failed, if podman named it.
+fn run_publishing_a_port(args: &[&str]) -> io::Result<String> {
+    const TRIES: usize = 5;
+    for _ in 1..TRIES {
+        let output = podman(args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() || !stderr.contains("address already in use") {
+            return checked_stdout(output, "podman run");
+        }
+        let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !id.is_empty() {
+            let _ = podman(&["rm", "--force", &id]);
+        }
+    }
+    checked_stdout(podman(args)?, "podman run")
 }
 
 fn checked_stdout(output: Output, what: &str) -> io::Result<String> {

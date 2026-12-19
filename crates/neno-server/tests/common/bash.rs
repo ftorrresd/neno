@@ -140,3 +140,32 @@ fx_post() {
 PROMPT_COMMAND=$'fx_pre\n'"$PROMPT_COMMAND"$'\nfx_post'
 trap 'fx_preexec' DEBUG
 "#;
+
+/// A command line that times neno's prompt hook, as PROMPT_COMMAND runs it,
+/// against a fork (`$(:)`, the least a hook that ran a program would cost),
+/// in the same shell, in turns, three times over, then prints [`TIMED`].
+/// bash's own `time` prints `hook=<s>` for a thousand hooks and `fork=<s>`
+/// for a hundred forks each round: bash before 5.0 has no `EPOCHREALTIME`.
+/// A machine shared with other work slows both alike. Each hook run reports
+/// a prompt.
+pub const TIME_HOOK: &str = "for round in 1 2 3; do \
+    TIMEFORMAT=hook=%3R; time for ((i = 0; i < 1000; i++)); do ${__neno_hook-}; done; \
+    TIMEFORMAT=fork=%3R; time for ((i = 0; i < 100; i++)); do : $(:); done; \
+    done; echo timed-$((6 * 7))";
+
+/// The line [`TIME_HOOK`] ends with, which its own command line doesn't
+/// show.
+pub const TIMED: &str = "timed-42";
+
+/// What one run of neno's prompt hook and one fork took, the fastest of the
+/// rounds [`TIME_HOOK`] printed on `screen`.
+pub fn hook_and_fork(screen: &str) -> Option<(std::time::Duration, std::time::Duration)> {
+    let fastest = |prefix: &str, runs: f64| {
+        screen
+            .lines()
+            .filter_map(|line| line.strip_prefix(prefix)?.parse::<f64>().ok())
+            .reduce(f64::min)
+            .map(|seconds| std::time::Duration::from_secs_f64(seconds / runs))
+    };
+    Some((fastest("hook=", 1000.0)?, fastest("fork=", 100.0)?))
+}
