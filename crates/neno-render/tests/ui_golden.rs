@@ -8,9 +8,9 @@ use std::path::Path;
 
 use neno_commands::{Key, Modifiers, NamedKey, fuzzy_match};
 use neno_render::ui::{
-    Banner, BannerKind, Dialog, DialogButton, DialogField, KeyInput, ListPicker, NoticeHit,
-    PickerItem, PickerPlacement, TabGroup, TabItem, TextField, TitleBar, TitleBarHit, Toast,
-    Toasts, UiPainter, WidgetColours,
+    Banner, BannerKind, Dialog, DialogButton, DialogField, GroupId, KeyInput, ListPicker,
+    NoticeHit, PickerItem, PickerPlacement, TabGroup, TabItem, TextField, TitleBar, TitleBarHit,
+    Toast, Toasts, UiPainter, WidgetColours,
 };
 use neno_render::ui::{PointerEvent, WindowUi};
 use neno_render::{FontSettings, Fonts, Frame, Rect, TerminalRenderer, UiState, golden};
@@ -183,7 +183,7 @@ fn title_bar_with_host_groups() {
             TabItem::new(4, "logs").in_group(3).with_read_only(true),
         ]);
         bar.set_active(Some(2));
-        bar.set_hovered(Some(TitleBarHit::GroupNewTab(3)));
+        bar.set_hovered(Some(TitleBarHit::GroupNewTab(GroupId(3))));
         bars.push(bar);
 
         let mut bar = TitleBar::new("devbox");

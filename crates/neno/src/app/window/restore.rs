@@ -1,5 +1,7 @@
 //! The window's part of the Workspace: what it keeps of its Tabs
-//! ([`Window::saved`]), and its Tabs coming back when neno starts.
+//! ([`Window::saved`]), and its Tabs coming back when neno starts. The
+//! Workspace holds one Host per window for now: a window keeps its first
+//! group's Host's Tabs (ticket 03 keeps the rest).
 //!
 //! A restored window attaches every Tab it had as soon as its Host is
 //! reached. Attaching an Interrupted Session Recovers it (the bridge does,
@@ -15,13 +17,15 @@ use neno_client_core::bridge::SessionSummary;
 use neno_client_core::workspace::{SavedConnection, SavedTab};
 
 use super::super::core::Message;
+use super::super::host_connection::HostName;
 use super::super::surface::Surface;
-use super::super::tab::Tab;
 use super::Window;
 use super::tabs::Start;
 
 /// The Tabs a restored window brings back once its Host is reached.
 pub(super) struct Restore {
+    /// Their Host.
+    pub host: HostName,
     /// Their Sessions, left to right.
     sessions: Vec<String>,
     /// Which was shown, as an index into `sessions`.
@@ -38,6 +42,7 @@ impl Restore {
             }
         }
         (!sessions.is_empty()).then(|| Restore {
+            host: HostName::new(saved.host.clone()),
             active: saved.active_tab.min(sessions.len() - 1),
             sessions,
         })
@@ -45,23 +50,22 @@ impl Restore {
 }
 
 impl Window {
-    /// What the Workspace keeps of this window: the Host, the Sessions its
-    /// Tabs show (left to right), and the one shown. A Tab whose new
-    /// Session hasn't started yet isn't kept. Tabs still to be restored
-    /// count, so a Host that can't be reached keeps them for next time.
-    /// Only the Tabs of the Host the Window opened on are kept, until the
-    /// Workspace holds Windows of many Hosts.
+    /// What the Workspace keeps of this window: its first group's Host
+    /// (see the module docs), the Sessions that Host's Tabs show (left to
+    /// right), and the one shown. A Tab whose new Session hasn't started
+    /// yet isn't kept. Tabs still to be restored count, so a Host that
+    /// can't be reached keeps them for next time.
     pub fn saved(&self) -> SavedConnection {
+        let host = self.first_host().connection.name().clone();
         let mut tabs = Vec::new();
         let mut active_tab = 0;
-        if let Some(restore) = &self.restore {
+        if let Some(restore) = self.restore.as_ref().filter(|r| r.host == host) {
             tabs.extend(restore.sessions.iter().map(|session| SavedTab {
                 session: session.clone(),
             }));
             active_tab = restore.active;
         }
-        let own = |tab: &&Tab| std::rc::Rc::ptr_eq(tab.connection(), &self.connection);
-        for tab in self.tabs.iter().filter(own) {
+        for tab in (self.tabs.iter()).filter(|t| *t.connection().name() == host) {
             let Some(session) = tab.session_id() else {
                 continue;
             };
@@ -73,7 +77,7 @@ impl Window {
             });
         }
         SavedConnection {
-            host: self.connection.name().to_owned(),
+            host: host.to_string(),
             tabs,
             active_tab,
         }
@@ -84,17 +88,18 @@ impl Window {
         self.tabs.iter().filter(|tab| tab.is_attached()).count()
     }
 
-    /// The Host is reached for the first time (a reconnect isn't): a
-    /// Recipe's parts waiting for it open their Tabs; a restored window
-    /// asks which of its Sessions are still there; any other without a
-    /// Tab (or a Recipe's) opens one on a new Session. A restored Host
-    /// that can't be reached at start keeps its Tabs to restore until its
-    /// Connection gets through.
+    /// The Host the window opened on (`opening`) is reached for the first
+    /// time (a reconnect isn't): a Recipe's parts waiting for it open
+    /// their Tabs; a restored window asks which of its Sessions are still
+    /// there; any other without a Tab of the Host (or a Recipe's) opens
+    /// one on a new Session. A restored Host that can't be reached at
+    /// start keeps its Tabs to restore until its Connection gets through.
     ///
     /// An Update to decide about is asked first, except in a
     /// window opened for a Recipe, whose Tabs start at once.
     pub(super) fn reached(&mut self, surface: &mut dyn Surface) {
-        if self.has_recipe_parts() {
+        let recipe = (self.opening.as_ref()).is_some_and(|name| self.has_recipe_part_on(name));
+        if recipe {
             self.report_lost_sessions();
         } else if self.ask_about_update(surface) {
             return;
@@ -102,23 +107,28 @@ impl Window {
         self.start_sessions(surface);
     }
 
-    /// Starts the window's first Sessions: a Recipe's parts, the restored
-    /// Tabs, else a new Session.
+    /// Starts the window's first Sessions on the Host it opened on: a
+    /// Recipe's parts, the restored Tabs, else a new Session.
     pub(super) fn start_sessions(&mut self, surface: &mut dyn Surface) {
-        if self.has_recipe_parts() {
-            self.start_recipe_parts();
-        }
+        let Some(name) = self.opening.take() else {
+            return;
+        };
+        let Some(connection) = self.shown_host(&name).map(|h| h.connection.clone()) else {
+            return;
+        };
+        self.start_recipe_parts();
         if self.restore.is_none() {
-            if self.tabs.is_empty() && !self.has_recipe_parts() {
-                self.open_new_tab(surface);
+            let shown = (self.tabs.iter()).any(|t| *t.connection().name() == name);
+            if !shown && !self.has_recipe_part_on(&name) {
+                let _ = self.open_tab_with(connection, Start::New, surface);
             }
             return;
         }
-        let Some(link) = self.connection.link() else {
+        let Some(link) = connection.link() else {
             return;
         };
         let inbox = self.inbox.clone();
-        self.notice = format!("Restoring the Tabs on {}…", self.connection.display_name());
+        self.notice = format!("Restoring the Tabs on {}…", connection.display_name());
         self.show_notice();
         surface.request_redraw();
         self.core.runtime.spawn(async move {
@@ -139,6 +149,9 @@ impl Window {
         let Some(restore) = self.restore.take() else {
             return;
         };
+        let Some(connection) = self.shown_host(&restore.host).map(|h| h.connection.clone()) else {
+            return;
+        };
         let names: Option<HashMap<String, Option<String>>> = match listed {
             Ok(sessions) => Some(
                 sessions
@@ -149,7 +162,7 @@ impl Window {
             Err(error) => {
                 eprintln!(
                     "neno: {}: cannot list the Sessions to restore: {error}",
-                    self.connection.display_name()
+                    connection.display_name()
                 );
                 None
             }
@@ -163,7 +176,8 @@ impl Window {
                 Some(names) => names[&session_id].clone(),
                 None => None,
             };
-            let id = self.open_tab(Start::Attach { session_id, name }, surface);
+            let start = Start::Attach { session_id, name };
+            let id = self.open_tab_with(connection.clone(), start, surface);
             if index <= restore.active || active.is_none() {
                 active = id;
             }
@@ -172,8 +186,10 @@ impl Window {
         // opens Tabs of its own.
         match shown.or(active) {
             Some(id) => self.activate(id, surface),
-            None if self.has_recipe_parts() => {}
-            None => self.open_new_tab(surface),
+            None if self.has_recipe_part_on(connection.name()) => {}
+            None => {
+                let _ = self.open_tab_with(connection, Start::New, surface);
+            }
         }
     }
 }

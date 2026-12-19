@@ -22,11 +22,14 @@
 //!   exists stops before copying anything and the window asks whether to
 //!   replace it, keep both, or not copy it.
 //!
-//! Transfers share the Host's Transfer queue with Drops
-//! ([`super::drops::DropQueue`], kept in `self.drops`), made at the first
-//! of either on the client core; it runs one at a time on a channel of its
-//! own, and moves to the new link when the Connection reconnects, resuming
-//! what was Interrupted.
+//! Each Transfer goes to or from the Host of the Tab it was asked in. It
+//! shares that Host's Transfer queue in the window with Drops
+//! ([`super::drops::DropQueue`], kept in the Host's
+//! [`super::WindowHost`]), made at the first of either on the client
+//! core; it runs one at a time on a channel of its own, and moves to the
+//! new link when the Connection reconnects, resuming what was
+//! Interrupted. A Transfer shown keeps its queue, so its toast works
+//! after the Host's last Tab closed.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -38,10 +41,13 @@ use neno_client_core::transfer::{
 };
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, TitleBarHit, Toast, Toasts};
 
-use super::super::core::Message;
+use std::sync::Arc;
+
+use super::super::core::{HostLink, Message};
+use super::super::host_connection::HostName;
 use super::super::surface::Surface;
-use super::Window;
 use super::terminate::WindowDialog;
+use super::{DropQueue, Window};
 
 /// Toasts of Transfers are numbered from here (one per Transfer shown).
 const FIRST_TOAST: u64 = 1_000_000;
@@ -71,11 +77,24 @@ pub(crate) enum Work {
 }
 
 /// A Transfer queued, and how the window shows it.
-#[derive(Debug)]
 pub(crate) struct Queued {
     pub transfer: Transfer,
     /// Where it goes, for the user: a directory on the Host or here.
     pub to: String,
+    /// The Host it goes to or comes from, as the user sees it.
+    pub host: String,
+    /// The queue it is on.
+    pub queue: DropQueue,
+}
+
+impl std::fmt::Debug for Queued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Queued")
+            .field("transfer", &self.transfer)
+            .field("to", &self.to)
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One Transfer the window shows.
@@ -85,6 +104,10 @@ struct Shown {
     toast: u64,
     /// Where it goes, for the user.
     to: String,
+    /// Its Host, for the user.
+    host: String,
+    /// The queue it is on.
+    queue: DropQueue,
     /// When it finished (its toast goes a while later).
     finished: Option<Instant>,
     /// Its overwrite question was asked, or is waiting to be.
@@ -97,9 +120,8 @@ pub(super) struct TransferView {
     next_toast: u64,
     /// Transfers whose destination exists, waiting for their question.
     pub(super) asking: VecDeque<TransferId>,
-    /// Upload…'s path on the Host, between its two steps, with the Tab it
-    /// was run in.
-    pub upload_to: Option<String>,
+    /// Upload…'s Host and path there, between its two steps.
+    pub upload_to: Option<(HostName, String)>,
     /// Where downloads go.
     downloads: Option<PathBuf>,
     /// When progress was last drawn.
@@ -120,24 +142,23 @@ impl TransferView {
 }
 
 impl Window {
-    /// Whether Drops and Transfers reach Tab `tab`'s Host: they use the
-    /// Transfer queue of the Host the Window opened on, so a Tab of
-    /// another Host gets what to tell the user instead.
-    pub(super) fn transfers_reach(&self, tab: Option<u64>) -> Result<(), String> {
-        let Some(other) = (self.tabs.iter())
-            .find(|t| Some(t.id) == tab)
-            .map(|t| t.connection())
-            .filter(|c| !std::rc::Rc::ptr_eq(c, &self.connection))
-        else {
-            return Ok(());
-        };
-        Err(format!(
-            "Files reach only {} from this window for now: open {} in a window of its own \
-             (neno --connect {}) to copy files there",
-            self.connection.display_name(),
-            other.display_name(),
-            other.name()
-        ))
+    /// The link to the Host called `host` and the window's Transfer queue
+    /// for it, while the Window shows the Host and it is reached.
+    pub(super) fn transfer_queue(&self, host: &HostName) -> Option<(Arc<HostLink>, DropQueue)> {
+        let entry = self.shown_host(host)?;
+        Some((entry.connection.link()?, entry.queue.clone()))
+    }
+
+    /// The Host called `host` as the user sees it.
+    pub(super) fn host_display_name(&self, host: &HostName) -> String {
+        self.shown_host(host)
+            .map_or_else(|| host.to_string(), |h| h.connection.display_name())
+    }
+
+    /// The Host of Tab `tab`.
+    fn tab_host(&self, tab: Option<u64>) -> Option<HostName> {
+        let tab = self.tabs.iter().find(|t| Some(t.id) == tab)?;
+        Some(tab.connection().name().clone())
     }
 
     /// What Shift+drop does: files let go over the window at `(x, y)` are
@@ -155,10 +176,6 @@ impl Window {
             Some(TitleBarHit::Tab(id) | TitleBarHit::TabClose(id)) => Some(id),
             _ => self.active,
         };
-        if let Err(why) = self.transfers_reach(tab) {
-            self.transfer_banner(format!("Nothing was copied: {why}"), surface);
-            return;
-        }
         let cwd = tab
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
             .and_then(|tab| tab.session())
@@ -183,6 +200,9 @@ impl Window {
             }
             Some(Some(cwd)) => cwd,
         };
+        let Some(host) = self.tab_host(tab) else {
+            return;
+        };
         let mut works = Vec::new();
         for path in paths {
             if !path.is_file() {
@@ -203,17 +223,19 @@ impl Window {
                 if_exists: IfExists::Refuse,
             }));
         }
-        self.start_transfers(works);
+        self.start_transfers(&host, works);
     }
 
-    /// Resumes every interrupted Transfer over a fresh transfer channel:
-    /// the Retry button, and what the window does once its Host is
-    /// connected again.
-    pub(super) fn resume_transfers(&mut self) {
-        let (Some(link), Some(_)) = (self.connection.link(), self.drops.queue.made()) else {
+    /// Resumes every interrupted Transfer to or from the Host called
+    /// `host` over a fresh transfer channel: what the window does once
+    /// the Host is connected again.
+    pub(super) fn resume_transfers(&mut self, host: &HostName) {
+        let Some((link, queue)) = self.transfer_queue(host) else {
             return;
         };
-        let queue = self.drops.queue.clone();
+        if queue.made().is_none() {
+            return;
+        }
         let wake = self.inbox.wake();
         self.core.runtime.spawn(async move {
             // On a new link the queue moves there, resuming everything.
@@ -228,9 +250,17 @@ impl Window {
         });
     }
 
-    /// Downloads `paths` (absolute, on the Host) into the Downloads folder:
-    /// `neno get`.
-    pub(super) fn download_requested(&mut self, paths: Vec<PathBuf>, surface: &mut dyn Surface) {
+    /// Downloads `paths` (absolute, on Tab `tab`'s Host) into the
+    /// Downloads folder: `neno get` in that Tab.
+    pub(super) fn download_requested(
+        &mut self,
+        tab: u64,
+        paths: Vec<PathBuf>,
+        surface: &mut dyn Surface,
+    ) {
+        let Some(host) = self.tab_host(Some(tab)) else {
+            return;
+        };
         let downloads = match self.downloads_dir() {
             Ok(dir) => dir,
             Err(error) => {
@@ -248,7 +278,7 @@ impl Window {
                 })
             })
             .collect();
-        self.start_transfers(works);
+        self.start_transfers(&host, works);
     }
 
     /// Download…'s value: `path` on the Host, relative to the active Tab's
@@ -258,14 +288,17 @@ impl Window {
         if path.is_empty() {
             return Err("Type the path of a file on the Host".to_owned());
         }
-        self.transfers_reach(self.active)?;
         let downloads = self.downloads_dir()?;
         let source = self.remote_path(path);
-        self.start_transfer(Work::Download(Download {
-            source,
-            destination: downloads,
-            if_exists: IfExists::Refuse,
-        }));
+        let host = self.current().name().clone();
+        self.start_transfer(
+            &host,
+            Work::Download(Download {
+                source,
+                destination: downloads,
+                if_exists: IfExists::Refuse,
+            }),
+        );
         Ok(())
     }
 
@@ -276,14 +309,15 @@ impl Window {
         if path.is_empty() {
             return Err("Type a directory or a file's path on the Host".to_owned());
         }
-        self.transfers_reach(self.active)?;
-        self.transfers.upload_to = Some(self.remote_path(path).to_string_lossy().into_owned());
+        let host = self.current().name().clone();
+        let to = self.remote_path(path).to_string_lossy().into_owned();
+        self.transfers.upload_to = Some((host, to));
         Ok(())
     }
 
     /// Upload…'s second value: the file on this computer.
     pub(super) fn upload_file_chosen(&mut self, file: &str) -> Result<(), String> {
-        let Some(to) = self.transfers.upload_to.clone() else {
+        let Some((host, to)) = self.transfers.upload_to.clone() else {
             return Err("Choose where on the Host first".to_owned());
         };
         let file = expand_home(file.trim());
@@ -294,11 +328,14 @@ impl Window {
             return Err(format!("{} isn't a file on this computer", file.display()));
         }
         self.transfers.upload_to = None;
-        self.start_transfer(Work::Upload(Upload {
-            source: UploadSource::File(file),
-            destination: RemoteDestination::Path(PathBuf::from(to)),
-            if_exists: IfExists::Refuse,
-        }));
+        self.start_transfer(
+            &host,
+            Work::Upload(Upload {
+                source: UploadSource::File(file),
+                destination: RemoteDestination::Path(PathBuf::from(to)),
+                if_exists: IfExists::Refuse,
+            }),
+        );
         Ok(())
     }
 
@@ -347,24 +384,25 @@ impl Window {
         Ok(dir)
     }
 
-    /// Queues `work` on the Host's Transfer queue (made on first use).
-    pub(super) fn start_transfer(&mut self, work: Work) {
-        self.start_transfers(vec![work]);
+    /// Queues `work` on the Transfer queue of the Host called `host`
+    /// (made on first use).
+    pub(super) fn start_transfer(&mut self, host: &HostName, work: Work) {
+        self.start_transfers(host, vec![work]);
     }
 
     /// Queues each of `works`, in order.
-    pub(super) fn start_transfers(&mut self, works: Vec<Work>) {
-        let Some(link) = self.connection.link() else {
+    pub(super) fn start_transfers(&mut self, host: &HostName, works: Vec<Work>) {
+        let Some((link, queue)) = self.transfer_queue(host) else {
             return;
         };
         if works.is_empty() {
             return;
         }
-        let link = link.clone();
-        let queue = self.drops.queue.clone();
+        let display = self.host_display_name(host);
         let inbox = self.inbox.clone();
         let wake = self.inbox.wake();
         self.core.runtime.spawn(async move {
+            let made = queue.clone();
             let transfers = match queue.get(&link, wake).await {
                 Ok((transfers, _)) => transfers,
                 Err(error) => {
@@ -387,7 +425,12 @@ impl Window {
                         (transfers.download(download), to)
                     }
                 };
-                inbox.post(Message::TransferQueued(Ok(Queued { transfer, to })));
+                inbox.post(Message::TransferQueued(Ok(Queued {
+                    transfer,
+                    to,
+                    host: display.clone(),
+                    queue: made.clone(),
+                })));
             }
         });
     }
@@ -399,13 +442,20 @@ impl Window {
         surface: &mut dyn Surface,
     ) {
         match result {
-            Ok(Queued { transfer, to }) => {
+            Ok(Queued {
+                transfer,
+                to,
+                host,
+                queue,
+            }) => {
                 let toast = self.transfers.next_toast;
                 self.transfers.next_toast += 1;
                 self.transfers.shown.push(Shown {
                     transfer,
                     toast,
                     to,
+                    host,
+                    queue,
                     finished: None,
                     asked: false,
                 });
@@ -548,7 +598,7 @@ impl Window {
         let shown = self.transfers.shown.remove(index);
         let id = shown.transfer.id();
         self.transfers.asking.retain(|asked| *asked != id);
-        if let Some(transfers) = self.drops.queue.made() {
+        if let Some(transfers) = shown.queue.made() {
             transfers.forget(id);
         }
         true
@@ -578,7 +628,7 @@ impl Window {
             CANCEL => shown.transfer.cancel(),
             RETRY => {
                 let id = shown.transfer.id();
-                if let Some(transfers) = self.drops.queue.made() {
+                if let Some(transfers) = shown.queue.made() {
                     transfers.retry(id, None);
                 }
             }
@@ -620,7 +670,7 @@ impl Window {
             };
             let status = shown.transfer.status();
             let where_ = match status.direction {
-                Direction::Upload => format!("{} on {}", shown.to, self.connection.display_name()),
+                Direction::Upload => format!("{} on {}", shown.to, shown.host),
                 Direction::Download => format!("{} on this computer", shown.to),
             };
             let dialog = Dialog::new(format!("Replace {}?", status.name))
@@ -651,7 +701,10 @@ impl Window {
             KEEP_BOTH => Some(IfExists::KeepBoth),
             _ => None,
         };
-        match (if_exists, self.drops.queue.made()) {
+        let queue = (self.transfers.shown.iter())
+            .find(|s| s.transfer.id() == transfer)
+            .map(|s| s.queue.clone());
+        match (if_exists, queue.as_ref().and_then(DropQueue::made)) {
             (Some(if_exists), Some(transfers)) => {
                 transfers.retry(transfer, Some(if_exists));
             }

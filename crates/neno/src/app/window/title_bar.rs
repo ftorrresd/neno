@@ -12,7 +12,7 @@ use neno_vt::Mods;
 
 use super::super::surface::Surface;
 use super::super::tab::Tab;
-use super::{Next, Window, login, releases};
+use super::{Next, Window, releases};
 
 /// The banner saying the config file as saved isn't in effect.
 const CONFIG_BANNER: u64 = 1;
@@ -120,16 +120,11 @@ impl Window {
                 id: releases::LOGOUT_BANNER,
                 action: releases::DETAILS,
             } => self.show_lost_sessions(surface),
-            UiAction::BannerAction {
-                id: login::CONNECTION_BANNER,
-                action,
-            } => self.connection_banner_action(action, surface),
-            UiAction::BannerAction { id, action } => match login::host_banner_group(id) {
-                Some(group) => self.host_banner_action(group, action, surface),
-                None => {
+            UiAction::BannerAction { id, action } => {
+                if !self.host_banner_action(id, action, surface) {
                     self.drop_banner_action(id, action, surface);
                 }
-            },
+            }
             UiAction::ToastAction { id, action } => {
                 self.transfer_toast_action(id, action);
                 self.sync_transfers(surface);

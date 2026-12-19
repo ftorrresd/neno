@@ -2,7 +2,7 @@
 //! width and scale factor, so pointer events can be routed without fonts
 //! or a display.
 
-use neno_render::ui::{TabGroup, TabItem, TitleBar, TitleBarHit};
+use neno_render::ui::{GroupId, TabGroup, TabItem, TitleBar, TitleBarHit};
 
 fn bar(tabs: usize) -> TitleBar {
     let mut bar = TitleBar::new("devbox");
@@ -187,7 +187,10 @@ fn grouped() -> TitleBar {
 fn each_hosts_tabs_follow_a_header_with_its_own_new_tab_button() {
     let layout = grouped().layout(1600, 1.0);
     let groups = layout.groups();
-    assert_eq!(groups.iter().map(|g| g.id).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        groups.iter().map(|g| g.id).collect::<Vec<_>>(),
+        [GroupId(1), GroupId(2)]
+    );
     let tabs = layout.tabs();
     // devbox's header, its two Tabs, lab's header, its Tab.
     assert_eq!(groups[0].rect.x, 6);
@@ -220,8 +223,8 @@ fn each_hosts_tabs_follow_a_header_with_its_own_new_tab_button() {
 #[test]
 fn a_header_shows_whether_any_of_its_tabs_has_an_alert() {
     let bar = grouped();
-    assert!(!bar.group_alert(1));
-    assert!(bar.group_alert(2));
+    assert!(!bar.group_alert(GroupId(1)));
+    assert!(bar.group_alert(GroupId(2)));
 }
 
 #[test]
@@ -248,7 +251,11 @@ fn grouped_tabs_overflow_with_the_active_tab_and_its_header_in_view() {
     assert!(tabs.iter().all(|t| t.rect.width >= 100), "{tabs:?}");
     // The first visible Tab has its Host's header before it, whichever
     // Tab of its group it is.
-    let first_group = if tabs[0].id < 10 { 1 } else { 2 };
+    let first_group = if tabs[0].id < 10 {
+        GroupId(1)
+    } else {
+        GroupId(2)
+    };
     assert_eq!(layout.groups()[0].id, first_group);
     assert_eq!(
         layout.groups()[0].rect.x + layout.groups()[0].rect.width,
@@ -275,4 +282,11 @@ fn headers_narrow_before_the_tabs_overflow() {
     // With room, the header is as wide as it gets.
     let layout = bar.layout(1000, 1.0);
     assert_eq!(layout.groups()[0].rect.width, 184);
+}
+
+#[test]
+fn a_header_reads_as_the_name_then_the_state() {
+    assert_eq!(TabGroup::new(1, "lab").header(), "lab");
+    let connecting = TabGroup::new(2, "db").with_status(Some("connecting".to_owned()));
+    assert_eq!(connecting.header(), "db · connecting");
 }

@@ -96,7 +96,7 @@ impl Window {
             Ok(false) => format!("A program is still running in “{label}”, or neno can't tell."),
             Err(error) => format!(
                 "neno couldn't ask {} whether a program is still running in “{label}”: {error}",
-                self.tab_host(tab)
+                self.tab_host_name(tab)
             ),
         };
         let dialog = Dialog::new("Terminate session?")
@@ -104,7 +104,7 @@ impl Window {
                 "{doubt}\nTerminating the Session ends every program in it and its shell; its \
                  screen and scrollback are gone for good. Closing the Tab instead keeps it \
                  running on {}.",
-                self.tab_host(tab)
+                self.tab_host_name(tab)
             ))
             .with_button(DialogButton::new(CANCEL, "Cancel").as_cancel())
             .with_button(DialogButton::new(TERMINATE, "Terminate").as_default());
@@ -113,7 +113,7 @@ impl Window {
 
     /// What the user sees for the Host of Tab `tab` (else the current
     /// one's).
-    fn tab_host(&self, tab: u64) -> String {
+    fn tab_host_name(&self, tab: u64) -> String {
         (self.tabs.iter())
             .find(|t| t.id == tab)
             .map_or(self.current(), |t| t.connection())
@@ -127,7 +127,7 @@ impl Window {
         // the question was open.
         let connection = (self.tabs.iter())
             .find(|t| t.id == tab)
-            .map_or(&self.connection, |t| t.connection());
+            .map_or(self.current(), |t| t.connection());
         let Some(link) = connection.link() else {
             return;
         };
@@ -153,7 +153,7 @@ impl Window {
             .iter()
             .find(|t| t.id == tab)
             .map_or_else(|| "the Session".to_owned(), |t| format!("“{}”", t.label()));
-        let what = format!("Could not terminate {label} on {}", self.tab_host(tab));
+        let what = format!("Could not terminate {label} on {}", self.tab_host_name(tab));
         eprintln!("neno: {what}: {error}");
         let id = self.next_banner_id();
         self.show_banner(

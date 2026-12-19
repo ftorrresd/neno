@@ -7,17 +7,26 @@
 //! Connection's state and login questions
 //! ([`Window::connection_events`]).
 //!
-//! A Window holds Tabs of any Hosts (ADR 0020). It opens on one Host,
-//! `connection`, whose first Tabs it opens once that Host is reached (a
-//! new Session, the Workspace's or a Recipe's), and whose Connection's
-//! state it shows while it has no Tab. Other Hosts' Tabs join it from the
-//! host picker it shows as an overlay (`host.choose`, `host_picker.rs`),
-//! which the app answers with [`Window::open_tab_on`]. `shown_hosts` holds each
-//! Host the Window shows, as a group of the Tab row with its Connection's
-//! state as the Window last heard it. Commands act on the current Tab's
-//! Host ([`Window::current`]). Still on the Host the Window opened on, for
-//! tickets to come: the Workspace (it keeps only that Host's Tabs), Recipes,
-//! the Theme, and Drops and Transfers (refused on other Hosts' Tabs).
+//! A Window holds Tabs of any Hosts (ADR 0020), and has no Host of its
+//! own: each Tab acts through its own Host's Connection, Drops and
+//! Transfers included. `shown_hosts` holds each Host the Window shows, in
+//! Tab-row order, as a group of the Tab row with its Connection's state as
+//! the Window last heard it, its banners and its Transfer queue; a Host
+//! leaves it with its last Tab, so the Window never holds on to a
+//! Connection the app has closed. Commands act on the current Tab's Host
+//! ([`Window::current`]). Hosts join from the host picker the Window shows
+//! as an overlay (`host.choose`, `host_picker.rs`), which the app answers
+//! with [`Window::open_tab_on`], and from Recipes, each of whose parts
+//! names its Host.
+//!
+//! A Window opens on a Host (`opening`), whose first Tabs it opens once
+//! that Host is reached: a new Session, the Workspace's or a Recipe's; the
+//! Update question is asked then. Until later tickets give them a place
+//! of their own, what is still per Window follows the Window's first
+//! group's Host ([`Window::host`]): the Theme (ticket 05), and the
+//! Workspace, whose format holds one Host per Window, so the Window saves
+//! only that Host's Tabs (ticket 03). The last Host a Window shows stays
+//! for its notice.
 //!
 //! The window draws its own title bar (ADRs 0014, 0015) with the Tabs in
 //! it, and banners below it ([`neno_render::ui::WindowUi`], owned by the
@@ -43,10 +52,11 @@
 //!   lost while the Host kept running.
 //! - `restore.rs`: what the Workspace keeps of the window, and its Tabs
 //!   coming back when neno starts.
-//! - `login.rs`: the Host's Connection's state as the window shows it, and the
+//! - `login.rs`: each Host's Connection's state as the window shows it, and the
 //!   login's dialogs (host keys, passphrases, passwords,
 //!   keyboard-interactive rounds).
-//! - `recipes.rs`: a Recipe's Tabs on this Host, and "Open recipe…".
+//! - `recipes.rs`: a Recipe's Tabs on each of its Hosts the Window
+//!   shows, and "Open recipe…".
 //! - `run_again.rs`: "Run Recipe commands again".
 //! - `drops.rs`: files dragged onto a Tab are copied to the Host and their
 //!   paths typed into that Tab's Session (Drops).
@@ -78,24 +88,23 @@ mod image_paste;
 mod transfers;
 
 pub(crate) use drops::DropDone;
+pub(crate) use drops::DropQueue;
 pub(crate) use transfers::Queued;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use neno_client_core::bridge::AttachedSession;
-use neno_client_core::config::{Host, Recipe};
+use neno_client_core::config::{Config, Host, Recipe};
 use neno_client_core::connection::ConnectionState;
-use neno_client_core::ssh::Prompter;
 use neno_client_core::workspace::SavedConnection;
 use neno_commands::{Availability, CommandId, Context, TabContext, ids};
 use neno_platform::{Clipboard, Event};
 use neno_proto::PresentationFacts;
-use neno_render::ui::{CursorShape, ImeRequest, WindowLayout, WindowUi};
+use neno_render::ui::{CursorShape, GroupId, ImeRequest, WindowLayout, WindowUi};
 use neno_render::{CellSize, FontSettings, Fonts, GridSize};
 use neno_theme::{Theme, ThemeCatalogue};
 use neno_vt::DefaultColors;
@@ -104,7 +113,7 @@ use super::approvals::RecipeApprovals;
 use super::commands::{Commands, KeyRouter, KeyTarget};
 use super::config::AppConfig;
 use super::core::{ConnectionEvent, Core, CoreHandle, Inbox, Message};
-use super::host_connection::HostConnection;
+use super::host_connection::{HostConnection, HostName};
 use super::input::{Input, Sent};
 use super::look::{Look, theme_colors};
 use super::recent::RecentList;
@@ -125,9 +134,6 @@ pub use recipes::RecipeAnswer;
 /// How long reading Sessions' events may hold up the event loop at a time;
 /// the rest is read after the next frame.
 const READ_BUDGET: Duration = Duration::from_millis(8);
-
-/// How long closing a Tab waits for its Session to confirm it detached.
-pub(crate) const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the app should do with a window after an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,12 +174,14 @@ pub enum WindowRequest {
 /// client core's work for it runs on the [`Core`] and comes back through
 /// its inbox ([`Window::woken`]).
 pub struct Window {
-    /// The Connection of the Host the Window opened on: see the module
-    /// docs.
-    connection: Rc<HostConnection>,
-    /// Each Host the Window shows (its own first), as a group of the Tab
-    /// row.
+    /// Each Host the Window shows, in Tab-row order: see the module docs.
+    /// Never empty.
     shown_hosts: Vec<WindowHost>,
+    /// The Host the Window opened on, until its first Tabs open there.
+    opening: Option<HostName>,
+    /// Whether that Host was reached (its first Tabs may wait for the
+    /// Update question).
+    opening_reached: bool,
     next_group: u64,
     /// The Tabs waiting for their Host to be reached to start or attach
     /// their Sessions.
@@ -184,13 +192,6 @@ pub struct Window {
     host_choices: crate::app::HostChoices,
     core: CoreHandle,
     inbox: Arc<Inbox>,
-    /// Whether the Window's first Tabs opened (or started to): once its
-    /// Host was reached, the first time the Window saw it so.
-    /// opened then.
-    first_tabs_opened: bool,
-    /// Where the Connection of the Host the Window opened on is, as the
-    /// Window last heard.
-    state: ConnectionState,
     /// What the dialog on screen asks: its one owner (`dialogs.rs`).
     dialog: Option<OpenDialog>,
     /// Dialogs pushed aside, to show again once nothing is open.
@@ -216,8 +217,10 @@ pub struct Window {
     previewing: Option<Theme>,
     /// Every Theme by name, for the Theme picker.
     themes: ThemeCatalogue,
-    /// The Theme the Host's own entry names, if any.
+    /// The Theme the Window's Host's own entry names, if any.
     host_theme: Option<String>,
+    /// The config file in effect, for the Look of the Window's Host.
+    config_file: Option<Arc<Config>>,
     /// The Theme picker's progress, while it is open.
     theme_pick: Option<ThemePick>,
     /// The grid that fits the terminal area: every Session in the window
@@ -235,8 +238,9 @@ pub struct Window {
     config_warning: Option<String>,
     /// Why a Theme file as saved isn't in effect (its last good Theme is).
     theme_problem: Option<String>,
-    /// The Sessions lost while the Host kept running, for their details.
-    logout_report: Option<neno_client_core::diagnostics::LogoutReport>,
+    /// The Sessions lost while their Host (as the user sees it) kept
+    /// running, for their details.
+    logout_report: Option<(String, neno_client_core::diagnostics::LogoutReport)>,
     /// The config file, once the window is configured (the Theme picker
     /// writes it).
     config_path: Option<PathBuf>,
@@ -314,22 +318,16 @@ impl Window {
         );
         let grid = view.fit(surface.size());
         let cell = view.cell_size();
-        let shown_hosts = vec![WindowHost {
-            group: 1,
-            connection: connection.clone(),
-            state: ConnectionState::Connecting,
-        }];
         let mut window = Window {
             inbox,
             core,
-            connection,
-            shown_hosts,
-            next_group: 2,
+            shown_hosts: Vec::new(),
+            opening: Some(connection.name().clone()),
+            opening_reached: false,
+            next_group: 1,
             unstarted: Vec::new(),
             host_picker: None,
             host_choices: Default::default(),
-            first_tabs_opened: false,
-            state: ConnectionState::Connecting,
             dialog: None,
             deferred: VecDeque::new(),
             waiting: Waiting::new(),
@@ -342,6 +340,7 @@ impl Window {
             previewing: None,
             themes: ThemeCatalogue::bundled(),
             host_theme: None,
+            config_file: None,
             theme_pick: None,
             grid,
             cell,
@@ -378,6 +377,7 @@ impl Window {
             recipe_hosts: Default::default(),
             transfers: transfers::TransferView::new(downloads),
         };
+        window.window_host(&connection);
         window
             .view
             .ui_mut()
@@ -411,22 +411,29 @@ impl Window {
         window
     }
 
-    /// The Prompter of the Host's Connection: what the SSH layer asks
-    /// while logging in (a new host key, a passphrase, the password,
-    /// one-time codes) comes to a Window's dialogs (the app picks which),
-    /// and the user's answer goes back.
-    pub fn prompter(&self) -> Arc<dyn Prompter> {
-        self.connection.prompter()
-    }
-
-    /// The Host the Window opened on.
+    /// The Window's Host: its first group's, which what is still per
+    /// Window follows (see the module docs).
     pub fn host(&self) -> &Host {
-        self.connection.host()
+        self.first_host().connection.host()
     }
 
-    /// The Connection of the Host the Window opened on.
-    pub(crate) fn connection(&self) -> &Rc<HostConnection> {
-        &self.connection
+    /// The entry of the Window's first group's Host.
+    fn first_host(&self) -> &WindowHost {
+        self.shown_hosts.first().expect("a Window shows a Host")
+    }
+
+    /// The Connections of the Hosts the Window shows, in Tab-row order.
+    fn shown_connections(&self) -> Vec<Rc<HostConnection>> {
+        (self.shown_hosts.iter())
+            .map(|h| h.connection.clone())
+            .collect()
+    }
+
+    /// The Window's entry for the Host called `name`, if it shows it.
+    fn shown_host(&self, name: &HostName) -> Option<&WindowHost> {
+        self.shown_hosts
+            .iter()
+            .find(|h| h.connection.name() == name)
     }
 
     /// The client core's side, for what the app does on the Window's
@@ -435,21 +442,25 @@ impl Window {
         &self.core
     }
 
-    /// The Connection of the current Tab's Host (the Host the Window
-    /// opened on while it has no Tab): what commands act on.
+    /// The Connection of the current Tab's Host (the Window's Host while
+    /// it has no Tab): what commands act on.
     pub(crate) fn current(&self) -> &Rc<HostConnection> {
         self.active_tab()
-            .map_or(&self.connection, |tab| tab.connection())
+            .map_or(&self.first_host().connection, |tab| tab.connection())
     }
 
-    /// Whether the Window shows `connection`'s Host: a Tab of it is here,
-    /// or the Window has no Tab yet and opened on it.
-    pub(crate) fn shows(&self, connection: &Rc<HostConnection>) -> bool {
-        let tabs = self.tabs.iter();
-        match self.tabs.is_empty() {
-            true => Rc::ptr_eq(&self.connection, connection),
-            false => tabs.map(Tab::connection).any(|c| Rc::ptr_eq(c, connection)),
-        }
+    /// The Connection of the Host the Window opened on while its first
+    /// Tabs wait for it, else the current Tab's Host's.
+    pub(crate) fn opening_connection(&self) -> &Rc<HostConnection> {
+        let opening = self.opening.as_ref().and_then(|name| self.shown_host(name));
+        opening.map_or_else(|| self.current(), |h| &h.connection)
+    }
+
+    /// Whether the Window shows the Host called `name`: it has Tabs of it,
+    /// waits for it to open its first Tabs or a Recipe's, or shows it in
+    /// its notice.
+    pub(crate) fn shows(&self, name: &HostName) -> bool {
+        self.shown_host(name).is_some()
     }
 
     /// The Hosts whose Tabs the Window shows, in Tab-row order, by name.
@@ -457,8 +468,8 @@ impl Window {
         let mut names: Vec<String> = Vec::new();
         for tab in &self.tabs {
             let name = tab.connection().name();
-            if !names.iter().any(|n| n == name) {
-                names.push(name.to_owned());
+            if !names.iter().any(|n| *n == *name) {
+                names.push(name.to_string());
             }
         }
         names
@@ -475,14 +486,7 @@ impl Window {
             if tab.group != last || row.is_empty() {
                 last = tab.group;
                 let group = bar.groups().iter().find(|g| Some(g.id) == tab.group);
-                let header = match group {
-                    Some(g) => match &g.status {
-                        Some(status) => format!("{} · {status}", g.name),
-                        None => g.name.clone(),
-                    },
-                    None => String::new(),
-                };
-                row.push((header, Vec::new()));
+                row.push((group.map(|g| g.header()).unwrap_or_default(), Vec::new()));
             }
             row.last_mut().expect("pushed").1.push(tab.title.clone());
         }
@@ -505,10 +509,7 @@ impl Window {
         if *config.themes() != self.themes {
             self.themes = config.themes().clone();
         }
-        self.host_theme = config
-            .config()
-            .host(self.connection.name())
-            .and_then(|host| host.theme.clone());
+        self.config_file = Some(config.config().clone());
         self.recipes = recipes::recipe_items(config.config());
         self.config_path = Some(config.live().path().to_owned());
         self.recipe_book = config.config().recipes.clone();
@@ -516,10 +517,7 @@ impl Window {
             config.config(),
             config.live().ssh_config(),
         );
-        self.set_look(
-            &Look::for_host(config.config(), config.themes(), self.connection.name()),
-            surface,
-        );
+        self.follow_host_look(surface);
         let problem = config.problem();
         let theme_problem = config.theme_problem();
         let warning = config.warning();
@@ -533,6 +531,19 @@ impl Window {
             self.show_title(surface);
             self.show_config_problem(surface);
         }
+    }
+
+    /// Draws the Window in its Host's Theme (see the module docs), as the
+    /// config file in effect says: after it is read, and after the
+    /// Window's first group's Host changed.
+    fn follow_host_look(&mut self, surface: &mut dyn Surface) {
+        let Some(config) = self.config_file.clone() else {
+            return;
+        };
+        let name = self.first_host().connection.name().clone();
+        self.host_theme = config.host(&name).and_then(|host| host.theme.clone());
+        let look = Look::for_host(&config, &self.themes, &name);
+        self.set_look(&look, surface);
     }
 
     /// Ranks the palette's results with `recent`, and records what the
@@ -772,8 +783,10 @@ impl Window {
         for message in self.inbox.take() {
             match message {
                 Message::Joined => {
-                    let state = self.connection.state();
-                    self.link_state(state, surface);
+                    for connection in self.shown_connections() {
+                        let state = connection.state();
+                        self.host_state(&connection, state, surface);
+                    }
                 }
                 Message::Trusted { host, result } => self.trusted(&host, result, surface),
                 Message::Attached {
@@ -790,9 +803,9 @@ impl Window {
                 Message::PaletteSessions { palette, result } => {
                     self.palette_listed(palette, result);
                 }
-                Message::Updated(result) => self.updated(result, surface),
+                Message::Updated { host, result } => self.updated(&host, result, surface),
                 Message::MoveFailed { offer, error } => self.move_failed(&offer, &error, surface),
-                Message::LogoutReport(report) => self.lost_sessions(report, surface),
+                Message::LogoutReport { host, report } => self.lost_sessions(host, report, surface),
                 Message::Restorable(result) => self.restore_tabs(result, surface),
                 Message::Dropped(done) => self.dropped(done, surface),
                 Message::RecipeSessions {
@@ -837,13 +850,11 @@ impl Window {
         events: Vec<ConnectionEvent>,
         surface: &mut dyn Surface,
     ) {
-        let own = Rc::ptr_eq(connection, &self.connection);
         for event in events {
             match event {
-                ConnectionEvent::State(state) if own => self.link_state(state, surface),
                 ConnectionEvent::State(state) => self.host_state(connection, state, surface),
                 ConnectionEvent::Prompt(prompt) => {
-                    let host = connection.display_name();
+                    let host = connection.host().clone();
                     self.prompt(login::HostPrompt { host, prompt }, surface);
                 }
             }
@@ -969,15 +980,6 @@ impl Window {
         surface.set_title(&title);
     }
 
-    /// Detaches a Session of `connection`'s Host on the client core.
-    fn detach_later(
-        &self,
-        connection: &Rc<HostConnection>,
-        session: Box<neno_client_core::bridge::AttachedSession>,
-    ) {
-        connection.detach_later(&self.core, session);
-    }
-
     fn presentation(&self) -> PresentationFacts {
         self.look.presentation(self.cell)
     }
@@ -1076,10 +1078,7 @@ impl Window {
             self.ran_again(tab, result, surface);
         }
         for (tab, paths) in downloads {
-            match self.transfers_reach(Some(tab)) {
-                Ok(()) => self.download_requested(paths, surface),
-                Err(why) => self.transfer_banner(format!("Nothing was downloaded: {why}"), surface),
-            }
+            self.download_requested(tab, paths, surface);
         }
         if more {
             // Read the rest after the next frame.
@@ -1166,33 +1165,19 @@ fn active_session(tabs: &mut [Tab], active: Option<u64>) -> Option<&mut Attached
         .and_then(Tab::attached)
 }
 
-/// Each Host the Window shows: its group in the Tab row, and where its
-/// Connection is as the Window last heard.
+/// Each Host the Window shows: its group in the Tab row, where its
+/// Connection is as the Window last heard, its banners, and the Transfer
+/// queue of the Window's Drops and Transfers to it.
 pub(crate) struct WindowHost {
-    pub group: u64,
+    pub group: GroupId,
     pub connection: Rc<HostConnection>,
     pub state: ConnectionState,
-}
-
-/// A Host's Connection being closed once its Sessions have detached.
-#[derive(Debug)]
-pub struct Closing {
-    done: Arc<AtomicBool>,
-}
-
-impl Closing {
-    /// Done when `done` is set.
-    pub(crate) fn new(done: Arc<AtomicBool>) -> Closing {
-        Closing { done }
-    }
-
-    /// Already done: nothing to wait for.
-    pub(crate) fn done() -> Closing {
-        Closing::new(Arc::new(AtomicBool::new(true)))
-    }
-
-    /// Whether every Session has detached (or given up waiting).
-    pub fn is_done(&self) -> bool {
-        self.done.load(Ordering::Acquire)
-    }
+    /// The banner saying the Host isn't connected, and what to do.
+    pub banner: u64,
+    /// The banner naming the ssh_config directives its Connection doesn't
+    /// honour, shown once it is first reached here.
+    pub warnings_banner: u64,
+    /// Whether the Window saw the Host reached.
+    pub reached: bool,
+    pub queue: DropQueue,
 }

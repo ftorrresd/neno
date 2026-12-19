@@ -5,9 +5,10 @@
 //! - The Tab is the one under the pointer in the title bar, else the one
 //!   shown. Each Drop records that Tab's Session and its generation when
 //!   the files are let go, so switching Tabs meanwhile changes nothing.
-//! - The files are queued on the Host's Transfer queue (one per window,
-//!   [`DropQueue`]), each its own Transfer that succeeds or fails on its
-//!   own; the paths are typed in the order they were dropped.
+//! - The files are queued on the Tab's Host's Transfer queue (one per
+//!   window and Host, [`DropQueue`]), each its own Transfer that succeeds
+//!   or fails on its own; the paths are typed in the order they were
+//!   dropped.
 //! - A path is typed only into that Session, while it is still attached,
 //!   with the same generation (not Recovered meanwhile), and while this
 //!   window holds Control. It is quoted only when the shell needs it,
@@ -34,6 +35,7 @@ use neno_vt::encode_paste;
 use tokio::sync::OnceCell;
 
 use super::super::core::{HostLink, Message, Wake};
+use super::super::host_connection::HostName;
 use super::super::surface::Surface;
 use super::Window;
 use super::dialogs::OpenDialog;
@@ -56,6 +58,8 @@ const COPY_PATH: &str = "copy-path";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DropTarget {
     pub tab: u64,
+    /// The Tab's Host.
+    pub host: HostName,
     pub session_id: String,
     pub generation: u64,
 }
@@ -102,18 +106,17 @@ pub(super) struct DropQuestion {
     items: Vec<Item>,
 }
 
-/// The window's Drop state.
+/// The window's Drop state (each Host's Transfer queue is its
+/// [`super::WindowHost`]'s).
 #[derive(Default)]
 pub(super) struct DropState {
-    /// The Host's Transfer queue, made at the first Drop or Transfer.
-    pub queue: DropQueue,
     /// Paths shown in banners, by banner, for their copy button.
     shown: Vec<(u64, String)>,
 }
 
-/// The Host's Transfer queue, made when it is first needed (on the client
-/// core: the launcher of the Release new Sessions use, on the window's
-/// Connection), together with whether its `neno-server` Drops folders.
+/// A Host's Transfer queue in a window, made when it is first needed (on
+/// the client core: the launcher of the Release new Sessions use, on the
+/// Host's Connection), together with whether its `neno-server` Drops folders.
 /// After the Connection reconnects, the queue moves to the new link and
 /// resumes what was Interrupted. Transfers share it: it wakes
 /// the window whenever a Transfer's status changes.
@@ -172,27 +175,21 @@ impl Window {
             Some(TitleBarHit::Tab(id) | TitleBarHit::TabClose(id)) => Some(id),
             _ => self.active,
         };
-        if let Err(why) = self.transfers_reach(tab) {
-            self.drop_banner(
-                BannerKind::Warning,
-                format!("Nothing was Dropped: {why}"),
-                None,
-                surface,
-            );
-            return;
-        }
         let target = tab
             .and_then(|id| self.tabs.iter_mut().find(|t| t.id == id))
+            .filter(|tab| tab.connection().reached())
             .and_then(|tab| {
                 let id = tab.id;
+                let host = tab.connection().name().clone();
                 let session = tab.attached()?;
                 Some(DropTarget {
                     tab: id,
+                    host,
                     session_id: session.session_id().to_owned(),
                     generation: session.generation(),
                 })
             });
-        let Some(target) = target.filter(|_| self.connection.reached()) else {
+        let Some(target) = target else {
             self.drop_banner(
                 BannerKind::Warning,
                 "Nothing was Dropped: the Tab has no Session attached".to_owned(),
@@ -350,7 +347,7 @@ impl Window {
                 "{}\n\nIt is copied to {}, into the Session's Drops folder, which is \
                  deleted when the Session ends.",
                 lines.join("\n"),
-                self.connection.display_name()
+                self.host_display_name(&target.host)
             ))
             .with_button(DialogButton::new(DONT_DROP, "Don't Drop").as_cancel())
             .with_button(DialogButton::new(DROP, "Drop").as_default());
@@ -367,10 +364,9 @@ impl Window {
         if items.is_empty() {
             return;
         }
-        let Some(link) = self.connection.link() else {
+        let Some((link, queue)) = self.transfer_queue(&target.host) else {
             return;
         };
-        let queue = self.drops.queue.clone();
         let inbox = self.inbox.clone();
         let wake = self.inbox.wake();
         self.core.runtime.spawn(async move {
@@ -408,7 +404,7 @@ impl Window {
         surface: &mut dyn Surface,
     ) {
         let id = self.next_banner_id();
-        eprintln!("neno: {}: {text}", self.connection.display_name());
+        eprintln!("neno: {text}");
         let mut banner = Banner::new(id, kind, text).dismissible();
         if let Some(path) = path {
             banner = banner.with_action(COPY_PATH, "Copy path");

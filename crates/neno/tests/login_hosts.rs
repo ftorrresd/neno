@@ -853,6 +853,51 @@ impl Desked {
         }
     }
 
+    /// Clicks the button of Window `id`'s banner that retries or logs in
+    /// to the Host.
+    fn click_retry(&mut self, id: WindowId) {
+        let layout = self.client.window_mut(id).unwrap().layout();
+        let (x, y) = (layout.banners.iter())
+            .find_map(|banner| {
+                let rect = banner.rect();
+                let y = f64::from(rect.y) + f64::from(rect.height) / 2.0;
+                (rect.x..rect.x + rect.width)
+                    .rev()
+                    .map(f64::from)
+                    .find_map(|x| {
+                        matches!(
+                            banner.hit(x, y),
+                            Some(NoticeHit::Action("retry" | "log-in"))
+                        )
+                        .then_some((x, y))
+                    })
+            })
+            .expect("a banner to retry with");
+        for event in [
+            PointerEvent::Moved { x, y },
+            PointerEvent::Pressed {
+                x,
+                y,
+                button: PointerButton::Left,
+                time: Duration::from_secs(1),
+            },
+            PointerEvent::Released {
+                x,
+                y,
+                button: PointerButton::Left,
+            },
+        ] {
+            self.event(
+                id,
+                Event::Pointer {
+                    event,
+                    mods: Mods::empty(),
+                    scroll: None,
+                },
+            );
+        }
+    }
+
     fn connected(&mut self, id: WindowId) {
         self.wait_until("a shell prompt", |app| {
             app.client
@@ -976,4 +1021,84 @@ fn the_login_asks_in_the_window_that_added_the_host_on_almalinux_9() {
     }
     app.connected(first);
     assert_eq!(app.dialog(second), None);
+}
+
+#[test]
+fn the_login_asks_where_the_host_is_shown_once_its_asker_let_go_of_it_on_almalinux_9() {
+    let options = HostOptions {
+        sshd_args: vec!["-o".to_owned(), "PasswordAuthentication=yes".to_owned()],
+        ..HostOptions::default()
+    };
+    let Some(fixture) = Fixture::start(&options) else {
+        return;
+    };
+    let password = unique_password();
+    fixture.set_password(&password);
+    let key = fixture.authorize_new_key("id_keyed", "");
+    let port = fixture.host.ssh_addr().port();
+    let keyed = |name: &str| {
+        format!(
+            "Host {name}\n    HostName 127.0.0.1\n    Port {port}\n    User {TEST_USER}\n    \
+             IdentityAgent none\n    IdentityFile {}\n{QUICK_SSH}",
+            key.display()
+        )
+    };
+    fixture.write_config("    PubkeyAuthentication no\n    PreferredAuthentications password\n");
+    let config = fixture.ssh_dir().join("config");
+    let lab = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{}{}{lab}", keyed("keyed"), keyed("keyed2")),
+    )
+    .unwrap();
+    // Every Host's key is known: only passwords are asked.
+    let known = Command::new("ssh-keyscan")
+        .args(["-p", &port.to_string(), "127.0.0.1"])
+        .output()
+        .expect("ssh-keyscan");
+    let neno_known = fixture.neno_known_hosts();
+    std::fs::create_dir_all(neno_known.parent().unwrap()).unwrap();
+    std::fs::write(&neno_known, known.stdout).unwrap();
+    let Connector::Hosts { ssh_config, .. } = fixture.connector() else {
+        unreachable!("over SSH");
+    };
+    let mut app = Desked::start(fixture.connector(), ssh_config, &["keyed", "keyed2"]);
+    let first = app.client.host_window("keyed").expect("keyed's window");
+    let second = app.client.host_window("keyed2").expect("keyed2's window");
+    app.connected(first);
+    app.connected(second);
+
+    // The first Window adds lab; its login is declined there.
+    app.event(first, Event::Key(common::keys::ctrl_shift('h')));
+    app.type_text(first, "lab\r");
+    app.wait_until("the password", |app| app.dialog(first).is_some());
+    app.event(first, Event::Key(press(Key::Escape, "", None)));
+    app.wait_until("lab's banner", |app| {
+        let window = app.client.window(first).unwrap();
+        window.ui().dialog().is_none() && window.ui().banners().len() == 1
+    });
+    // The second Window adds lab too; then the first lets go of it, and
+    // is the Window focused last.
+    app.event(second, Event::Key(common::keys::ctrl_shift('h')));
+    app.type_text(second, "lab\r");
+    app.wait_until("lab's waiting Tab", |app| {
+        app.client.window(second).unwrap().tab_row().len() == 2
+    });
+    app.event(first, Event::Key(common::keys::ctrl_shift('w')));
+    assert_eq!(app.client.window(first).unwrap().tab_row().len(), 1);
+    app.event(second, Event::Focused(true));
+    app.event(second, Event::Focused(false));
+    app.event(first, Event::Focused(true));
+
+    // Logging in again asks in the Window that shows lab.
+    app.click_retry(second);
+    app.wait_until("the password", |app| app.dialog(second).is_some());
+    assert_eq!(app.dialog(second).as_deref(), Some("Log in to lab"));
+    assert_eq!(app.dialog(first), None);
+    app.type_text(second, &format!("{password}\r"));
+    app.wait_until("lab's Tab", |app| {
+        let row = app.client.window(second).unwrap().tab_row();
+        row.len() == 2 && row[1].0 == "lab"
+    });
+    app.connected(second);
 }

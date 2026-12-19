@@ -61,7 +61,7 @@ pub struct TabItem {
     /// Another Client holds Control: this Tab is read-only.
     pub read_only: bool,
     /// The Host group it belongs to ([`TabGroup::id`]); `None`: none.
-    pub group: Option<u64>,
+    pub group: Option<GroupId>,
 }
 
 impl TabItem {
@@ -77,8 +77,8 @@ impl TabItem {
     }
 
     /// The same Tab in the Host group `group`.
-    pub fn in_group(mut self, group: u64) -> TabItem {
-        self.group = Some(group);
+    pub fn in_group(mut self, group: impl Into<GroupId>) -> TabItem {
+        self.group = Some(group.into());
         self
     }
 
@@ -95,13 +95,24 @@ impl TabItem {
     }
 }
 
+/// The Client's identifier for a Host group of the Tab row
+/// ([`TabGroup`]), which its Tabs name and hits hand back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupId(pub u64);
+
+impl From<u64> for GroupId {
+    fn from(id: u64) -> GroupId {
+        GroupId(id)
+    }
+}
+
 /// One Host's Tabs as the title bar heads them: the Host's name and its
 /// Connection state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabGroup {
     /// The Client's identifier for the group, which its Tabs name
     /// ([`TabItem::in_group`]) and hits hand back.
-    pub id: u64,
+    pub id: GroupId,
     /// The Host's name as the user sees it.
     pub name: String,
     /// Its Connection state ("connecting"), or nothing while connected.
@@ -110,9 +121,9 @@ pub struct TabGroup {
 
 impl TabGroup {
     /// A group headed by `name`, connected.
-    pub fn new(id: u64, name: impl Into<String>) -> TabGroup {
+    pub fn new(id: impl Into<GroupId>, name: impl Into<String>) -> TabGroup {
         TabGroup {
-            id,
+            id: id.into(),
             name: name.into(),
             status: None,
         }
@@ -122,6 +133,20 @@ impl TabGroup {
     pub fn with_status(mut self, status: Option<String>) -> TabGroup {
         self.status = status;
         self
+    }
+
+    /// What its header says after the name: "· connecting", or nothing
+    /// while connected.
+    pub fn status_text(&self) -> Option<String> {
+        self.status.as_ref().map(|status| format!("· {status}"))
+    }
+
+    /// Its header as one line: the name, then the status.
+    pub fn header(&self) -> String {
+        match self.status_text() {
+            Some(status) => format!("{} {status}", self.name),
+            None => self.name.clone(),
+        }
     }
 }
 
@@ -137,9 +162,9 @@ pub enum TitleBarHit {
     /// The new-tab menu button (detached and Interrupted Sessions).
     NewTabMenu,
     /// A Host group's header (by group id): drags the window.
-    GroupHeader(u64),
+    GroupHeader(GroupId),
     /// A Host group's "+": a new Tab on that Host.
-    GroupNewTab(u64),
+    GroupNewTab(GroupId),
     /// Shows Tabs hidden on the left.
     ScrollLeft,
     /// Shows Tabs hidden on the right.
@@ -222,7 +247,7 @@ impl TitleBar {
     }
 
     /// Whether any Tab of group `id` has an Alert: its header is marked.
-    pub fn group_alert(&self, id: u64) -> bool {
+    pub fn group_alert(&self, id: GroupId) -> bool {
         self.tabs.iter().any(|t| t.group == Some(id) && t.alert)
     }
 
@@ -469,7 +494,7 @@ impl TitleBar {
             .is_some_and(|group| self.groups.iter().any(|g| g.id == group))
     }
 
-    fn group(&self, id: u64) -> Option<&TabGroup> {
+    fn group(&self, id: GroupId) -> Option<&TabGroup> {
         self.groups.iter().find(|g| g.id == id)
     }
 
@@ -498,7 +523,7 @@ pub struct TabSlot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupSlot {
     /// The group's id.
-    pub id: u64,
+    pub id: GroupId,
     /// The whole header.
     pub rect: Rect,
     /// Its "+".
@@ -650,7 +675,7 @@ impl TitleBarLayout {
 }
 
 impl TitleBarLayout {
-    fn group_slot(&self, id: u64) -> Option<&GroupSlot> {
+    fn group_slot(&self, id: GroupId) -> Option<&GroupSlot> {
         self.groups.iter().find(|g| g.id == id)
     }
 }
@@ -857,7 +882,7 @@ impl TitleBar {
                 TextStyle::bold(text(c.title_bar_text)),
                 clip.intersect(room),
             );
-            if let Some(status) = &group.status {
+            if let Some(status) = group.status_text() {
                 let gap = p(6.0);
                 let rest = Rect::new(
                     room.x + used + gap,
@@ -869,7 +894,7 @@ impl TitleBar {
                     painter.text_in(
                         frame,
                         rest,
-                        &format!("· {status}"),
+                        &status,
                         TextStyle::plain(c.title_bar_dim),
                         clip.intersect(rest),
                     );

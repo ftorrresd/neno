@@ -53,7 +53,7 @@ impl Window {
         let tab = recipe
             .tabs
             .iter()
-            .find(|tab| tab.name == link.tab && tab.host == host)?;
+            .find(|tab| tab.name == link.tab && tab.host == *host)?;
         Some((recipe, tab.name.as_str()))
     }
 

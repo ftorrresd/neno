@@ -351,6 +351,48 @@ impl App {
         groups.join(" | ")
     }
 
+    /// Adds a Tab of `host` to Window `id` from its host picker, and
+    /// waits for its prompt.
+    fn add_host(&mut self, id: WindowId, host: &str) {
+        self.event(id, Event::Key(ctrl_shift('h')));
+        self.type_text(id, &format!("{host}\r"));
+        let header = format!("{host}: ");
+        self.wait_until(&format!("{host}'s Tab"), |app| {
+            app.tab_row(id).contains(&header)
+        });
+        self.wait_for_prompt(id);
+    }
+
+    /// Shows the Tab `step` places right (negative: left) of the active
+    /// one in Window `id` (Ctrl+PageDown, Ctrl+PageUp).
+    fn cycle_tabs(&mut self, id: WindowId, step: i32) {
+        let key = if step > 0 { Key::PageDown } else { Key::PageUp };
+        for _ in 0..step.abs() {
+            let mut key = press(key, "", None);
+            key.mods = neno_vt::Mods::CTRL;
+            self.event(id, Event::Key(key));
+        }
+    }
+
+    /// The names of the files in every Session's Drops folder.
+    fn dropped(&self) -> Vec<String> {
+        let machines = self.host.cache_home.join("neno/machines");
+        let mut names = Vec::new();
+        for machine in std::fs::read_dir(machines).into_iter().flatten().flatten() {
+            let drops = machine.path().join("drops");
+            for session in std::fs::read_dir(drops).into_iter().flatten().flatten() {
+                for file in std::fs::read_dir(session.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    names.push(file.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        names
+    }
+
     /// Clicks the part of Window `id`'s title bar that `part` finds.
     fn click_title_bar(
         &mut self,
@@ -595,42 +637,152 @@ fn a_hosts_connection_closes_once_no_window_shows_its_tabs() {
     let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
     let lab = app.client.host_window("lab").unwrap();
     app.wait_for_prompt(lab);
-    app.event(lab, Event::Key(ctrl_shift('h')));
-    app.type_text(lab, "db\r");
-    app.wait_until("db's Tab", |app| app.tab_row(lab).contains("db"));
-    app.wait_for_prompt(lab);
-    // A window of db's own shares its Connection: no second login.
+    app.add_host(lab, "db");
+    // Another window adds db too: it shares the Connection, no second
+    // login.
+    let web = open(&mut app, "web");
+    app.wait_for_prompt(web);
     let bridges = app.bridges_started();
-    let db = app
-        .client
-        .request(
-            &mut app.desktop,
-            Opening {
-                host: Some("db".to_owned()),
-                recipe: None,
-                activation_token: None,
-            },
-        )
-        .unwrap();
-    app.wait_for_prompt(db);
+    app.add_host(web, "db");
     assert_eq!(app.bridges_started(), bridges + 1, "only db's new Session");
 
-    // db's Tab in lab's window closes: db's own window still shows it.
+    // db's Tab in lab's window closes: web's window still shows db.
     app.event(lab, Event::Key(ctrl_shift('w')));
     assert_eq!(app.tab_row(lab), "lab: Session");
     app.pump_for(Duration::from_millis(300));
     assert!(app.client.is_connected_to("db"));
 
-    // Its last window closes: the Connection goes, its Sessions keep
+    // Its last Tab closes: the Connection goes, its Sessions keep
     // running, detached.
-    app.event(db, Event::CloseRequested);
+    app.event(web, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(web), "web: Session");
     assert!(!app.client.is_connected_to("db"));
     assert!(app.client.is_connected_to("lab"));
     app.wait_until("db's Sessions detached", |app| {
         let sessions = app.host.sessions();
-        sessions.len() == 3 && sessions.iter().filter(|s| s["attachers"] == 0).count() == 2
+        sessions.len() == 4 && sessions.iter().filter(|s| s["attachers"] == 0).count() == 2
     });
     assert!(!app.desktop.exited);
+}
+
+/// What `neno --connect host` asks of the running neno.
+fn open(app: &mut App, host: &str) -> WindowId {
+    let opening = Opening {
+        host: Some(host.to_owned()),
+        recipe: None,
+        activation_token: None,
+    };
+    app.client.request(&mut app.desktop, opening).unwrap()
+}
+
+#[test]
+fn a_window_lets_go_of_a_host_with_its_last_tab_and_can_take_it_back() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let window = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(window);
+    app.add_host(window, "db");
+
+    // lab's only Tab closes: the Window no longer shows lab, and lab's
+    // Connection closes. What is per Window follows db now.
+    app.cycle_tabs(window, -1);
+    app.event(window, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(window), "db: Session");
+    assert!(!app.client.is_connected_to("lab"));
+    assert_eq!(app.client.window(window).unwrap().host().name, "db");
+    assert_eq!(app.client.host_window("lab"), None);
+    let saved = app.client.window(window).unwrap().saved();
+    assert_eq!((saved.host.as_str(), saved.tabs.len()), ("db", 1));
+
+    // lab again, on a Connection of its own: its Tab takes Drops.
+    app.add_host(window, "lab");
+    assert_eq!(app.tab_row(window), "db: Session | lab: Session");
+    assert!(app.client.is_connected_to("lab"));
+    assert_eq!(app.client.host_window("lab"), Some(window));
+    let desk = tempfile::Builder::new()
+        .prefix("neno-desk")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let file = desk.path().join("notes.txt");
+    std::fs::write(&file, "hello").unwrap();
+    app.event(
+        window,
+        Event::FilesDropped {
+            x: 200.0,
+            y: 200.0,
+            paths: vec![file],
+            mods: neno_vt::Mods::empty(),
+        },
+    );
+    app.wait_until("the Drop", |app| app.dropped() == ["notes.txt"]);
+    let banners = app.client.window(window).unwrap().ui().banners().to_vec();
+    assert!(banners.is_empty(), "{banners:?}");
+
+    // The Workspace keeps the first group's Host's Tabs: db's, then
+    // lab's once db's last Tab closed.
+    let saved = app.client.window(window).unwrap().saved();
+    assert_eq!((saved.host.as_str(), saved.tabs.len()), ("db", 1));
+    app.cycle_tabs(window, -1);
+    app.event(window, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(window), "lab: Session");
+    let saved = app.client.window(window).unwrap().saved();
+    assert_eq!((saved.host.as_str(), saved.tabs.len()), ("lab", 1));
+    assert_eq!(app.client.window(window).unwrap().host().name, "lab");
+}
+
+#[test]
+fn neno_connect_opens_a_window_on_a_host_whose_tabs_all_closed() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let first = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(first);
+    app.add_host(first, "db");
+    app.cycle_tabs(first, -1);
+    app.event(first, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(first), "db: Session");
+
+    // No Window shows lab: it gets one of its own, with a new Session.
+    let lab = open(&mut app, "lab");
+    assert_ne!(lab, first);
+    app.wait_for_prompt(lab);
+    assert_eq!(app.tab_row(lab), "lab: Session");
+    assert_eq!(app.client.window_count(), 2);
+    // A Window shows db: it comes forward, and nothing opens.
+    let focused = app.surface(first).focused;
+    assert_eq!(open(&mut app, "db"), first);
+    assert_eq!(app.surface(first).focused, focused + 1);
+    assert_eq!(app.client.window_count(), 2);
+}
+
+#[test]
+fn a_connection_stays_open_while_any_window_shows_one_of_its_tabs() {
+    let mut app = App::start(&["lab"], CONFIG, SSH_CONFIG);
+    let first = app.client.host_window("lab").unwrap();
+    app.wait_for_prompt(first);
+    app.add_host(first, "db");
+    let web = open(&mut app, "web");
+    app.wait_for_prompt(web);
+    app.add_host(web, "lab");
+
+    // lab's Tab in the first window closes; web's window still has one.
+    app.cycle_tabs(first, -1);
+    app.event(first, Event::Key(ctrl_shift('w')));
+    assert_eq!(app.tab_row(first), "db: Session");
+    app.pump_for(Duration::from_millis(300));
+    assert!(app.client.is_connected_to("lab"));
+    // The first window holds on to db's Connection only.
+    assert_eq!(app.client.window(first).unwrap().host().name, "db");
+    assert_eq!(app.client.host_window("lab"), Some(web));
+    // Typing in web's lab Tab still reaches lab.
+    app.type_text(web, "echo still-$((6*7))\r");
+    app.wait_until("lab's output", |app| app.shown(web).contains("still-42"));
+
+    // Closing the first window takes db's Connection, not lab's.
+    app.event(first, Event::CloseRequested);
+    assert!(!app.client.is_connected_to("db"));
+    assert!(app.client.is_connected_to("lab"));
+    // web's lab Tab closes: lab's Connection goes.
+    app.event(web, Event::Key(ctrl_shift('w')));
+    assert!(!app.client.is_connected_to("lab"));
+    assert!(app.client.is_connected_to("web"));
 }
 
 #[test]

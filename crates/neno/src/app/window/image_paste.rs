@@ -47,27 +47,22 @@ impl Window {
                 return;
             }
         };
-        if let Err(why) = self.transfers_reach(Some(paste.tab)) {
-            self.drop_banner(
-                BannerKind::Warning,
-                format!("The image on the clipboard wasn't pasted: {why}"),
-                None,
-                surface,
-            );
-            return;
-        }
         let target = self
             .tabs
             .iter_mut()
             .find(|tab| tab.id == paste.tab)
-            .and_then(|tab| tab.attached())
-            .filter(|session| session.in_control())
-            .map(|session| DropTarget {
-                tab: paste.tab,
-                session_id: session.session_id().to_owned(),
-                generation: session.generation(),
+            .filter(|tab| tab.connection().reached())
+            .and_then(|tab| {
+                let host = tab.connection().name().clone();
+                let session = tab.attached().filter(|session| session.in_control())?;
+                Some(DropTarget {
+                    tab: paste.tab,
+                    host,
+                    session_id: session.session_id().to_owned(),
+                    generation: session.generation(),
+                })
             });
-        let Some(target) = target.filter(|_| self.connection.reached()) else {
+        let Some(target) = target else {
             self.drop_banner(
                 BannerKind::Warning,
                 "The image on the clipboard wasn't pasted: the Tab has no Session attached"

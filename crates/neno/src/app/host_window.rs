@@ -8,21 +8,27 @@
 //! [`HostWindow::join`] opens another Window on the same Connection.
 
 use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+use std::sync::Arc;
 
-use neno_client_core::config::Host;
+use neno_client_core::config::{Host, Recipe};
+use neno_client_core::recipes::HostTabs;
+use neno_client_core::ssh::Prompter;
 use neno_client_core::workspace::SavedConnection;
 use neno_render::Fonts;
 
 use super::core::Core;
-use super::host_connection::HostConnection;
+use super::host_connection::{Closing, HostConnection};
 use super::look::Look;
 use super::surface::Surface;
-use super::window::{Closing, Next, Window};
+use super::window::{Next, Window};
 
 /// A Window on one Host, with the Host's Connection. It is the [`Window`]
 /// for everything but opening, waking and closing.
 pub struct HostWindow {
     window: Window,
+    /// The Host's Connection.
+    connection: Rc<HostConnection>,
     /// Whether this one opened the Connection: it takes the Connection's
     /// events, and disconnects it when it closes.
     owns_connection: bool,
@@ -41,7 +47,8 @@ impl HostWindow {
     ) -> HostWindow {
         let connection = HostConnection::open(&core.handle(), host);
         HostWindow {
-            window: Window::open(core, connection, fonts, look, surface),
+            window: Window::open(core, connection.clone(), fonts, look, surface),
+            connection,
             owns_connection: true,
         }
     }
@@ -57,9 +64,10 @@ impl HostWindow {
         look: &Look,
         surface: &mut dyn Surface,
     ) -> HostWindow {
-        let connection = self.window.connection().clone();
+        let connection = self.connection.clone();
         HostWindow {
-            window: Window::open(core, connection, fonts, look, surface),
+            window: Window::open(core, connection.clone(), fonts, look, surface),
+            connection,
             owns_connection: false,
         }
     }
@@ -76,7 +84,8 @@ impl HostWindow {
     ) -> HostWindow {
         let connection = HostConnection::open(&core.handle(), host);
         HostWindow {
-            window: Window::restore(core, connection, saved, fonts, look, surface),
+            window: Window::restore(core, connection.clone(), saved, fonts, look, surface),
+            connection,
             owns_connection: true,
         }
     }
@@ -85,9 +94,9 @@ impl HostWindow {
     /// core sent it, and reads every Session's events.
     pub fn woken(&mut self, surface: &mut dyn Surface) -> Next {
         if self.owns_connection {
-            let connection = self.window.connection().clone();
-            let events = connection.take_events();
-            self.window.connection_events(&connection, events, surface);
+            let events = self.connection.take_events();
+            self.window
+                .connection_events(&self.connection, events, surface);
         }
         self.window.woken(surface)
     }
@@ -95,13 +104,35 @@ impl HostWindow {
     /// Closes the Window (every Session detaches and keeps running on the
     /// Host), then the Connection if this one opened it.
     pub fn close(self) -> Closing {
-        let connection = self.window.connection().clone();
         let core = self.window.core().clone();
         self.window.close();
-        match self.owns_connection {
-            true => connection.close(&core),
-            false => Closing::done(),
+        if self.owns_connection {
+            self.connection.close(&core)
+        } else {
+            Closing::done()
         }
+    }
+
+    /// Opens `recipe`'s Tabs on the Window's Host (`tabs`), as
+    /// [`Window`]'s `open_recipe` does for the app.
+    pub fn open_recipe(
+        &mut self,
+        opening: u64,
+        recipe: &Arc<Recipe>,
+        tabs: &HostTabs,
+        focus: Option<&str>,
+    ) {
+        let connection = self.connection.clone();
+        self.window
+            .open_recipe(opening, recipe, tabs, focus, connection);
+    }
+
+    /// The Prompter of the Host's Connection: what the SSH layer asks
+    /// while logging in (a new host key, a passphrase, the password,
+    /// one-time codes) comes to the Window's dialogs, and the user's
+    /// answer goes back.
+    pub fn prompter(&self) -> Arc<dyn Prompter> {
+        self.connection.prompter()
     }
 }
 

@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use neno_client_core::Secret;
 use neno_client_core::bridge::ConnectError;
+use neno_client_core::config::Host;
 use neno_client_core::connection::ConnectionState;
 use neno_client_core::ssh::{
     ChangedHostKey, HostKeyDecision, KeyboardInteractiveRequest, NewHostKey, PassphraseRequest,
@@ -23,31 +24,11 @@ use neno_client_core::ssh::{
 use neno_render::ui::{Banner, BannerKind, Dialog, DialogButton, DialogField, TextField};
 
 use super::super::core::Message;
-use super::super::host_connection::HostConnection;
+use super::super::host_connection::{HostConnection, HostName};
 use super::super::prompts::Prompt;
 use super::super::surface::Surface;
 use super::Window;
 use super::dialogs::OpenDialog;
-
-/// The banner saying the window isn't connected, and what to do.
-pub(super) const CONNECTION_BANNER: u64 = 10;
-/// The banner naming the ssh_config directives the connection didn't
-/// honour.
-const SSH_CONFIG_BANNER: u64 = 11;
-/// The banners of the other Hosts' Connections, by their groups: from
-/// here up.
-const HOST_BANNERS: u64 = 1 << 32;
-
-/// The banner of the Connection of the Host in Tab-row group `group`
-/// (other than the Window's own Host).
-pub(super) fn host_banner_id(group: u64) -> u64 {
-    HOST_BANNERS + group
-}
-
-/// The group whose Host's banner `id` is, if it is one.
-pub(super) fn host_banner_group(id: u64) -> Option<u64> {
-    id.checked_sub(HOST_BANNERS)
-}
 
 /// Dialog buttons.
 const ANSWER: &str = "login-answer";
@@ -65,13 +46,12 @@ pub(super) enum Asking {
     /// A question from the SSH layer.
     Prompt(Box<HostPrompt>),
     /// Whether to trust the key a Host presents in place of the one known.
-    ChangedKey(Rc<HostConnection>, Box<ChangedHostKey>),
+    ChangedKey(Host, Box<ChangedHostKey>),
 }
 
-/// A question of the login to the Host called `host` (as the user sees
-/// it).
+/// A question of the login to `host`.
 pub(crate) struct HostPrompt {
-    pub host: String,
+    pub host: Host,
     pub prompt: Prompt,
 }
 
@@ -80,129 +60,76 @@ pub(crate) struct HostPrompt {
 pub(super) type Waiting = VecDeque<HostPrompt>;
 
 impl Window {
-    /// Where the Connection to the Host is now: the title bar, a banner,
-    /// and the notice say so; the first time it is connected, the first
-    /// Tab opens.
-    pub(super) fn link_state(&mut self, state: ConnectionState, surface: &mut dyn Surface) {
+    /// Where a Host's Connection is now, as the Window shows it: its
+    /// group's header (and the title bar's status, for the Window's Host),
+    /// its banner, its waiting Tabs' notices and the Window's notice while
+    /// it has no Tab. Once the Host is reached, its waiting Tabs start, and
+    /// the Window's first Tabs open if it opened on it; the first time the
+    /// Window sees it reached, the ssh_config directives its Connection
+    /// doesn't honour show in a banner. A Host the Window doesn't show
+    /// changes nothing.
+    pub(super) fn host_state(
+        &mut self,
+        connection: &Rc<HostConnection>,
+        state: ConnectionState,
+        surface: &mut dyn Surface,
+    ) {
         // A login that gave up (the Host's grace time, a dropped link)
         // takes its question with it.
         self.drop_unanswerable(surface);
-        if state == self.state {
-            return;
-        }
-        self.state = state.clone();
-        self.shown_hosts[0].state = state.clone();
-        let status = status(&self.state);
-        self.view
-            .ui_mut()
-            .title_bar_mut()
-            .set_status(status.map(str::to_owned));
-        match state {
-            ConnectionState::Connected => {
-                self.remove_connection_banner(surface);
-                // Transfers the lost link interrupted go on.
-                self.resume_transfers();
-                if !self.first_tabs_opened {
-                    let warnings = self.connection.warnings();
-                    for warning in &warnings {
-                        eprintln!("neno: {}: {warning}", self.connection.display_name());
-                    }
-                    if warnings.is_empty() {
-                        self.remove_banner(SSH_CONFIG_BANNER, surface);
-                    } else {
-                        // Seen in the window: a desktop launch shows no
-                        // standard error.
-                        let text = format!(
-                            "~/.ssh/config for {}: {}",
-                            self.connection.display_name(),
-                            warnings.join("; ")
-                        );
-                        self.show_banner(
-                            Banner::new(SSH_CONFIG_BANNER, BannerKind::Warning, text).dismissible(),
-                            surface,
-                        );
-                    }
-                    self.first_tabs_opened = true;
-                    // A Recipe's Tabs, the Workspace's, or a new Session.
-                    self.reached(surface);
-                }
-            }
-            ConnectionState::Connecting
-            | ConnectionState::Authenticating
-            | ConnectionState::Installing => {
-                // Retrying: the banner goes until the attempt settles.
-                self.remove_connection_banner(surface);
-            }
-            ConnectionState::Reconnecting { attempt, error, .. } => {
-                let text = format!(
-                    "The connection to {} was lost ({error}). Reconnecting, attempt {}…",
-                    self.connection.display_name(),
-                    attempt + 1
-                );
-                eprintln!("neno: {text}");
-                self.show_connection_banner(
-                    Banner::new(CONNECTION_BANNER, BannerKind::Warning, text)
-                        .with_action(RETRY, "Retry now"),
-                    surface,
-                );
-            }
-            ConnectionState::AuthenticationRequired { error } => {
-                let text = format!(
-                    "{} needs you to log in again: {error}",
-                    self.connection.display_name()
-                );
-                eprintln!("neno: {text}");
-                self.show_connection_banner(
-                    Banner::new(CONNECTION_BANNER, BannerKind::Warning, text)
-                        .with_action(LOG_IN, "Log in"),
-                    surface,
-                );
-            }
-            ConnectionState::Failed { error } => {
-                let text = format!(
-                    "Could not connect to {}: {error}",
-                    self.connection.display_name()
-                );
-                eprintln!("neno: {text}");
-                let changed = changed_key(&error).cloned().map(Box::new);
-                let banner = Banner::new(CONNECTION_BANNER, BannerKind::Warning, text);
-                let banner = match &changed {
-                    Some(_) => banner.with_action(REVIEW_KEY, "Review the new key"),
-                    None => banner.with_action(RETRY, "Retry"),
-                };
-                self.show_connection_banner(banner, surface);
-                if let Some(changed) = changed {
-                    let connection = self.connection.clone();
-                    self.ask_about_changed_key(connection, changed, surface);
-                }
-            }
-            _ => {}
-        }
-        self.show_notice();
-        self.view.invalidate();
-        surface.request_redraw();
-    }
-
-    /// The text the window shows while it has no Session to show.
-    pub(super) fn link_notice(&self) -> String {
-        state_notice(&self.connection.display_name(), &self.state, &self.notice)
-    }
-
-    /// A banner for the Connection of a Host the Window shows besides its
-    /// own, while it isn't connected and needs the user, or nothing.
-    pub(super) fn host_banner(
-        &mut self,
-        connection: &Rc<HostConnection>,
-        state: &ConnectionState,
-        surface: &mut dyn Surface,
-    ) {
-        let Some(group) = (self.shown_hosts.iter())
-            .find(|h| Rc::ptr_eq(&h.connection, connection))
-            .map(|h| h.group)
+        let name = connection.name().clone();
+        let Some(entry) = (self.shown_hosts.iter_mut()).find(|h| *h.connection.name() == name)
         else {
             return;
         };
-        let id = host_banner_id(group);
+        let was = std::mem::replace(&mut entry.state, state.clone());
+        let connected = state == ConnectionState::Connected;
+        let first_reach = connected && !entry.reached;
+        entry.reached |= connected;
+        let (banner, warnings_banner) = (entry.banner, entry.warnings_banner);
+        self.state_banner(connection, banner, &state, was != state, surface);
+        if first_reach {
+            self.warnings_banner(connection, warnings_banner, surface);
+        }
+        if connected {
+            if was != state {
+                // Transfers the lost link interrupted go on.
+                self.resume_transfers(&name);
+            }
+            self.host_reached(connection);
+            self.start_recipe_parts();
+            if !self.opening_reached && self.opening.as_ref() == Some(&name) {
+                self.opening_reached = true;
+                // A Recipe's Tabs, the Workspace's, or a new Session.
+                self.reached(surface);
+            }
+        }
+        let notice = state_notice(&connection.display_name(), &state, "");
+        let waiting: Vec<u64> = (self.unstarted.iter()).map(|(id, _)| *id).collect();
+        for tab in &mut self.tabs {
+            if waiting.contains(&tab.id) && *tab.connection().name() == name {
+                tab.notice = notice.clone();
+            }
+        }
+        let status = status(&self.first_host().state).map(str::to_owned);
+        self.view.ui_mut().title_bar_mut().set_status(status);
+        self.show_notice();
+        self.view.invalidate();
+        self.show_tabs();
+        surface.request_redraw();
+    }
+
+    /// The banner `id` of `connection`'s Host at `state`: while it isn't
+    /// connected and needs the user, else none. A changed host key is
+    /// asked about when the state is `new`.
+    fn state_banner(
+        &mut self,
+        connection: &Rc<HostConnection>,
+        id: u64,
+        state: &ConnectionState,
+        new: bool,
+        surface: &mut dyn Surface,
+    ) {
         let host = connection.display_name();
         let banner = match state {
             ConnectionState::Reconnecting { attempt, error, .. } => Some(
@@ -235,11 +162,12 @@ impl Window {
                     Some(_) => banner.with_action(REVIEW_KEY, "Review the new key"),
                     None => banner.with_action(RETRY, "Retry"),
                 };
-                if let Some(changed) = changed {
-                    self.ask_about_changed_key(connection.clone(), changed, surface);
+                if let Some(changed) = changed.filter(|_| new) {
+                    self.ask_about_changed_key(connection.host().clone(), changed, surface);
                 }
                 Some(banner)
             }
+            // Retrying: the banner goes until the attempt settles.
             _ => None,
         };
         let shown = self.view.ui().banners().iter().find(|b| b.id == id);
@@ -253,27 +181,63 @@ impl Window {
         }
     }
 
-    /// A button of the banner of the Connection of the Host in group
-    /// `group`.
-    pub(super) fn host_banner_action(
+    /// The banner `id` naming the ssh_config directives `connection`
+    /// doesn't honour, if any: seen in the window, as a desktop launch
+    /// shows no standard error.
+    fn warnings_banner(
         &mut self,
-        group: u64,
-        action: &str,
+        connection: &Rc<HostConnection>,
+        id: u64,
         surface: &mut dyn Surface,
     ) {
-        let Some(host) = self.shown_hosts.iter().find(|h| h.group == group) else {
-            return;
+        let warnings = connection.warnings();
+        for warning in &warnings {
+            eprintln!("neno: {}: {warning}", connection.display_name());
+        }
+        if warnings.is_empty() {
+            self.remove_banner(id, surface);
+        } else {
+            let text = format!(
+                "~/.ssh/config for {}: {}",
+                connection.display_name(),
+                warnings.join("; ")
+            );
+            self.show_banner(
+                Banner::new(id, BannerKind::Warning, text).dismissible(),
+                surface,
+            );
+        }
+    }
+
+    /// The text the window shows while it has no Session to show.
+    pub(super) fn link_notice(&self) -> String {
+        let host = self.first_host();
+        let name = host.connection.display_name();
+        state_notice(&name, &host.state, &self.notice)
+    }
+
+    /// A button of banner `id`: `false` if it isn't a Host's.
+    pub(super) fn host_banner_action(
+        &mut self,
+        id: u64,
+        action: &str,
+        surface: &mut dyn Surface,
+    ) -> bool {
+        let Some(host) = self.shown_hosts.iter().find(|h| h.banner == id) else {
+            return false;
         };
         let connection = host.connection.clone();
         match action {
             RETRY | LOG_IN => connection.retry(),
             REVIEW_KEY => {
                 if let Some(changed) = host.state.error().and_then(changed_key).cloned() {
-                    self.ask_about_changed_key(connection, Box::new(changed), surface);
+                    let host = connection.host().clone();
+                    self.ask_about_changed_key(host, Box::new(changed), surface);
                 }
             }
             _ => {}
         }
+        true
     }
 
     /// A question from the login: shown at once, or after the one shown.
@@ -289,52 +253,24 @@ impl Window {
     /// user trusted finished: connect again with it.
     pub(super) fn trusted(
         &mut self,
-        host: &str,
+        host: &HostName,
         result: Result<(), String>,
         surface: &mut dyn Surface,
     ) {
-        let Some(entry) = self
-            .shown_hosts
-            .iter()
-            .find(|h| h.connection.name() == host)
-        else {
+        let Some(entry) = self.shown_host(host) else {
             return;
         };
-        let (connection, group) = (entry.connection.clone(), entry.group);
+        let (connection, banner) = (entry.connection.clone(), entry.banner);
         match result {
             Ok(()) => connection.retry(),
             Err(error) => {
                 eprintln!("neno: {}: {error}", connection.display_name());
-                let id = match Rc::ptr_eq(&connection, &self.connection) {
-                    true => CONNECTION_BANNER,
-                    false => host_banner_id(group),
-                };
-                self.show_connection_banner(
-                    Banner::new(id, BannerKind::Warning, error)
+                self.show_banner(
+                    Banner::new(banner, BannerKind::Warning, error)
                         .with_action(REVIEW_KEY, "Review the new key"),
                     surface,
                 );
             }
-        }
-    }
-
-    /// A banner's button about the Connection.
-    pub(super) fn connection_banner_action(&mut self, action: &str, surface: &mut dyn Surface) {
-        match action {
-            RETRY | LOG_IN => self.connection.retry(),
-            REVIEW_KEY => {
-                if let Some(changed) = self
-                    .state
-                    .error()
-                    .and_then(changed_key)
-                    .cloned()
-                    .map(Box::new)
-                {
-                    let connection = self.connection.clone();
-                    self.ask_about_changed_key(connection, changed, surface);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -343,8 +279,8 @@ impl Window {
         let answered = button == Some(ANSWER) || button == Some(TRUST_CHANGED);
         match asking {
             Asking::Prompt(prompt) => self.answer(prompt.prompt, answered),
-            Asking::ChangedKey(connection, changed) if answered => {
-                self.trust_changed_key(&connection, *changed);
+            Asking::ChangedKey(host, changed) if answered => {
+                self.trust_changed_key(host, *changed);
             }
             // The window stays as it is: not connected, saying why.
             Asking::ChangedKey(..) => {}
@@ -391,7 +327,7 @@ impl Window {
         if prompt_abandoned(&prompt.prompt) {
             return false;
         }
-        let host = &prompt.host;
+        let host = &prompt.host.display_name();
         let dialog = match &prompt.prompt {
             Prompt::HostKey { key, .. } => new_host_key_dialog(host, key),
             Prompt::Passphrase { request, .. } => passphrase_dialog(host, request),
@@ -412,25 +348,24 @@ impl Window {
     /// user trusts the new key here.
     fn ask_about_changed_key(
         &mut self,
-        connection: Rc<HostConnection>,
+        host: Host,
         changed: Box<ChangedHostKey>,
         surface: &mut dyn Surface,
     ) {
         if matches!(self.dialog, Some(OpenDialog::Login(Asking::ChangedKey(..)))) {
             return;
         }
-        let dialog = changed_host_key_dialog(&connection.display_name(), &changed);
+        let dialog = changed_host_key_dialog(&host.display_name(), &changed);
         self.open_dialog(
-            OpenDialog::Login(Asking::ChangedKey(connection, changed)),
+            OpenDialog::Login(Asking::ChangedKey(host, changed)),
             dialog,
             surface,
         );
     }
 
-    fn trust_changed_key(&mut self, connection: &Rc<HostConnection>, changed: ChangedHostKey) {
+    fn trust_changed_key(&mut self, host: Host, changed: ChangedHostKey) {
         let connector = self.core.connector.clone();
-        let host = connection.host().clone();
-        let name = host.name.clone();
+        let name = HostName::new(host.name.clone());
         let inbox = self.inbox.clone();
         self.core.runtime.spawn(async move {
             let result =
@@ -452,23 +387,6 @@ impl Window {
             },
             surface,
         );
-    }
-
-    fn show_connection_banner(&mut self, banner: Banner, surface: &mut dyn Surface) {
-        self.show_banner(banner, surface);
-    }
-
-    fn remove_connection_banner(&mut self, surface: &mut dyn Surface) {
-        if self
-            .view
-            .ui()
-            .banners()
-            .iter()
-            .any(|banner| banner.id == CONNECTION_BANNER)
-        {
-            self.view.ui_mut().remove_banner(CONNECTION_BANNER);
-            self.resized(surface.size(), surface);
-        }
     }
 }
 

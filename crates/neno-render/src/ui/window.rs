@@ -20,7 +20,7 @@ use super::notice::{Banner, NoticeHit, NoticeLayout, Toasts};
 use super::paint::{self, UiPainter};
 use super::picker::{ListPicker, PickerHit, PickerLayout, PickerOutcome, PickerPlacement};
 use super::text_field::TextPurpose;
-use super::title_bar::{TitleBar, TitleBarHit, TitleBarLayout};
+use super::title_bar::{GroupId, TitleBar, TitleBarHit, TitleBarLayout};
 
 /// How far (logical pixels) the pointer moves with the button down before
 /// a press on the title bar becomes a window move.
@@ -89,7 +89,7 @@ pub enum UiAction {
     /// Open a new Tab.
     NewTab,
     /// Open a new Tab on the Host of this group (its header's "+").
-    NewTabIn(u64),
+    NewTabIn(GroupId),
     /// Open the new-tab menu below this button
     /// (`PickerPlacement::Below`).
     OpenNewTabMenu(Rect),
