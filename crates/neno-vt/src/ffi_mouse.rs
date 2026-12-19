@@ -111,16 +111,46 @@ pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM: GhosttyTerminalScrollViewport
 pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA: GhosttyTerminalScrollViewportTag = 2;
 pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW: GhosttyTerminalScrollViewportTag = 3;
 
-/// `GhosttyTerminalScrollViewportValue`: a 16-byte union (its largest
-/// member is `uint64_t _padding[2]`) of which only `intptr_t delta` and
-/// `size_t row`, both at offset 0, are used here (a row in `delta`).
+/// `GhosttyTerminalScrollViewportValue`: a 16-byte union whose largest
+/// member is `uint64_t _padding[2]`. Build one with [`Self::delta`] or
+/// [`Self::row`], which zero the bytes the member doesn't cover.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct GhosttyTerminalScrollViewportValue {
+pub union GhosttyTerminalScrollViewportValue {
     pub delta: isize,
-    pub _rest: u64,
+    pub row: usize,
+    pub _padding: [u64; 2],
 }
 
+impl GhosttyTerminalScrollViewportValue {
+    /// A delta (`GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA`), up negative.
+    pub fn delta(delta: isize) -> GhosttyTerminalScrollViewportValue {
+        let mut value = GhosttyTerminalScrollViewportValue { _padding: [0; 2] };
+        value.delta = delta;
+        value
+    }
+
+    /// A row from the top of the scrollback
+    /// (`GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW`).
+    pub fn row(row: usize) -> GhosttyTerminalScrollViewportValue {
+        let mut value = GhosttyTerminalScrollViewportValue { _padding: [0; 2] };
+        value.row = row;
+        value
+    }
+}
+
+const _: () = assert!(size_of::<GhosttyTerminalScrollViewportValue>() == 16);
+
+/// `GhosttyTerminalScrollbar`, read with `GHOSTTY_TERMINAL_DATA_SCROLLBAR`:
+/// rows in the scrollback and screen, the viewport's top row among them, and
+/// the rows it shows.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GhosttyTerminalScrollbar {
+    pub total: u64,
+    pub offset: u64,
+    pub len: u64,
+}
 const _: () = assert!(size_of::<GhosttyTerminalScrollViewport>() == 24);
 
 #[repr(C)]

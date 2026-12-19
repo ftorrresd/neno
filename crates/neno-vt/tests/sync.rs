@@ -274,14 +274,83 @@ fn a_terminal_scrolled_back_and_down_trims_like_one_that_never_scrolled() {
     );
 }
 
-/// Parking the pin leaves a viewport that is scrolled back where it is.
+/// Nine numbered lines on a 3-row terminal: six rows of scrollback.
+const NINE_LINES: &[u8] = b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9";
+
+/// Resizing while scrolled back parks the pin too, and keeps the viewport
+/// scrolled back: the screen shows what the window would show if it had
+/// never scrolled, once it scrolls down again.
 #[test]
 fn a_resize_keeps_a_scrolled_back_viewport_scrolled_back() {
-    let mut terminal = Terminal::new(80, 3).unwrap();
-    terminal.write(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9");
-    terminal.scroll_viewport(-2);
+    let mut original = Terminal::new(80, 3).unwrap();
+    let mut scrolled = Terminal::new(80, 3).unwrap();
+    for terminal in [&mut original, &mut scrolled] {
+        terminal.write(NINE_LINES);
+    }
+    scrolled.scroll_viewport(-2);
 
-    terminal.resize(70, 3).unwrap();
+    for terminal in [&mut original, &mut scrolled] {
+        terminal.resize(70, 2).unwrap();
+    }
 
-    assert!(!terminal.viewport_at_bottom());
+    assert!(!scrolled.viewport_at_bottom());
+    scrolled.scroll_viewport_to_bottom();
+    assert_eq!(
+        scrolled.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+/// The pin at the top of a scrolled-back viewport, pulled onto the screen
+/// when it grows, stopped a later shrink the same way.
+#[test]
+fn a_terminal_resized_while_scrolled_back_trims_like_one_that_never_scrolled() {
+    let mut original = Terminal::new(80, 3).unwrap();
+    let mut scrolled = Terminal::new(80, 3).unwrap();
+    for terminal in [&mut original, &mut scrolled] {
+        terminal.write(NINE_LINES);
+    }
+    scrolled.scroll_viewport(-1);
+
+    for terminal in [&mut original, &mut scrolled] {
+        terminal.resize(80, 10).unwrap();
+        terminal.write(b"\x1b[H\x1b[J");
+        terminal.resize(80, 5).unwrap();
+    }
+    scrolled.scroll_viewport_to_bottom();
+
+    assert_eq!(scrolled.scrollback_rows(), 0);
+    assert_eq!(
+        scrolled.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
+}
+
+/// With one row of scrollback a restored terminal's pin, on the screen's
+/// first row, can't be parked (see `Terminal::park_viewport_pin`): once
+/// the screen grows over that row and is cleared, shrinking it to a single
+/// row keeps the row with the pin and pushes the one above into the
+/// scrollback. A libghostty-vt 1.1.0 behaviour neno can't reach through its
+/// API; the fuzz target `terminal` stops comparing a replica that is
+/// resized in this state. Run with `--ignored` after moving the
+/// libghostty-vt pin.
+#[test]
+#[ignore = "libghostty-vt 1.1.0: a restored pin with one row of scrollback can't be parked"]
+fn a_restored_terminal_with_one_row_of_scrollback_trims_like_the_original() {
+    let mut original = Terminal::new(80, 3).unwrap();
+    original.write(b"1\r\n2\r\n3\r\n4");
+    let mut restored =
+        Terminal::from_snapshot(&original.snapshot().unwrap(), &TerminalOptions::default())
+            .unwrap();
+
+    for terminal in [&mut original, &mut restored] {
+        terminal.resize(80, 4).unwrap();
+        terminal.write(b"\x1b[H\x1b[J");
+        terminal.resize(80, 1).unwrap();
+    }
+
+    assert_eq!(
+        restored.semantic_digest().unwrap(),
+        original.semantic_digest().unwrap()
+    );
 }

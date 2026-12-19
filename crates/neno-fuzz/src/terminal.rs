@@ -5,8 +5,8 @@
 //! A replica follows the worker like a Client's does: after a catch-up
 //! snapshot it is fed every later event. Its digest must then match the
 //! worker's, which is how a Client checks that it shows what the Session
-//! does. (Except after a resize on the alternate screen; see
-//! `Worker::resize`.)
+//! does. (Except after a resize on the alternate screen, or a shrink of a
+//! replica restored with one row of scrollback; see `Worker::resize`.)
 //!
 //! Input: `u8` columns, `u8` rows, then operations, each a byte whose value
 //! modulo 8 is
@@ -29,6 +29,11 @@ const MAX_ROWS: u8 = 64;
 struct Worker {
     terminal: Terminal,
     replica: Option<Terminal>,
+    /// Whether the replica may still have the viewport pin its snapshot
+    /// left on its screen: it was restored with one row of scrollback (with
+    /// none, the screen's top row is the oldest) and no resize has parked
+    /// the pin since.
+    replica_pin_unparked: bool,
 }
 
 impl Worker {
@@ -47,6 +52,20 @@ impl Worker {
         // here on the replica can't be compared.
         if self.terminal.active_screen() == Screen::Alternate {
             self.replica = None;
+        }
+        // libghostty-vt 1.1.0 can't park the viewport pin of a terminal with
+        // fewer than two rows of scrollback (neno-vt's ignored test
+        // `a_restored_terminal_with_one_row_of_scrollback_trims_like_the_original`),
+        // and a shrink of a restored one may keep a blank row the worker
+        // trims: from here on the replica can't be compared.
+        if let Some(replica) = &self.replica
+            && self.replica_pin_unparked
+        {
+            if replica.scrollback_rows() >= 2 {
+                self.replica_pin_unparked = false;
+            } else if rows < replica.size().1 {
+                self.replica = None;
+            }
         }
         self.terminal.resize(cols, rows).expect("a resize");
         if let Some(replica) = &mut self.replica {
@@ -119,6 +138,7 @@ pub fn run(data: &[u8]) {
     let mut worker = Worker {
         terminal,
         replica: None,
+        replica_pin_unparked: false,
     };
     while !input.is_empty() {
         match input.byte() % 8 {
@@ -132,6 +152,7 @@ pub fn run(data: &[u8]) {
             }
             5 => {
                 let snapshot = worker.terminal.snapshot().expect("a catch-up snapshot");
+                worker.replica_pin_unparked = worker.terminal.scrollback_rows() == 1;
                 worker.replica = Some(
                     Terminal::from_snapshot(&snapshot, &TerminalOptions::default())
                         .expect("a catch-up snapshot that doesn't restore"),
