@@ -36,11 +36,18 @@
 //!    channel: its stdin ends and its output is dropped from then on.
 //! 5. Mux → Client: [`MuxExit`](crate::MuxExit), exactly once per [`MuxOpen`], after the
 //!    channel's last data: how the program ended, or why it never started
-//!    (`refused`: an unknown Release, a channel ID in use). Nothing of the
+//!    (`refused`: an unknown program, a Release ID that isn't one, a
+//!    Release that isn't installed). Nothing of the
 //!    channel follows, and its ID may be opened again.
 //!
-//! A frame the mux can't use is answered with an [`crate::Error`] and
-//! dropped, as the bridge does; a length prefix over the limit ends the
+//! An open the mux can't run (an unknown program, a Release ID that isn't
+//! one, a Release that isn't installed) is answered with its `MuxExit`
+//! saying why, so a Client never waits on a channel. A frame that can't
+//! be used and names no channel the mux could answer for (not an envelope,
+//! not a mux message, channel 0) is answered with an [`crate::Error`] and
+//! dropped; the Client, which never sends such a frame on purpose, ends
+//! the stream when it gets one, failing every channel. An open of a
+//! channel that is still open, and a length prefix over the limit, end the
 //! stream. When the Client's side of the stream ends, the mux ends every
 //! program's stdin, waits briefly for them, and exits.
 //!
@@ -50,6 +57,9 @@
 //! the program (or the Client's reader) takes it. The bridge protocol bounds
 //! what is in flight (a Transfer's window, a worker that drops an attacher
 //! that falls behind). Per-channel credit is a later revision's.
+
+use std::fmt;
+use std::num::NonZeroU32;
 
 use crate::{Body, Envelope, ErrorCode, MuxData, MuxOpen, MuxProgram, ProtocolError};
 
@@ -65,45 +75,104 @@ pub const MAX_NOISE: usize = 64 * 1024;
 /// The most bytes a sender puts in one [`MuxData`].
 pub const MAX_MUX_DATA: usize = 64 * 1024;
 
+/// A channel's ID: never zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChannelId(NonZeroU32);
+
+impl ChannelId {
+    /// The ID `id` on the wire, unless it is 0.
+    pub fn new(id: u32) -> Option<ChannelId> {
+        NonZeroU32::new(id).map(ChannelId)
+    }
+
+    /// The ID on the wire.
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for ChannelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A program a mux channel runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// `bridge --stdio`.
+    Bridge,
+    /// `transfer --stdio`.
+    Transfer,
+}
+
+impl Program {
+    /// Its `neno-server` subcommand.
+    pub fn subcommand(self) -> &'static str {
+        match self {
+            Program::Bridge => "bridge",
+            Program::Transfer => "transfer",
+        }
+    }
+
+    /// Its value on the wire.
+    pub fn wire(self) -> MuxProgram {
+        match self {
+            Program::Bridge => MuxProgram::Bridge,
+            Program::Transfer => MuxProgram::Transfer,
+        }
+    }
+}
+
 /// A frame the Client sent the mux, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToMux {
     /// Start a program on a channel.
     Open {
         /// The channel.
-        channel: u32,
+        channel: ChannelId,
         /// The Release; `None` for the mux's own.
         release_id: Option<String>,
         /// What to run.
-        program: MuxProgram,
+        program: Program,
         /// Its storage quota.
         storage_quota: u64,
+    },
+    /// An open the mux can't run: answer it with a `MuxExit` saying why.
+    Refused {
+        /// The channel.
+        channel: ChannelId,
+        /// Why.
+        reason: String,
     },
     /// Bytes for a channel's stdin.
     Data {
         /// The channel.
-        channel: u32,
+        channel: ChannelId,
         /// The bytes.
         data: Vec<u8>,
     },
     /// End a channel's stdin.
-    Eof(u32),
+    Eof(ChannelId),
     /// The Client is done with a channel.
-    Close(u32),
+    Close(ChannelId),
 }
 
 impl ToMux {
-    /// Checks a decoded envelope from the Client: a mux message, for a
-    /// nonzero channel, with a known program and a Release ID that can
-    /// name a directory.
+    /// Checks a decoded envelope from the Client. An open names a known
+    /// program and either no Release or a Release ID (which can only be a
+    /// directory name), or it is [`ToMux::Refused`]. A frame that isn't a
+    /// mux message from the Client, or names channel 0, is an error.
     pub fn from_envelope(envelope: Envelope) -> Result<ToMux, ProtocolError> {
         let request_id = envelope.request_id;
-        let invalid = |message: &str| {
-            ProtocolError::new(ErrorCode::InvalidArgument, request_id, message.to_owned())
-        };
-        let channel_of = |channel: u32| match channel {
-            0 => Err(invalid("channel 0 doesn't exist: channel IDs start at 1")),
-            channel => Ok(channel),
+        let channel_of = |channel: u32| {
+            ChannelId::new(channel).ok_or_else(|| {
+                ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    request_id,
+                    "channel 0 doesn't exist: channel IDs start at 1",
+                )
+            })
         };
         match envelope.body {
             Some(Body::MuxOpen(MuxOpen {
@@ -113,15 +182,20 @@ impl ToMux {
                 storage_quota,
             })) => {
                 let channel = channel_of(channel)?;
+                let refused = |reason: String| Ok(ToMux::Refused { channel, reason });
                 let program = match MuxProgram::try_from(program) {
-                    Ok(MuxProgram::Bridge) => MuxProgram::Bridge,
-                    Ok(MuxProgram::Transfer) => MuxProgram::Transfer,
-                    _ => return Err(invalid("the mux runs only bridge and transfer")),
+                    Ok(MuxProgram::Bridge) => Program::Bridge,
+                    Ok(MuxProgram::Transfer) => Program::Transfer,
+                    _ => {
+                        return refused(format!(
+                            "this neno-server mux runs only bridge and transfer, not program {program}"
+                        ));
+                    }
                 };
                 let release_id = match release_id.as_str() {
                     "" => None,
-                    id if is_release_id(id) => Some(release_id),
-                    _ => return Err(invalid("that is not a Release ID")),
+                    id if crate::release::is_release_id(id) => Some(release_id),
+                    id => return refused(format!("{id:?} is not a Release ID")),
                 };
                 Ok(ToMux::Open {
                     channel,
@@ -145,25 +219,26 @@ impl ToMux {
     }
 }
 
-impl MuxProgram {
-    /// Its `neno-server` subcommand.
-    pub fn subcommand(self) -> Option<&'static str> {
-        match self {
-            MuxProgram::Bridge => Some("bridge"),
-            MuxProgram::Transfer => Some("transfer"),
-            MuxProgram::Unspecified => None,
-        }
-    }
-}
-
-/// Whether `id` can be a Release ID, and so a directory name: 1-64
-/// characters from `[A-Za-z0-9._+-]`, not starting with `.`.
-pub fn is_release_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && !id.starts_with('.')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+/// A signal's name without `SIG`, as SSH names it (`KILL`), or its number
+/// when it isn't a common one: [`crate::MuxExit::signal`].
+pub fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        1 => "HUP",
+        2 => "INT",
+        3 => "QUIT",
+        4 => "ILL",
+        6 => "ABRT",
+        8 => "FPE",
+        9 => "KILL",
+        10 => "USR1",
+        11 => "SEGV",
+        12 => "USR2",
+        13 => "PIPE",
+        14 => "ALRM",
+        15 => "TERM",
+        _ => return signal.to_string(),
+    };
+    name.to_owned()
 }
 
 #[cfg(test)]
@@ -180,14 +255,18 @@ mod tests {
         }))
     }
 
+    fn id(channel: u32) -> ChannelId {
+        ChannelId::new(channel).unwrap()
+    }
+
     #[test]
     fn opens_name_a_known_program_and_a_release_or_none() {
         assert_eq!(
             ToMux::from_envelope(open(3, "", MuxProgram::Bridge as i32)),
             Ok(ToMux::Open {
-                channel: 3,
+                channel: id(3),
                 release_id: None,
-                program: MuxProgram::Bridge,
+                program: Program::Bridge,
                 storage_quota: 7,
             })
         );
@@ -199,19 +278,27 @@ mod tests {
     }
 
     #[test]
-    fn bad_opens_are_refused() {
+    fn opens_the_mux_cant_run_are_refused_on_their_channel() {
         for envelope in [
-            open(0, "", MuxProgram::Bridge as i32),
             open(1, "", MuxProgram::Unspecified as i32),
             open(1, "", 99),
             open(1, "../../bin", MuxProgram::Bridge as i32),
             open(1, "a/b", MuxProgram::Bridge as i32),
             open(1, ".hidden", MuxProgram::Bridge as i32),
         ] {
-            let error = ToMux::from_envelope(envelope).unwrap_err();
-            assert_eq!(error.code, ErrorCode::InvalidArgument, "{error}");
-            assert!(!error.is_fatal());
+            let refused = ToMux::from_envelope(envelope);
+            assert!(
+                matches!(&refused, Ok(ToMux::Refused { channel, reason }) if *channel == id(1) && !reason.is_empty()),
+                "{refused:?}"
+            );
         }
+    }
+
+    #[test]
+    fn channel_0_is_an_error() {
+        let error = ToMux::from_envelope(open(0, "", MuxProgram::Bridge as i32)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{error}");
+        assert!(!error.is_fatal());
     }
 
     #[test]
@@ -224,14 +311,14 @@ mod tests {
         assert_eq!(
             ToMux::from_envelope(data),
             Ok(ToMux::Data {
-                channel: 2,
+                channel: id(2),
                 data: b"hi".to_vec()
             })
         );
         let eof = Envelope::event(Body::MuxEof(MuxEof { channel: 2 }));
-        assert_eq!(ToMux::from_envelope(eof), Ok(ToMux::Eof(2)));
+        assert_eq!(ToMux::from_envelope(eof), Ok(ToMux::Eof(id(2))));
         let close = Envelope::event(Body::MuxClose(MuxClose { channel: 2 }));
-        assert_eq!(ToMux::from_envelope(close), Ok(ToMux::Close(2)));
+        assert_eq!(ToMux::from_envelope(close), Ok(ToMux::Close(id(2))));
         let ping = Envelope::request(5, Body::Ping(Ping {}));
         let error = ToMux::from_envelope(ping).unwrap_err();
         assert_eq!(

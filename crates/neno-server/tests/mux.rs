@@ -119,6 +119,22 @@ impl RawMux {
         other
     }
 
+    /// Reads frames to the end of the stream, keeping channels' data and
+    /// exits; returns other frames seen.
+    fn receive_until_end(&mut self) -> Vec<Envelope> {
+        let mut other = Vec::new();
+        while let Some(envelope) = self.receive() {
+            match envelope.body {
+                Some(Body::MuxExit(exit)) => {
+                    self.exits.insert(exit.channel, exit);
+                }
+                Some(Body::MuxData(_)) => {}
+                _ => other.push(envelope),
+            }
+        }
+        other
+    }
+
     fn stdout_of(&self, channel: u32) -> &[u8] {
         self.received.get(&channel).map_or(&[], |(out, _)| out)
     }
@@ -337,4 +353,43 @@ fn the_mux_exits_once_the_client_is_gone() {
     while mux.receive().is_some() {}
     let status = mux.child.wait().unwrap();
     assert!(status.success(), "{status:?}; {}", mux.stderr.text());
+}
+
+#[test]
+fn opens_the_mux_cant_run_are_answered_with_their_exit() {
+    let sandbox = Sandbox::new();
+    let mut mux = RawMux::start(&sandbox);
+    mux.hello();
+    mux.open(3, "../../bin", MuxProgram::Bridge, 1);
+    mux.send(Body::MuxOpen(MuxOpen {
+        channel: 4,
+        release_id: String::new(),
+        program: 99,
+        storage_quota: 1,
+    }));
+    mux.receive_until(|mux| mux.exits.contains_key(&3) && mux.exits.contains_key(&4));
+    for channel in [3, 4] {
+        let exit = &mux.exits[&channel];
+        assert!(!exit.refused.is_empty(), "{exit:?}");
+        assert_eq!(exit.exit_status, None);
+    }
+}
+
+#[test]
+fn an_open_of_a_channel_still_open_ends_the_stream() {
+    let sandbox = Sandbox::new();
+    let mut mux = RawMux::start(&sandbox);
+    mux.hello();
+    mux.open(1, "", MuxProgram::Bridge, 1);
+    mux.open(1, "", MuxProgram::Transfer, 1);
+    let other = mux.receive_until_end();
+    assert!(
+        other.iter().any(|envelope| matches!(
+            &envelope.body,
+            Some(Body::Error(e)) if e.code == ErrorCode::InvalidArgument as i32
+        )),
+        "{other:?}"
+    );
+    let status = mux.child.wait().unwrap();
+    assert!(!status.success());
 }

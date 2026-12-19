@@ -464,31 +464,9 @@ fn exit_event(status: std::process::ExitStatus) -> Option<ChannelEvent> {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
         (Some(code), _) => Some(ChannelEvent::Exited(code as u32)),
-        (None, Some(signal)) => Some(ChannelEvent::Killed(signal_name(signal))),
+        (None, Some(signal)) => Some(ChannelEvent::Killed(neno_proto::mux::signal_name(signal))),
         (None, None) => None,
     }
-}
-
-/// A signal's name without `SIG`, as SSH names it (`KILL`), or its
-/// number when it isn't a common one.
-fn signal_name(signal: i32) -> String {
-    let name = match signal {
-        1 => "HUP",
-        2 => "INT",
-        3 => "QUIT",
-        4 => "ILL",
-        6 => "ABRT",
-        8 => "FPE",
-        9 => "KILL",
-        10 => "USR1",
-        11 => "SEGV",
-        12 => "USR2",
-        13 => "PIPE",
-        14 => "ALRM",
-        15 => "TERM",
-        _ => return signal.to_string(),
-    };
-    name.to_owned()
 }
 
 #[cfg(test)]

@@ -33,17 +33,17 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use neno_proto::mux::{MAX_MUX_DATA, MUX_REVISION, PREAMBLE, ToMux};
+use neno_proto::mux::{ChannelId, MAX_MUX_DATA, MUX_REVISION, PREAMBLE, ToMux, signal_name};
 use neno_proto::{
-    Body, Envelope, LENGTH_PREFIX_LEN, MuxData, MuxExit, MuxHello, ProtocolError, decode_payload,
-    encode_frame, frame_len,
+    Body, Envelope, ErrorCode, FrameError, MuxData, MuxExit, MuxHello, ProtocolError, encode_frame,
+    read_frame,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdout};
@@ -88,7 +88,7 @@ struct Open {
     closed: Arc<AtomicBool>,
 }
 
-type Channels = Arc<Mutex<HashMap<u32, Open>>>;
+type Channels = Arc<Mutex<HashMap<ChannelId, Open>>>;
 
 /// Runs the mux on stdin and stdout until the Client's side ends.
 pub fn run() -> ExitCode {
@@ -124,7 +124,13 @@ async fn serve(input: File, output: File) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     while let Some(message) = incoming.recv().await {
         match message {
-            Incoming::Message(message) => dispatch(message, &channels, &out, &mut tasks),
+            Incoming::Message(message) => {
+                if let Err(error) = dispatch(message, &channels, &out, &mut tasks) {
+                    send_envelope(&out, &error.to_envelope()).await;
+                    status = ExitCode::FAILURE;
+                    break;
+                }
+            }
             Incoming::Refused(error) => {
                 send_envelope(&out, &error.to_envelope()).await;
                 if error.is_fatal() {
@@ -149,7 +155,7 @@ async fn serve(input: File, output: File) -> ExitCode {
     status
 }
 
-fn lock(channels: &Channels) -> std::sync::MutexGuard<'_, HashMap<u32, Open>> {
+fn lock(channels: &Channels) -> std::sync::MutexGuard<'_, HashMap<ChannelId, Open>> {
     channels.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -175,34 +181,44 @@ fn hello() -> MuxHello {
     }
 }
 
-/// Acts on one message from the Client.
+/// Acts on one message from the Client. Fails, ending the stream, for an
+/// open of a channel that is still open: which of the two later frames
+/// would be for can't be told.
 fn dispatch(
     message: ToMux,
     channels: &Channels,
     out: &Outgoing,
     tasks: &mut tokio::task::JoinSet<()>,
-) {
+) -> Result<(), ProtocolError> {
+    let refuse = |channel: ChannelId, reason: String| {
+        let out = out.clone();
+        tokio::spawn(async move { send(&out, exit(channel, None, reason)).await });
+    };
     match message {
+        ToMux::Refused { channel, reason } => {
+            if lock(channels).contains_key(&channel) {
+                return Err(already_open(channel));
+            }
+            refuse(channel, reason);
+        }
         ToMux::Open {
             channel,
             release_id,
             program,
             storage_quota,
         } => {
-            let refuse = |reason: String| {
-                let out = out.clone();
-                tokio::spawn(async move { send(&out, exit(channel, None, reason)).await });
-            };
             if lock(channels).contains_key(&channel) {
-                return refuse(format!("channel {channel} is already open"));
+                return Err(already_open(channel));
             }
             let path = match program_path(release_id.as_deref()) {
                 Ok(path) => path,
-                Err(reason) => return refuse(reason),
+                Err(reason) => {
+                    refuse(channel, reason);
+                    return Ok(());
+                }
             };
-            let subcommand = program.subcommand().unwrap_or("bridge");
             let child = tokio::process::Command::new(&path)
-                .args([subcommand, "--stdio", "--storage-quota"])
+                .args([program.subcommand(), "--stdio", "--storage-quota"])
                 .arg(storage_quota.to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -210,7 +226,10 @@ fn dispatch(
                 .spawn();
             let mut child = match child {
                 Ok(child) => child,
-                Err(error) => return refuse(format!("cannot run {}: {error}", path.display())),
+                Err(error) => {
+                    refuse(channel, format!("cannot run {}: {error}", path.display()));
+                    return Ok(());
+                }
             };
             let (input, stdin_rx) = mpsc::unbounded_channel();
             let closed = Arc::new(AtomicBool::new(false));
@@ -258,6 +277,15 @@ fn dispatch(
             }
         }
     }
+    Ok(())
+}
+
+fn already_open(channel: ChannelId) -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::InvalidArgument,
+        0,
+        format!("channel {channel} is already open"),
+    )
 }
 
 /// The `neno-server` that runs a channel of `release` (`None`: this one).
@@ -291,7 +319,7 @@ async fn write_stdin(
 
 /// A channel's output on its way to the Client.
 struct Output {
-    channel: u32,
+    channel: ChannelId,
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
     closed: Arc<AtomicBool>,
@@ -344,7 +372,7 @@ impl Output {
             return;
         }
         let body = Body::MuxData(MuxData {
-            channel: self.channel,
+            channel: self.channel.get(),
             data: data.to_vec(),
             stderr,
         });
@@ -374,7 +402,7 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
-fn exit(channel: u32, status: Option<ExitStatus>, refused: String) -> Body {
+fn exit(channel: ChannelId, status: Option<ExitStatus>, refused: String) -> Body {
     use std::os::unix::process::ExitStatusExt;
     let (exit_status, signal) = match status {
         Some(status) => match (status.code(), status.signal()) {
@@ -385,32 +413,11 @@ fn exit(channel: u32, status: Option<ExitStatus>, refused: String) -> Body {
         None => (None, String::new()),
     };
     Body::MuxExit(MuxExit {
-        channel,
+        channel: channel.get(),
         exit_status,
         signal,
         refused,
     })
-}
-
-/// A signal's name without `SIG`, as SSH names it, or its number.
-fn signal_name(signal: i32) -> String {
-    let name = match signal {
-        1 => "HUP",
-        2 => "INT",
-        3 => "QUIT",
-        4 => "ILL",
-        6 => "ABRT",
-        8 => "FPE",
-        9 => "KILL",
-        10 => "USR1",
-        11 => "SEGV",
-        12 => "USR2",
-        13 => "PIPE",
-        14 => "ALRM",
-        15 => "TERM",
-        _ => return signal.to_string(),
-    };
-    name.to_owned()
 }
 
 async fn send(out: &Outgoing, body: Body) {
@@ -454,8 +461,8 @@ fn read_frames(input: File, incoming: mpsc::Sender<Incoming>) {
                 Err(error) => Incoming::Refused(error),
             },
             Ok(None) => Incoming::End,
-            Err(Ok(error)) => Incoming::Refused(error),
-            Err(Err(error)) => {
+            Err(FrameError::Protocol(error)) => Incoming::Refused(error),
+            Err(FrameError::Io(error)) => {
                 eprintln!("neno-server mux: reading the stream failed: {error}");
                 Incoming::End
             }
@@ -469,25 +476,4 @@ fn read_frames(input: File, incoming: mpsc::Sender<Incoming>) {
             return;
         }
     }
-}
-
-/// One frame: `Ok(None)` at a clean end; `Err(Ok(_))` for a frame that
-/// breaks the protocol, `Err(Err(_))` when the stream failed.
-#[allow(clippy::type_complexity)]
-fn read_frame(input: &mut impl Read) -> Result<Option<Envelope>, Result<ProtocolError, io::Error>> {
-    let mut prefix = [0u8; LENGTH_PREFIX_LEN];
-    let mut filled = 0;
-    while filled < prefix.len() {
-        match input.read(&mut prefix[filled..]) {
-            Ok(0) if filled == 0 => return Ok(None),
-            Ok(0) => return Err(Err(io::ErrorKind::UnexpectedEof.into())),
-            Ok(n) => filled += n,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(Err(error)),
-        }
-    }
-    let len = frame_len(prefix).map_err(Ok)?;
-    let mut payload = vec![0u8; len];
-    input.read_exact(&mut payload).map_err(Err)?;
-    decode_payload(&payload).map(Some).map_err(Ok)
 }

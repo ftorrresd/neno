@@ -3,11 +3,12 @@
 //! (`neno_proto::mux::ToMux`), a refused one answered with an error and
 //! skipped, until the stream ends or a length can't be trusted.
 //!
-//! Every message taken must name a nonzero channel, and an open a known
-//! program and either no Release or one that can only be a directory name
-//! (no `/`, no leading `.`).
+//! An open names a known program and either no Release or one that can
+//! only be a directory name (no `/`, no leading `.`), or is refused with a
+//! reason on its channel.
 
-use neno_proto::mux::{ToMux, is_release_id};
+use neno_proto::mux::ToMux;
+use neno_proto::release::is_release_id;
 use neno_proto::{
     Body, Envelope, FrameError, MuxClose, MuxData, MuxEof, MuxOpen, MuxProgram, encode_frame,
     read_frame,
@@ -26,21 +27,13 @@ pub fn run(data: &[u8]) {
             Err(_) => break,
         };
         match ToMux::from_envelope(envelope) {
-            Ok(ToMux::Open {
-                channel,
-                release_id,
-                program,
-                ..
-            }) => {
-                assert_ne!(channel, 0);
-                assert!(program.subcommand().is_some(), "{program:?}");
+            Ok(ToMux::Open { release_id, .. }) => {
                 if let Some(id) = release_id {
                     assert!(is_release_id(&id) && !id.contains('/'), "{id:?}");
                 }
             }
-            Ok(ToMux::Data { channel, .. } | ToMux::Eof(channel) | ToMux::Close(channel)) => {
-                assert_ne!(channel, 0)
-            }
+            Ok(ToMux::Refused { reason, .. }) => assert!(!reason.is_empty()),
+            Ok(ToMux::Data { .. } | ToMux::Eof(_) | ToMux::Close(_)) => {}
             Err(error) => {
                 encode_frame(&error.to_envelope()).expect("an error reply");
             }
