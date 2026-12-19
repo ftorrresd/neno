@@ -540,7 +540,9 @@ fn assert_consecutive_numbers(text: &str, end: u64) -> u64 {
         lines.truncate(at + 1);
         lines.push("");
     }
-    let (last, whole) = lines.split_last().expect("some numbers");
+    let (last, whole) = lines
+        .split_last()
+        .unwrap_or_else(|| panic!("no numbers in:\n{text}"));
     let numbers: Vec<u64> = whole
         .iter()
         .map(|line| {
@@ -591,6 +593,9 @@ fn a_worker_killed_at_any_moment_leaves_a_consistent_saved_screen() {
         // Long enough that it is still printing when the worker is killed,
         // on a fast machine too (one printed 5 million lines in 1.3 s).
         attacher.type_bytes(format!("seq 1 {SEQ_END}\n").as_bytes());
+        // The delay counts from seq's first lines, not from typing: a
+        // loaded machine can take longer than the delay to start the shell.
+        attacher.wait_for_line("seq's first lines", |line| line.parse::<u64>().is_ok());
         thread::sleep(Duration::from_millis(delay));
 
         kill_worker(&sandbox, &session);
