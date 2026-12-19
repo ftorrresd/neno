@@ -1,5 +1,5 @@
-//! `install.sh`, run by `sh` as a user runs it, against a fake release on
-//! disk: releases and their API records are `file://` URLs
+//! `install.sh`, run by `sh` as a user runs it (by `dash`, Debian's and
+//! Ubuntu's `sh`, where it is installed), against a fake release on disk: releases and their API records are `file://` URLs
 //! (`NENO_RELEASES_URL`, `NENO_API_URL`), and fake `uname` and `getconf`
 //! first on PATH stand in for other machines. The "Client" is a small
 //! script that prints `neno <version>`, or fails.
@@ -104,7 +104,7 @@ impl Fake {
     /// directory isn't on PATH unless `env` sets PATH.
     fn run(&self, env: &[(&str, &str)]) -> Output {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../install.sh");
-        let mut command = Command::new("sh");
+        let mut command = Command::new(shell());
         command
             .arg(script)
             .env_clear()
@@ -120,6 +120,13 @@ impl Fake {
         }
         command.output().unwrap()
     }
+}
+
+/// `dash` where it is installed, else `sh`.
+fn shell() -> &'static str {
+    let dash = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .any(|dir| dir.join("dash").is_file());
+    if dash { "dash" } else { "sh" }
 }
 
 fn url(path: &Path) -> String {
@@ -319,11 +326,9 @@ fn a_download_that_doesnt_run_leaves_the_installed_neno_alone() {
     let output = fake.run(&[]);
 
     assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("doesn't run"),
-        "{}",
-        stderr(&output)
-    );
+    let messages = stderr(&output);
+    assert!(messages.contains("doesn't run"), "{messages}");
+    assert!(messages.contains("NENO_INSTALL_DIR"), "{messages}");
     assert_eq!(
         std::fs::read_to_string(fake.bin_dir().join("neno")).unwrap(),
         "old neno\n"
@@ -402,4 +407,48 @@ fn says_when_another_neno_comes_first_on_path() {
         "{messages}"
     );
     assert!(!messages.contains("export PATH="), "on PATH: {messages}");
+}
+
+#[test]
+fn says_which_neno_runs_when_the_install_directory_isnt_on_path() {
+    let fake = Fake::new();
+    fake.release("v0.0.2", Digest::Right);
+    fake.latest("v0.0.2");
+    let other = fake.path("other");
+    std::fs::create_dir_all(&other).unwrap();
+    executable(&other.join("neno"), "#!/bin/sh\necho 'neno 0.0.1'\n");
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        fake.path("bin").display(),
+        other.display()
+    );
+
+    let output = fake.run(&[("PATH", &path)]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let messages = stderr(&output);
+    assert!(messages.contains("export PATH="), "{messages}");
+    assert!(
+        messages.contains(&other.join("neno").display().to_string()),
+        "{messages}"
+    );
+}
+
+#[test]
+fn an_install_directory_on_path_with_a_trailing_slash_is_on_path() {
+    let fake = Fake::new();
+    fake.release("v0.0.2", Digest::Right);
+    fake.latest("v0.0.2");
+    let path = format!(
+        "{}:{}/:/usr/bin:/bin",
+        fake.path("bin").display(),
+        fake.bin_dir().display()
+    );
+
+    let output = fake.run(&[("PATH", &path)]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let messages = stderr(&output);
+    assert!(!messages.contains("export PATH="), "{messages}");
+    assert!(!messages.contains("comes first"), "{messages}");
 }

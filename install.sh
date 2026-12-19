@@ -6,7 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/ftorrresd/neno/master/install.sh | sh
 #
 # Settings, from the environment:
-#   NENO_VERSION       the release to install, such as 0.0.1 (default: the
+#   NENO_VERSION       the release to install, such as 0.0.2 (default: the
 #                      latest release)
 #   NENO_INSTALL_DIR   where to put `neno` (default: ~/.local/bin)
 #   NENO_RELEASES_URL  where releases are downloaded from, and NENO_API_URL
@@ -23,6 +23,8 @@
 # runs nothing.
 
 set -eu
+LC_ALL=C
+export LC_ALL
 
 REPO=ftorrresd/neno
 ASSET=neno-linux-x86_64
@@ -64,7 +66,10 @@ check_platform() {
     case $major.$minor in
         *[!0-9.]* | .* | *.) fail "can't read the glibc version: $libc" ;;
     esac
-    if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 34 ]; }; then
+    want_major=${MIN_GLIBC%%.*}
+    want_minor=${MIN_GLIBC#*.}
+    if [ "$major" -lt "$want_major" ] ||
+        { [ "$major" -eq "$want_major" ] && [ "$minor" -lt "$want_minor" ]; }; then
         fail "neno needs glibc $MIN_GLIBC or newer (AlmaLinux 9, Ubuntu 22.04, Debian 12 or later); this system has glibc $version"
     fi
 }
@@ -97,15 +102,53 @@ asset_digest() {
         }'
 }
 
+# Whether $1 looks like a release tag: a v and the characters of a version.
+release_tag_like() {
+    case $1 in
+        v[0-9]*) ;;
+        *) return 1 ;;
+    esac
+    case $1 in
+        *[!A-Za-z0-9.+-]*) return 1 ;;
+    esac
+}
+
+# $1 as an absolute path without trailing slashes.
+absolute() {
+    case $1 in
+        /*) path=$1 ;;
+        *) path=$(pwd)/$1 ;;
+    esac
+    while :; do
+        case $path in
+            ?*/) path=${path%/} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s\n' "$path"
+}
+
+# Whether the directory $1 is on PATH.
+on_path() {
+    old_ifs=$IFS
+    IFS=:
+    for entry in $PATH; do
+        IFS=$old_ifs
+        [ -n "$entry" ] && [ "$(absolute "$entry")" = "$1" ] && return 0
+    done
+    IFS=$old_ifs
+    return 1
+}
+
 main() {
-    need uname curl mktemp chmod mv tr sed awk head
+    need uname curl mktemp mkdir chmod mv tr sed awk head
     check_platform
 
     api=${NENO_API_URL:-https://api.github.com/repos/$REPO}
     releases=${NENO_RELEASES_URL:-https://github.com/$REPO/releases}
     [ -n "${HOME:-}" ] || [ -n "${NENO_INSTALL_DIR:-}" ] ||
         fail "HOME is not set: set NENO_INSTALL_DIR to where neno should go"
-    dir=${NENO_INSTALL_DIR:-$HOME/.local/bin}
+    dir=$(absolute "${NENO_INSTALL_DIR:-$HOME/.local/bin}")
 
     # The release's JSON gives the latest release's tag and the asset's
     # SHA-256. Without it (GitHub's API refuses unauthenticated clients
@@ -114,24 +157,17 @@ main() {
         latest)
             json=$(curl -fsSL "$api/releases/latest" 2>/dev/null) || json=
             tag=$(printf '%s' "$json" | release_tag)
-            case $tag in
-                v*) ;;
-                *) tag= ;;
-            esac
-            case $tag in
-                *[!A-Za-z0-9.+-]*) tag= ;;
-            esac
+            release_tag_like "$tag" || tag=
             if [ -n "$tag" ]; then
                 url=$releases/download/$tag/$ASSET
             else
                 url=$releases/latest/download/$ASSET
             fi
             ;;
-        *[!A-Za-z0-9.+-]* | v | '')
-            fail "NENO_VERSION must be a release's version, such as 0.0.1; not $NENO_VERSION"
-            ;;
         *)
             tag=v${NENO_VERSION#v}
+            release_tag_like "$tag" ||
+                fail "NENO_VERSION must be a release's version, such as 0.0.2; not $NENO_VERSION"
             json=$(curl -fsSL "$api/releases/tags/$tag" 2>/dev/null) || json=
             url=$releases/download/$tag/$ASSET
             ;;
@@ -151,16 +187,16 @@ main() {
 
     say "downloading neno ${tag:-(the latest release)} from $url"
     if [ -t 2 ]; then
-        show=--progress-bar
+        progress=--progress-bar
     else
-        show=--silent
+        progress=--silent
     fi
     status=0
-    curl -fSL $show -o "$tmp" "$url" || status=$?
-    case $status in
-        0) ;;
-        # Not found: an HTTP error (22), or no such file on a file:// mirror (37).
-        22 | 37)
+    http=$(curl -fSL $progress -o "$tmp" -w '%{http_code}' "$url") || status=$?
+    # Not found: HTTP 404, or no such file (37) on a file:// mirror.
+    case $status:$http in
+        0:*) ;;
+        22:404 | 37:*)
             fail "${tag:-the latest release} has no $ASSET: releases before 0.0.2 have none, so download neno from $releases"
             ;;
         *) fail "downloading $url failed" ;;
@@ -177,29 +213,26 @@ main() {
     fi
 
     chmod 755 "$tmp"
-    out=$("$tmp" --version 2>&1) || fail "the downloaded neno doesn't run here: $out"
+    out=$("$tmp" --version </dev/null 2>&1) ||
+        fail "the downloaded neno doesn't run in $dir (a noexec filesystem? set NENO_INSTALL_DIR to another directory): $out"
     case $out in
         "neno "*) ;;
         *) fail "the download is not neno: \`--version\` printed $out" ;;
     esac
 
-    updated=
-    [ -e "$dir/neno" ] && updated=yes
+    replacing=
+    [ -e "$dir/neno" ] && replacing=yes
     mv -f "$tmp" "$dir/neno" || fail "can't put neno in $dir"
     say "installed $out as $dir/neno"
 
-    case ":$PATH:" in
-        *":$dir:"*)
-            found=$(command -v neno 2>/dev/null) || found=
-            if [ -n "$found" ] && [ "$found" != "$dir/neno" ]; then
-                say "another neno comes first on your PATH: $found"
-            fi
-            ;;
-        *)
-            say "$dir is not on your PATH; add it (in ~/.profile: export PATH=\"$dir:\$PATH\") or run $dir/neno"
-            ;;
-    esac
-    if [ -n "$updated" ]; then
+    if ! on_path "$dir"; then
+        say "$dir is not on your PATH; add it (in ~/.profile: export PATH=\"$dir:\$PATH\") or run $dir/neno"
+    fi
+    found=$(command -v neno 2>/dev/null) || found=
+    if [ -n "$found" ] && ! [ "$found" -ef "$dir/neno" ]; then
+        say "another neno comes first on your PATH: $found"
+    fi
+    if [ -n "$replacing" ]; then
         say "a neno already running keeps its version until you quit it (Ctrl+Shift+Q)"
     fi
 }
